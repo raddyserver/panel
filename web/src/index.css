@@ -48,7 +48,7 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* Smooth micro-animations (macOS/Linear easing, zero jank) */
+/* Smooth micro-animations (transform: none at end so it never traps fixed children) */
 @keyframes pageEnter {
   from {
     opacity: 0;
@@ -56,7 +56,7 @@
   }
   to {
     opacity: 1;
-    transform: translateY(0);
+    transform: none;
   }
 }
 

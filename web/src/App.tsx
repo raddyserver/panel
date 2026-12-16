@@ -300,7 +300,7 @@ function Toast({
   onClose: () => void;
 }) {
   return (
-    <div className="animate-toast-enter fixed bottom-4 right-4 z-50 max-w-sm">
+    <div className="animate-toast-enter fixed bottom-4 right-4 z-[80] max-w-sm">
       <div
         className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-xl shadow-black/70 ${
           toast.kind === 'ok'

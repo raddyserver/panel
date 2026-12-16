@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Copy, Loader2, X } from 'lucide-react';
 
 /** Keeps an overlay mounted briefly while playing its close animation. */
@@ -213,6 +214,7 @@ export function Modal({
   subtitle,
   headerExtra,
   size = 'md',
+  zIndexClass = 'z-50',
   footer,
   children,
 }: {
@@ -222,6 +224,7 @@ export function Modal({
   subtitle?: string;
   headerExtra?: ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
+  zIndexClass?: string;
   footer?: ReactNode;
   children: ReactNode;
 }) {
@@ -247,9 +250,9 @@ export function Modal({
     '2xl': 'max-w-[920px]',
   };
 
-  return (
+  return createPortal(
     <div
-      className={`fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-150 ease-out ${
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 transition-opacity duration-150 ease-out ${
         visible ? 'bg-black/70 opacity-100' : 'bg-black/0 opacity-0'
       }`}
       onMouseDown={(e) => {
@@ -287,7 +290,8 @@ export function Modal({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -320,7 +324,7 @@ export function Drawer({
 
   if (!rendered) return null;
 
-  return (
+  return createPortal(
     <div
       className={`fixed inset-0 z-50 flex justify-end transition-colors duration-200 ease-out ${
         visible ? 'bg-black/65' : 'bg-black/0'
@@ -357,7 +361,8 @@ export function Drawer({
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 
@@ -399,6 +404,7 @@ export function ConfirmDialog({
         if (!busy) onClose();
       }}
       size="sm"
+      zIndexClass="z-[70]"
       title={active?.title ?? ''}
       footer={
         <>
