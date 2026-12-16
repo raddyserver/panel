@@ -213,6 +213,7 @@ export function Modal({
   title,
   subtitle,
   headerExtra,
+  headerBottom,
   size = 'md',
   zIndexClass = 'z-50',
   footer,
@@ -223,6 +224,7 @@ export function Modal({
   title: string;
   subtitle?: string;
   headerExtra?: ReactNode;
+  headerBottom?: ReactNode;
   size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   zIndexClass?: string;
   footer?: ReactNode;
@@ -247,7 +249,7 @@ export function Modal({
     md: 'max-w-lg',
     lg: 'max-w-2xl',
     xl: 'max-w-4xl',
-    '2xl': 'max-w-[920px]',
+    '2xl': 'max-w-[820px]',
   };
 
   return createPortal(
@@ -264,24 +266,27 @@ export function Modal({
           widths[size]
         } ${visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'}`}
       >
-        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#222630] px-5 py-3.5">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h2 className="truncate text-sm font-semibold text-zinc-100">{title}</h2>
-              {headerExtra}
+        <div className="shrink-0 border-b border-[#222630] bg-[#12151b]">
+          <div className="flex items-center justify-between gap-4 px-5 pt-4 pb-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate text-sm font-semibold text-zinc-100">{title}</h2>
+                {headerExtra}
+              </div>
+              {subtitle && (
+                <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">{subtitle}</p>
+              )}
             </div>
-            {subtitle && (
-              <p className="mt-0.5 truncate font-mono text-[11px] text-zinc-500">{subtitle}</p>
-            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              className="shrink-0 rounded-md p-1 text-zinc-500 transition-colors hover:bg-[#222630] hover:text-zinc-200"
+            >
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            className="shrink-0 rounded-md p-1 text-zinc-500 transition-colors hover:bg-[#222630] hover:text-zinc-200"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          {headerBottom && <div className="px-5">{headerBottom}</div>}
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
