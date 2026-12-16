@@ -4,6 +4,8 @@ import { api, type ManagedFileRow } from '../api';
 import {
   EmptyState,
   Modal,
+  OverlayHeader,
+  PageHeader,
   btnGhostCls,
   btnPrimaryCls,
   formatRelativeTime,
@@ -84,17 +86,18 @@ export function FilesPage({
   };
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <p className="text-xs text-slate-400">
-          Synced into <code className="text-sky-300">managed/&lt;path&gt;</code> next to{' '}
-          <code className="text-slate-300">Raddyfile</code> on attached nodes.
-        </p>
-        <button onClick={openCreate} className={btnPrimaryCls}>
-          <Plus className="h-3.5 w-3.5" />
-          Add File
-        </button>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        icon={<FolderKey className="h-4 w-4" />}
+        title="Managed Files"
+        description="Synced atomically into managed/<path> next to Raddyfile"
+        actions={
+          <button onClick={openCreate} className={btnPrimaryCls}>
+            <Plus className="h-3.5 w-3.5" />
+            Add File
+          </button>
+        }
+      />
 
       {files.length === 0 ? (
         <EmptyState
@@ -168,15 +171,31 @@ export function FilesPage({
         </div>
       )}
 
-      {/* Add / Edit File Modal */}
       <Modal
         open={modalOpen}
         onClose={() => setModalOpen(false)}
         size="lg"
-        title={editing ? `Edit File · ${editing.name}` : 'Add Managed File'}
-        subtitle="Files are atomically synced to nodes whenever a config is deployed."
+        header={
+          <OverlayHeader
+            icon={<FolderKey className="h-4 w-4" />}
+            tone="sky"
+            title={editing ? `Edit File · ${editing.name}` : 'Add Managed File'}
+            subtitle="Files are atomically written to attached nodes on deploy"
+          />
+        }
+        footer={
+          <>
+            <button type="button" onClick={() => setModalOpen(false)} className={btnGhostCls}>
+              Cancel
+            </button>
+            <button type="submit" form="file-form" disabled={busy} className={btnPrimaryCls}>
+              <Save className="h-3.5 w-3.5" />
+              {busy ? 'Saving...' : editing ? 'Save Changes' : 'Save File'}
+            </button>
+          </>
+        }
       >
-        <form onSubmit={save} className="space-y-4">
+        <form id="file-form" onSubmit={save} className="space-y-4">
           <div className="grid gap-3 sm:grid-cols-3">
             <div>
               <label className="mb-1.5 block text-xs font-medium text-slate-300">Name</label>
@@ -240,16 +259,6 @@ export function FilesPage({
             />
             Secret file (written with mode 0600 on nodes & masked in UI)
           </label>
-
-          <div className="flex justify-end gap-2 border-t border-white/[0.06] pt-4">
-            <button type="button" onClick={() => setModalOpen(false)} className={btnGhostCls}>
-              Cancel
-            </button>
-            <button disabled={busy} className={btnPrimaryCls}>
-              <Save className="h-3.5 w-3.5" />
-              {busy ? 'Saving...' : editing ? 'Save Changes' : 'Save File'}
-            </button>
-          </div>
         </form>
       </Modal>
     </div>

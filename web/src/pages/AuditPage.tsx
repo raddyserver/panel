@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { History, Search } from 'lucide-react';
 import type { AuditRow } from '../api';
-import { EmptyState, inputCls } from '../components/ui';
+import { EmptyState, PageHeader, inputCls } from '../components/ui';
 
 export function AuditPage({ audit }: { audit: AuditRow[] }) {
   const [query, setQuery] = useState('');
@@ -19,19 +19,23 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
   }, [audit, query]);
 
   return (
-    <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <div className="relative w-full max-w-xs">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Filter events..."
-            className={`${inputCls} py-1.5 pl-8 text-xs`}
-          />
-        </div>
-        <span className="text-xs text-slate-500 tabular-nums">{filtered.length} events</span>
-      </div>
+    <div className="space-y-4">
+      <PageHeader
+        icon={<History className="h-4 w-4" />}
+        title="Audit Log"
+        description={`${filtered.length} recorded control-plane event(s)`}
+        actions={
+          <div className="relative w-56">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter events..."
+              className={`${inputCls} py-1.5 pl-8 text-xs`}
+            />
+          </div>
+        }
+      />
 
       {filtered.length === 0 ? (
         <EmptyState

@@ -1,18 +1,25 @@
 import {
+  BarChart3,
   FileCode2,
   FolderKey,
   History,
-  LayoutDashboard,
+  Home,
   LogOut,
   Server,
   Zap,
 } from 'lucide-react';
 
-export type NavTab = 'dashboard' | 'nodes' | 'profiles' | 'files' | 'audit';
+export type NavRoute =
+  | 'home'
+  | 'nodes'
+  | 'nodes-metrics'
+  | 'profiles'
+  | 'files'
+  | 'audit';
 
 interface SidebarProps {
-  tab: NavTab;
-  onSelect: (tab: NavTab) => void;
+  route: NavRoute;
+  onSelect: (route: NavRoute) => void;
   nodesCount: number;
   onlineCount: number;
   profilesCount: number;
@@ -22,7 +29,7 @@ interface SidebarProps {
 }
 
 export function Sidebar({
-  tab,
+  route,
   onSelect,
   nodesCount,
   onlineCount,
@@ -31,46 +38,59 @@ export function Sidebar({
   version,
   onLogout,
 }: SidebarProps) {
-  const groups: Array<{
+  const sections: Array<{
     title: string;
     items: Array<{
-      id: NavTab;
+      id: NavRoute;
       label: string;
-      icon: typeof LayoutDashboard;
+      icon: typeof Home;
       badge?: string;
     }>;
   }> = [
     {
-      title: 'Overview',
-      items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }],
+      title: 'Home',
+      items: [{ id: 'home', label: 'Home', icon: Home }],
     },
     {
-      title: 'Infrastructure',
+      title: 'Nodes',
       items: [
         {
           id: 'nodes',
-          label: 'Nodes',
+          label: 'Management',
           icon: Server,
           badge: nodesCount > 0 ? `${onlineCount}/${nodesCount}` : undefined,
         },
+        {
+          id: 'nodes-metrics',
+          label: 'Metrics',
+          icon: BarChart3,
+        },
+      ],
+    },
+    {
+      title: 'Configuration',
+      items: [
         {
           id: 'profiles',
           label: 'Config Profiles',
           icon: FileCode2,
           badge: profilesCount > 0 ? String(profilesCount) : undefined,
         },
-        { id: 'files', label: 'Files', icon: FolderKey },
+        {
+          id: 'files',
+          label: 'Managed Files',
+          icon: FolderKey,
+        },
       ],
     },
     {
-      title: 'System',
+      title: 'Tools',
       items: [{ id: 'audit', label: 'Audit Log', icon: History }],
     },
   ];
 
   return (
     <aside className="flex w-[240px] shrink-0 flex-col border-r border-white/[0.06] bg-[#0f141e]">
-      {/* Brand */}
       <div className="flex h-14 items-center gap-2.5 border-b border-white/[0.06] px-4">
         <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 text-slate-950 shadow-md shadow-sky-500/20">
           <Zap className="h-4 w-4 stroke-[2.5]" />
@@ -86,16 +106,15 @@ export function Sidebar({
         </div>
       </div>
 
-      {/* Navigation */}
       <nav className="flex-1 space-y-5 overflow-y-auto px-3 py-4">
-        {groups.map((group) => (
-          <div key={group.title}>
+        {sections.map((section) => (
+          <div key={section.title}>
             <div className="mb-1.5 px-2.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
-              {group.title}
+              {section.title}
             </div>
             <div className="space-y-0.5">
-              {group.items.map(({ id, label, icon: Icon, badge }) => {
-                const active = tab === id;
+              {section.items.map(({ id, label, icon: Icon, badge }) => {
+                const active = route === id;
                 return (
                   <button
                     key={id}
@@ -131,7 +150,6 @@ export function Sidebar({
         ))}
       </nav>
 
-      {/* Footer / User */}
       <div className="border-t border-white/[0.06] p-3">
         <div className="flex items-center justify-between rounded-xl bg-white/[0.02] px-3 py-2 ring-1 ring-inset ring-white/[0.05]">
           <div className="flex min-w-0 items-center gap-2">
