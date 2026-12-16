@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { X } from 'lucide-react';
 import {
   api,
   type AuditRow,
@@ -38,7 +38,7 @@ export default function App() {
 
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 4000);
+    const t = setTimeout(() => setToast(null), 3500);
     return () => clearTimeout(t);
   }, [toast]);
 
@@ -89,8 +89,8 @@ export default function App() {
 
   if (!auth) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#111418] text-xs text-zinc-500">
-        Loading Raddy Panel...
+      <div className="flex min-h-screen items-center justify-center bg-[#0f1115] text-xs text-zinc-500">
+        Loading...
       </div>
     );
   }
@@ -111,7 +111,7 @@ export default function App() {
   const editingProfile = templates.find((t) => t.id === editingProfileId) ?? null;
 
   return (
-    <div className="min-h-screen bg-[#111418] text-zinc-100">
+    <div className="min-h-screen bg-[#0f1115] text-[#e4e7ec]">
       <TopNav
         route={route}
         onSelect={(next) => {
@@ -128,7 +128,7 @@ export default function App() {
         }}
       />
 
-      <main className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6">
         {route === 'home' && dashboard && (
           <HomePage data={dashboard} nodes={nodes} templates={templates} files={files} />
         )}
@@ -191,21 +191,21 @@ function Toast({
   onClose: () => void;
 }) {
   return (
-    <div className="fixed bottom-5 right-5 z-50 max-w-md">
+    <div className="fixed bottom-4 right-4 z-50 max-w-sm">
       <div
-        className={`flex items-center gap-2.5 rounded-xl border px-4 py-3 text-xs shadow-2xl shadow-black/70 backdrop-blur-md ${
+        className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-xl shadow-black/70 ${
           toast.kind === 'ok'
-            ? 'border-teal-500/30 bg-[#152020]/95 text-teal-200'
-            : 'border-rose-500/30 bg-[#221519]/95 text-rose-200'
+            ? 'border-[#2c313d] bg-[#181b22] text-zinc-100'
+            : 'border-rose-500/35 bg-[#201417] text-rose-200'
         }`}
       >
-        {toast.kind === 'ok' ? (
-          <CheckCircle2 className="h-4 w-4 shrink-0 text-teal-400" />
-        ) : (
-          <AlertTriangle className="h-4 w-4 shrink-0 text-rose-400" />
-        )}
+        <span
+          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+            toast.kind === 'ok' ? 'bg-emerald-400' : 'bg-rose-400'
+          }`}
+        />
         <span className="break-all">{toast.text}</span>
-        <button onClick={onClose} className="ml-1 rounded p-0.5 opacity-70 hover:opacity-100">
+        <button onClick={onClose} className="ml-1 text-zinc-500 hover:text-zinc-200">
           <X className="h-3.5 w-3.5" />
         </button>
       </div>

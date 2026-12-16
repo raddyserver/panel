@@ -1,24 +1,22 @@
 import { useMemo, useState } from 'react';
-import { Copy, FolderKey, Lock, Plus, Save, Trash2 } from 'lucide-react';
+import { Copy, Lock, Plus, Save, Trash2 } from 'lucide-react';
 import { api, type ManagedFileRow } from '../api';
 import {
   Drawer,
   EmptyState,
-  IconSquareBtn,
-  OverlayHeader,
+  IconBtn,
   PageHeader,
   ToggleSwitch,
-  btnGhostCls,
   btnPrimaryCls,
   formatRelativeTime,
   inputCls,
 } from '../components/ui';
 
 const KIND_LABELS: Record<ManagedFileRow['kind'], string> = {
-  cidr_list: 'CIDR List',
-  waf_rules: 'WAF Rules',
-  tls_cert: 'TLS Cert',
-  tls_key: 'TLS Key',
+  cidr_list: 'CIDR',
+  waf_rules: 'WAF',
+  tls_cert: 'Cert',
+  tls_key: 'Key',
   snippet: 'Snippet',
 };
 
@@ -102,25 +100,20 @@ export function FilesPage({
   };
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <PageHeader
-        icon={<FolderKey className="h-4 w-4" />}
-        tone="teal"
         title="Files"
         description="Synced into managed/<path> next to Raddyfile"
         actions={
-          <IconSquareBtn
-            tone="teal"
-            title="Add Managed File"
-            onClick={openCreate}
-            icon={<Plus className="h-4 w-4" />}
-          />
+          <button onClick={openCreate} className={btnPrimaryCls}>
+            <Plus className="h-3.5 w-3.5" />
+            Add File
+          </button>
         }
       />
 
-      {/* Category filter pills (like Hosts filter bar on Screenshot 4!) */}
       {files.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
           {(['all', 'cidr_list', 'waf_rules', 'tls_cert', 'tls_key', 'snippet'] as const).map(
             (k) => {
               const count = k === 'all' ? files.length : files.filter((f) => f.kind === k).length;
@@ -131,16 +124,14 @@ export function FilesPage({
                   key={k}
                   type="button"
                   onClick={() => setKindFilter(k)}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${
                     active
-                      ? 'border-teal-500/35 bg-teal-500/12 text-teal-300'
-                      : 'border-white/[0.07] bg-[#181c23] text-zinc-400 hover:text-zinc-200'
+                      ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
+                      : 'border-[#222630] bg-[#15181f] text-zinc-500 hover:text-zinc-200'
                   }`}
                 >
                   <span>{k === 'all' ? 'All' : KIND_LABELS[k]}</span>
-                  <span className="rounded bg-white/[0.07] px-1.5 py-0.2 font-mono text-[10px]">
-                    {count}
-                  </span>
+                  <span className="font-mono text-[10px] opacity-70">{count}</span>
                 </button>
               );
             },
@@ -150,9 +141,8 @@ export function FilesPage({
 
       {filtered.length === 0 ? (
         <EmptyState
-          icon={<FolderKey className="h-5 w-5" />}
           title="No managed files"
-          description="Store CIDR lists, WAF rule files, TLS certificates, or snippets and sync them cleanly to nodes."
+          description="Store CIDR lists, WAF rule files, TLS certificates, or snippets and sync them to nodes."
           action={
             <button onClick={openCreate} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" />
@@ -161,34 +151,28 @@ export function FilesPage({
           }
         />
       ) : (
-        <div className="space-y-2">
+        <div className="divide-y divide-[#1f232c] overflow-hidden rounded-lg border border-[#222630] bg-[#15181f]">
           {filtered.map((f) => (
             <div
               key={f.id}
               onClick={() => openEdit(f)}
-              className="group flex cursor-pointer items-center justify-between gap-4 rounded-xl border border-white/[0.07] bg-[#181c23] px-4 py-3 transition hover:border-teal-500/35 hover:bg-[#1b2028]"
+              className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-xs transition hover:bg-[#1a1e27]"
             >
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-white/[0.08] bg-[#12151b] text-teal-400">
-                  {f.is_secret ? <Lock className="h-3.5 w-3.5 text-amber-400" /> : <FolderKey className="h-3.5 w-3.5" />}
-                </span>
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-semibold text-zinc-100 group-hover:text-teal-300">
-                      {f.name}
-                    </span>
-                    <span className="font-mono text-xs text-zinc-400">managed/{f.rel_path}</span>
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-zinc-500">
-                    <span>{KIND_LABELS[f.kind] ?? f.kind}</span>
-                    <span>·</span>
-                    <span>{f.sha256.slice(0, 10)}</span>
-                    <span>·</span>
-                    <span>{formatRelativeTime(f.updated_at)}</span>
-                  </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-2">
+                  {f.is_secret && <Lock className="h-3 w-3 text-amber-400" />}
+                  <span className="font-medium text-zinc-100">{f.name}</span>
+                  <span className="font-mono text-zinc-500">managed/{f.rel_path}</span>
+                </div>
+                <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-zinc-500">
+                  <span>{KIND_LABELS[f.kind] ?? f.kind}</span>
+                  <span>·</span>
+                  <span>{f.sha256.slice(0, 10)}</span>
+                  <span>·</span>
+                  <span>{formatRelativeTime(f.updated_at)}</span>
                 </div>
               </div>
-              <span className="rounded border border-white/[0.08] bg-[#12151b] px-2 py-0.5 font-mono text-[10px] text-zinc-400">
+              <span className="font-mono text-[11px] text-zinc-500">
                 {f.is_secret ? '0600' : '0644'}
               </span>
             </div>
@@ -196,39 +180,31 @@ export function FilesPage({
         </div>
       )}
 
-      {/* Exact Screenshot 4 Slide-Over Drawer for Create / Edit File */}
       <Drawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        header={
-          <OverlayHeader
-            icon={<FolderKey className="h-4 w-4" />}
-            tone="teal"
-            title={editing ? editing.name : 'New Managed File'}
-            subtitle={editing ? editing.id : 'Synced to managed/<path> on deploy'}
-          />
-        }
+        title={editing ? editing.name : 'Add File'}
+        subtitle={editing ? editing.id : 'managed/<path>'}
         footer={
           <>
-            <button type="submit" form="file-drawer-form" disabled={busy} className={btnGhostCls}>
-              <Save className="h-3.5 w-3.5 text-teal-400" />
+            <button type="submit" form="file-drawer-form" disabled={busy} className={btnPrimaryCls}>
+              <Save className="h-3.5 w-3.5" />
               {busy ? 'Saving...' : 'Save'}
             </button>
             {editing && (
               <div className="flex items-center gap-1.5">
-                <IconSquareBtn
+                <IconBtn
                   size="sm"
-                  tone="sky"
-                  title="Copy managed path"
+                  title="Copy path"
                   onClick={() => {
                     void navigator.clipboard.writeText(`managed/${editing.rel_path}`);
                     notify('ok', `Copied managed/${editing.rel_path}`);
                   }}
                   icon={<Copy className="h-3.5 w-3.5" />}
                 />
-                <IconSquareBtn
+                <IconBtn
                   size="sm"
-                  tone="rose"
+                  danger
                   title="Delete file"
                   onClick={() => void handleDelete(editing)}
                   icon={<Trash2 className="h-3.5 w-3.5" />}
@@ -239,79 +215,65 @@ export function FilesPage({
         }
       >
         <form id="file-drawer-form" onSubmit={save} className="space-y-4">
-          {/* Toggle Card (matching Screenshot 4 "Host visibility" switch block!) */}
-          <div className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-[#1a1e26] px-4 py-3">
-            <div className="flex items-center gap-3">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-teal-500/25 bg-teal-500/12 text-teal-400">
-                <Lock className="h-4 w-4" />
-              </span>
-              <div>
-                <div className="text-xs font-semibold text-zinc-100">Secret file (mode 0600)</div>
-                <div className="text-[11px] text-teal-400">
-                  {isSecret ? 'Masked in UI & restricted permissions' : 'Standard readable file'}
-                </div>
-              </div>
+          <div className="flex items-center justify-between rounded-lg border border-[#242832] bg-[#101217] px-3.5 py-2.5">
+            <div>
+              <div className="text-xs font-medium text-zinc-200">Secret file (0600)</div>
+              <div className="text-[11px] text-zinc-500">Restrict permissions and mask in UI</div>
             </div>
             <ToggleSwitch checked={isSecret} onChange={setIsSecret} />
           </div>
 
-          <div className="space-y-3 rounded-xl border border-white/[0.07] bg-[#1a1e26] p-4">
-            <div>
-              <label className="mb-1 block text-xs text-zinc-400">
-                Name <span className="text-rose-400">*</span>
-              </label>
+          <div>
+            <label className="mb-1 block text-[11px] text-zinc-400">Name *</label>
+            <input
+              placeholder="Mobile CIDRs"
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              required
+              className={inputCls}
+            />
+          </div>
+
+          <div className="grid grid-cols-3 gap-2.5">
+            <div className="col-span-2">
+              <label className="mb-1 block text-[11px] text-zinc-400">Relative Path *</label>
               <input
-                placeholder="Mobile CIDRs"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
+                placeholder="cidrs/mobile.txt"
+                value={relPath}
+                onChange={(e) => setRelPath(e.target.value)}
                 required
-                className={inputCls}
+                className={`${inputCls} font-mono`}
               />
             </div>
-
-            <div className="grid grid-cols-3 gap-2.5">
-              <div className="col-span-2">
-                <label className="mb-1 block text-xs text-zinc-400">
-                  Relative Path <span className="text-rose-400">*</span>
-                </label>
-                <input
-                  placeholder="cidrs/mobile.txt"
-                  value={relPath}
-                  onChange={(e) => setRelPath(e.target.value)}
-                  required
-                  className={`${inputCls} font-mono`}
-                />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs text-zinc-400">Type</label>
-                <select
-                  value={kind}
-                  onChange={(e) => setKind(e.target.value as ManagedFileRow['kind'])}
-                  className={inputCls}
-                >
-                  <option value="cidr_list">CIDR</option>
-                  <option value="waf_rules">WAF</option>
-                  <option value="tls_cert">Cert</option>
-                  <option value="tls_key">Key</option>
-                  <option value="snippet">Snippet</option>
-                </select>
-              </div>
-            </div>
-
             <div>
-              <label className="mb-1 block text-xs text-zinc-400">
-                Content {editing?.is_secret && '(enter new value to replace)'}
-              </label>
-              <textarea
-                rows={12}
-                placeholder="Paste file contents..."
-                value={content}
-                onChange={(e) => setContent(e.target.value)}
-                required
-                spellCheck={false}
-                className={`${inputCls} font-mono text-xs leading-relaxed`}
-              />
+              <label className="mb-1 block text-[11px] text-zinc-400">Type</label>
+              <select
+                value={kind}
+                onChange={(e) => setKind(e.target.value as ManagedFileRow['kind'])}
+                className={inputCls}
+              >
+                <option value="cidr_list">CIDR</option>
+                <option value="waf_rules">WAF</option>
+                <option value="tls_cert">Cert</option>
+                <option value="tls_key">Key</option>
+                <option value="snippet">Snippet</option>
+              </select>
             </div>
+          </div>
+
+          <div>
+            <label className="mb-1 block text-[11px] text-zinc-400">
+              Content {editing?.is_secret && '(enter new value to replace)'}
+            </label>
+            <textarea
+              rows={12}
+              placeholder="Paste file contents..."
+              value={content}
+              onChange={(e) => setContent(e.target.value)}
+              required
+              spellCheck={false}
+              className={`${inputCls} font-mono leading-relaxed`}
+            />
           </div>
         </form>
       </Drawer>

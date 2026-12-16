@@ -1,12 +1,11 @@
 import { useState } from 'react';
-import { FileCode2, Pencil, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
+import { Plus, Server, Trash2 } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../api';
 import { ActiveNodesModal } from '../components/modals/ActiveNodesModal';
 import {
   EmptyState,
-  IconSquareBtn,
+  IconBtn,
   Modal,
-  OverlayHeader,
   PageHeader,
   btnGhostCls,
   btnPrimaryCls,
@@ -74,31 +73,26 @@ export function ProfilesPage({
   };
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <PageHeader
-        icon={<Sparkles className="h-4 w-4" />}
-        tone="teal"
         title="Config Profiles"
         description={`${templates.length} profile(s)`}
         actions={
-          <IconSquareBtn
-            tone="teal"
-            title="Create Config Profile"
-            onClick={() => setCreateOpen(true)}
-            icon={<Plus className="h-4 w-4" />}
-          />
+          <button onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
+            <Plus className="h-3.5 w-3.5" />
+            New Profile
+          </button>
         }
       />
 
       {templates.length === 0 ? (
         <EmptyState
-          icon={<FileCode2 className="h-5 w-5" />}
           title="No config profiles"
-          description="Create a reusable Raddyfile or JSON profile and assign it to your nodes."
+          description="Create a reusable Raddyfile or JSON profile and assign it to nodes."
           action={
             <button onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" />
-              Create Profile
+              New Profile
             </button>
           }
         />
@@ -111,79 +105,44 @@ export function ProfilesPage({
               <div
                 key={t.id}
                 onClick={() => onOpenEditor(t.id)}
-                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-white/[0.07] bg-[#181c23] p-4 transition hover:border-teal-500/35 hover:bg-[#1b2028]"
+                className="group flex cursor-pointer flex-col justify-between rounded-lg border border-[#222630] bg-[#15181f] p-4 transition hover:border-[#343b49] hover:bg-[#191d26]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-teal-500/25 bg-teal-500/12 text-teal-400">
-                        <FileCode2 className="h-4 w-4" />
-                      </span>
-                      <div className="min-w-0">
-                        <h3 className="truncate text-sm font-semibold text-zinc-100 group-hover:text-teal-300">
-                          {t.name}
-                        </h3>
-                        <p className="truncate font-mono text-[10px] text-zinc-500">{t.id}</p>
-                      </div>
-                    </div>
-                    <span className="shrink-0 rounded border border-white/[0.08] bg-[#12151b] px-2 py-0.5 font-mono text-[10px] uppercase text-zinc-400">
+                    <h3 className="truncate text-sm font-medium text-zinc-100 group-hover:text-white">
+                      {t.name}
+                    </h3>
+                    <span className="shrink-0 rounded border border-[#262b36] bg-[#101217] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
                       {t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'}
                     </span>
                   </div>
-
                   {t.description && (
-                    <p className="mt-2.5 line-clamp-2 text-xs text-zinc-400">{t.description}</p>
+                    <p className="mt-1 line-clamp-2 text-xs text-zinc-500">{t.description}</p>
                   )}
-
-                  <div className="mt-3.5 flex items-center gap-2 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setActiveNodesProfile(t);
-                      }}
-                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
-                        attachedCount > 0
-                          ? 'border-teal-500/25 bg-teal-500/10 text-teal-300 hover:bg-teal-500/20'
-                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:bg-white/[0.07]'
-                      }`}
-                    >
-                      <Server className="h-3 w-3" />
-                      {attachedCount}
-                    </button>
-                    <span className="rounded-md border border-white/[0.07] bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
-                      {varCount} vars
-                    </span>
-                    <span className="ml-auto text-zinc-500">
-                      {formatRelativeTime(t.updated_at)}
-                    </span>
-                  </div>
                 </div>
 
                 <div
-                  className="mt-3.5 flex items-center justify-end gap-1.5 border-t border-white/[0.06] pt-3"
+                  className="mt-4 flex items-center justify-between border-t border-[#20242d] pt-3 text-xs"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <IconSquareBtn
+                  <div className="flex items-center gap-3 font-mono text-[11px] text-zinc-500">
+                    <button
+                      type="button"
+                      onClick={() => setActiveNodesProfile(t)}
+                      className="inline-flex items-center gap-1 text-zinc-300 hover:text-white"
+                    >
+                      <Server className="h-3 w-3 text-zinc-500" />
+                      {attachedCount} {attachedCount === 1 ? 'node' : 'nodes'}
+                    </button>
+                    <span>{varCount} vars</span>
+                    <span>{formatRelativeTime(t.updated_at)}</span>
+                  </div>
+                  <IconBtn
                     size="sm"
-                    tone="gray"
-                    title="Edit Config"
-                    onClick={() => onOpenEditor(t.id)}
-                    icon={<Pencil className="h-3.5 w-3.5" />}
-                  />
-                  <IconSquareBtn
-                    size="sm"
-                    tone="teal"
-                    title="Active Nodes & Deploy"
-                    onClick={() => setActiveNodesProfile(t)}
-                    icon={<Server className="h-3.5 w-3.5" />}
-                  />
-                  <IconSquareBtn
-                    size="sm"
-                    tone="rose"
-                    title="Delete Profile"
+                    danger
+                    title="Delete profile"
                     onClick={async () => {
-                      if (!confirm(`Delete config profile "${t.name}"?`)) return;
+                      if (!confirm(`Delete profile "${t.name}"?`)) return;
                       await api.deleteTemplate(t.id);
                       await onRefresh();
                       notify('ok', `Profile "${t.name}" deleted`);
@@ -201,14 +160,7 @@ export function ProfilesPage({
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         size="sm"
-        header={
-          <OverlayHeader
-            icon={<FileCode2 className="h-4 w-4" />}
-            tone="teal"
-            title="Create Config Profile"
-            subtitle="Configure basic metadata and open full editor"
-          />
-        }
+        title="New Config Profile"
         footer={
           <>
             <button type="button" onClick={() => setCreateOpen(false)} className={btnGhostCls}>
@@ -220,18 +172,16 @@ export function ProfilesPage({
               disabled={busy}
               className={btnPrimaryCls}
             >
-              {busy ? 'Creating...' : 'Create & Open'}
+              {busy ? 'Creating...' : 'Create'}
             </button>
           </>
         }
       >
-        <form id="create-profile-form" onSubmit={handleCreate} className="space-y-3.5">
+        <form id="create-profile-form" onSubmit={handleCreate} className="space-y-3">
           <div>
-            <label className="mb-1 block text-xs text-zinc-400">
-              Profile Name <span className="text-rose-400">*</span>
-            </label>
+            <label className="mb-1 block text-[11px] text-zinc-400">Name *</label>
             <input
-              placeholder="DE-EDGE-1"
+              placeholder="edge-default"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
@@ -240,7 +190,7 @@ export function ProfilesPage({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-zinc-400">Description</label>
+            <label className="mb-1 block text-[11px] text-zinc-400">Description</label>
             <input
               placeholder="Optional note"
               value={desc}
@@ -249,13 +199,13 @@ export function ProfilesPage({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs text-zinc-400">Format</label>
+            <label className="mb-1 block text-[11px] text-zinc-400">Format</label>
             <select
               value={format}
               onChange={(e) => setFormat(e.target.value as 'caddyfile' | 'json')}
               className={inputCls}
             >
-              <option value="caddyfile">Raddyfile (Caddyfile)</option>
+              <option value="caddyfile">Raddyfile</option>
               <option value="json">raddy.json</option>
             </select>
           </div>

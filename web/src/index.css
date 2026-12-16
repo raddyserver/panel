@@ -7,8 +7,8 @@
 
   body {
     font-family: "Inter", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background-color: #111418;
-    color: #e6eaf0;
+    background-color: #0f1115;
+    color: #e4e7ec;
   }
 
   code,
@@ -27,37 +27,36 @@
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.12);
+  background: #2a2f3a;
   border-radius: 9999px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.24);
+  background: #3a4150;
 }
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
 
-/* CodeMirror seamless dark integration */
 .cm-editor {
-  background-color: #12151b !important;
+  background-color: #101217 !important;
   font-family: "JetBrains Mono", ui-monospace, monospace !important;
   font-size: 12.5px !important;
   outline: none !important;
 }
 .cm-editor .cm-gutters {
-  background-color: #12151b !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.06) !important;
-  color: #555e6e !important;
+  background-color: #101217 !important;
+  border-right: 1px solid #1e222b !important;
+  color: #4b5262 !important;
 }
 .cm-editor .cm-activeLineGutter,
 .cm-editor .cm-activeLine {
-  background-color: rgba(255, 255, 255, 0.03) !important;
+  background-color: rgba(255, 255, 255, 0.025) !important;
 }
 .cm-editor .cm-cursor {
-  border-left-color: #2dd4bf !important;
+  border-left-color: #e4e7ec !important;
 }
 .cm-editor .cm-selectionBackground,
 .cm-editor ::selection {
-  background-color: rgba(45, 212, 191, 0.2) !important;
+  background-color: rgba(255, 255, 255, 0.14) !important;
 }

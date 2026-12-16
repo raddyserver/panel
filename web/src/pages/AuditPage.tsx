@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { History, Search } from 'lucide-react';
+import { Search } from 'lucide-react';
 import type { AuditRow } from '../api';
 import { EmptyState, PageHeader, inputCls } from '../components/ui';
 
@@ -19,10 +19,8 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
   }, [audit, query]);
 
   return (
-    <div className="space-y-3.5">
+    <div className="space-y-4">
       <PageHeader
-        icon={<History className="h-4 w-4" />}
-        tone="gray"
         title="Audit Log"
         description={`${filtered.length} event(s)`}
         actions={
@@ -32,7 +30,7 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter events..."
-              className={`${inputCls} py-1.5 pl-8 text-xs`}
+              className={`${inputCls} py-1.5 pl-8`}
             />
           </div>
         }
@@ -40,55 +38,41 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
 
       {filtered.length === 0 ? (
         <EmptyState
-          icon={<History className="h-5 w-5" />}
           title="No audit events"
-          description="Configuration changes, deployments, and certificate rotations will appear here."
+          description="Configuration changes, deployments, and certificate rotations appear here."
         />
       ) : (
-        <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#181c23]">
+        <div className="overflow-hidden rounded-lg border border-[#222630] bg-[#15181f]">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-white/[0.07] bg-white/[0.02] text-[11px] uppercase tracking-wider text-zinc-500">
+            <thead className="border-b border-[#222630] bg-[#12151b] text-[11px] text-zinc-500">
               <tr>
-                <th className="px-4 py-3 font-medium">Time</th>
-                <th className="px-4 py-3 font-medium">Actor</th>
-                <th className="px-4 py-3 font-medium">Action</th>
-                <th className="px-4 py-3 font-medium">Target</th>
-                <th className="px-4 py-3 font-medium">Details</th>
+                <th className="px-4 py-2.5 font-medium">Time</th>
+                <th className="px-4 py-2.5 font-medium">Actor</th>
+                <th className="px-4 py-2.5 font-medium">Action</th>
+                <th className="px-4 py-2.5 font-medium">Target</th>
+                <th className="px-4 py-2.5 font-medium">Details</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-white/[0.05]">
+            <tbody className="divide-y divide-[#1f232c]">
               {filtered.map((a) => {
                 const pairs = Object.entries(a.details ?? {}).slice(0, 4);
                 return (
-                  <tr key={a.id} className="hover:bg-white/[0.02]">
-                    <td className="whitespace-nowrap px-4 py-3 font-mono text-zinc-400 tabular-nums">
+                  <tr key={a.id} className="hover:bg-[#191d26]">
+                    <td className="whitespace-nowrap px-4 py-2.5 font-mono text-zinc-500 tabular-nums">
                       {new Date(a.created_at).toLocaleString()}
                     </td>
-                    <td className="px-4 py-3 font-medium text-zinc-200">{a.actor}</td>
-                    <td className="px-4 py-3">
-                      <span className="rounded border border-teal-500/25 bg-teal-500/10 px-2 py-0.5 font-mono text-[11px] text-teal-300">
-                        {a.action}
-                      </span>
-                    </td>
-                    <td className="px-4 py-3 font-mono text-zinc-400">
+                    <td className="px-4 py-2.5 text-zinc-300">{a.actor}</td>
+                    <td className="px-4 py-2.5 font-mono text-zinc-100">{a.action}</td>
+                    <td className="px-4 py-2.5 font-mono text-zinc-400">
                       {a.target_type}
                       <span className="text-zinc-600">:{a.target_id.slice(0, 8)}</span>
                     </td>
-                    <td className="px-4 py-3">
-                      {pairs.length === 0 ? (
-                        <span className="text-zinc-600">—</span>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {pairs.map(([k, v]) => (
-                            <span
-                              key={k}
-                              className="rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
-                            >
-                              {k}={typeof v === 'string' ? v : JSON.stringify(v)}
-                            </span>
-                          ))}
-                        </div>
-                      )}
+                    <td className="px-4 py-2.5 font-mono text-[11px] text-zinc-500">
+                      {pairs.length === 0
+                        ? '—'
+                        : pairs
+                            .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+                            .join(' · ')}
                     </td>
                   </tr>
                 );
