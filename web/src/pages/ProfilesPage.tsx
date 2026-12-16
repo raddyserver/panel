@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Plus, Server, Trash2 } from 'lucide-react';
+import { ArrowRight, Loader2, Plus, Server, Trash2 } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../api';
 import { ActiveNodesModal } from '../components/modals/ActiveNodesModal';
 import {
@@ -11,6 +11,7 @@ import {
   btnPrimaryCls,
   formatRelativeTime,
   inputCls,
+  type ConfirmOptions,
 } from '../components/ui';
 
 const STARTER_BODY = `{
@@ -30,12 +31,14 @@ export function ProfilesPage({
   nodes,
   onOpenEditor,
   onRefresh,
+  onConfirm,
   notify,
 }: {
   templates: TemplateRow[];
   nodes: NodeRow[];
   onOpenEditor: (id: string) => void;
   onRefresh: () => Promise<void>;
+  onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const [createOpen, setCreateOpen] = useState(false);
@@ -73,10 +76,10 @@ export function ProfilesPage({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="animate-page-enter space-y-4">
       <PageHeader
         title="Config Profiles"
-        description={`${templates.length} profile(s)`}
+        description={`${templates.length} profile(s) · Click a profile to open editor`}
         actions={
           <button onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" />
@@ -105,13 +108,16 @@ export function ProfilesPage({
               <div
                 key={t.id}
                 onClick={() => onOpenEditor(t.id)}
-                className="group flex cursor-pointer flex-col justify-between rounded-lg border border-[#222630] bg-[#15181f] p-4 transition hover:border-[#343b49] hover:bg-[#191d26]"
+                className="group flex cursor-pointer flex-col justify-between rounded-lg border border-[#222630] bg-[#15181f] p-4 transition-colors duration-150 hover:border-[#343b49] hover:bg-[#191d26]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <h3 className="truncate text-sm font-medium text-zinc-100 group-hover:text-white">
-                      {t.name}
-                    </h3>
+                    <div className="flex min-w-0 items-center gap-1.5">
+                      <h3 className="truncate text-sm font-medium text-zinc-100 group-hover:text-white">
+                        {t.name}
+                      </h3>
+                      <ArrowRight className="h-3.5 w-3.5 shrink-0 text-zinc-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-zinc-300" />
+                    </div>
                     <span className="shrink-0 rounded border border-[#262b36] bg-[#101217] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
                       {t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'}
                     </span>
@@ -129,7 +135,8 @@ export function ProfilesPage({
                     <button
                       type="button"
                       onClick={() => setActiveNodesProfile(t)}
-                      className="inline-flex items-center gap-1 text-zinc-300 hover:text-white"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-zinc-300 transition-colors hover:bg-[#222630] hover:text-white"
+                      title="View attached nodes & deploy"
                     >
                       <Server className="h-3 w-3 text-zinc-500" />
                       {attachedCount} {attachedCount === 1 ? 'node' : 'nodes'}
@@ -141,12 +148,22 @@ export function ProfilesPage({
                     size="sm"
                     danger
                     title="Delete profile"
-                    onClick={async () => {
-                      if (!confirm(`Delete profile "${t.name}"?`)) return;
-                      await api.deleteTemplate(t.id);
-                      await onRefresh();
-                      notify('ok', `Profile "${t.name}" deleted`);
-                    }}
+                    onClick={() =>
+                      onConfirm({
+                        title: `Delete profile "${t.name}"?`,
+                        description:
+                          attachedCount > 0
+                            ? `${attachedCount} node(s) currently use this profile and will be detached.`
+                            : 'This config profile will be permanently removed.',
+                        confirmLabel: 'Delete Profile',
+                        danger: true,
+                        onConfirm: async () => {
+                          await api.deleteTemplate(t.id);
+                          await onRefresh();
+                          notify('ok', `Deleted "${t.name}"`);
+                        },
+                      })
+                    }
                     icon={<Trash2 className="h-3.5 w-3.5" />}
                   />
                 </div>
@@ -172,7 +189,8 @@ export function ProfilesPage({
               disabled={busy}
               className={btnPrimaryCls}
             >
-              {busy ? 'Creating...' : 'Create'}
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {busy ? 'Creating...' : 'Create & Open'}
             </button>
           </>
         }

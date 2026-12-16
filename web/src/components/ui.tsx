@@ -1,5 +1,38 @@
-import { useEffect, useState, type ReactNode } from 'react';
-import { Check, Copy, X } from 'lucide-react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Check, Copy, Loader2, X } from 'lucide-react';
+
+/** Keeps an overlay mounted briefly while playing its close animation. */
+function usePresence(open: boolean, durationMs = 170) {
+  const [rendered, setRendered] = useState(open);
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (open) {
+      setRendered(true);
+      const raf = requestAnimationFrame(() => {
+        requestAnimationFrame(() => setVisible(true));
+      });
+      return () => cancelAnimationFrame(raf);
+    } else {
+      setVisible(false);
+      const timer = setTimeout(() => setRendered(false), durationMs);
+      return () => clearTimeout(timer);
+    }
+  }, [open, durationMs]);
+
+  return { rendered, visible };
+}
+
+function useBodyScrollLock(locked: boolean) {
+  useEffect(() => {
+    if (!locked) return;
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = prev;
+    };
+  }, [locked]);
+}
 
 export function IconBtn({
   icon,
@@ -22,7 +55,7 @@ export function IconBtn({
   const tone = danger
     ? 'border-[#332026] bg-[#1e1518] text-rose-400 hover:border-rose-500/40 hover:bg-[#29191e]'
     : active
-      ? 'border-[#353b48] bg-[#252a34] text-white'
+      ? 'border-[#3a4150] bg-[#252a34] text-white'
       : 'border-[#242832] bg-[#181b22] text-zinc-400 hover:border-[#323846] hover:bg-[#1f232c] hover:text-zinc-100';
   return (
     <button
@@ -30,7 +63,7 @@ export function IconBtn({
       title={title}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex shrink-0 items-center justify-center border transition disabled:cursor-not-allowed disabled:opacity-40 ${dims} ${tone}`}
+      className={`inline-flex shrink-0 items-center justify-center border transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-40 ${dims} ${tone}`}
     >
       {icon}
     </button>
@@ -50,7 +83,11 @@ export function StatusDot({ status }: { status: string }) {
     failed: 'bg-rose-400',
     unknown: 'bg-zinc-500',
   };
-  return <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${colors[status] ?? colors.unknown}`} />;
+  return (
+    <span
+      className={`inline-block h-2 w-2 shrink-0 rounded-full transition-colors ${colors[status] ?? colors.unknown}`}
+    />
+  );
 }
 
 export function StatusBadge({ status, label }: { status: string; label?: string }) {
@@ -80,20 +117,21 @@ export function StatusBadge({ status, label }: { status: string; label?: string 
 
 export function PageHeader({
   title,
+  breadcrumb,
   description,
   actions,
 }: {
   title: string;
+  breadcrumb?: ReactNode;
   description?: string;
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#20242d] pb-3.5">
+    <div className="flex min-h-[52px] flex-wrap items-center justify-between gap-3 border-b border-[#20242d] pb-3.5">
       <div className="min-w-0">
+        {breadcrumb && <div className="mb-1 flex items-center gap-1.5 text-xs">{breadcrumb}</div>}
         <h1 className="truncate text-base font-semibold tracking-tight text-zinc-100">{title}</h1>
-        {description && (
-          <p className="mt-0.5 truncate text-xs text-zinc-500">{description}</p>
-        )}
+        {description && <p className="mt-0.5 truncate text-xs text-zinc-500">{description}</p>}
       </div>
       {actions && <div className="flex flex-wrap items-center gap-2">{actions}</div>}
     </div>
@@ -104,34 +142,40 @@ export function MetricTile({
   label,
   value,
   hint,
+  onClick,
 }: {
   label: string;
   value: string;
   hint?: string;
+  onClick?: () => void;
 }) {
+  const Tag = onClick ? 'button' : 'div';
   return (
-    <div className="rounded-lg border border-[#222630] bg-[#15181f] px-4 py-3">
+    <Tag
+      type={onClick ? 'button' : undefined}
+      onClick={onClick}
+      className={`rounded-lg border border-[#222630] bg-[#15181f] px-4 py-3 text-left transition-colors duration-150 ${
+        onClick ? 'hover:border-[#323846] hover:bg-[#191d26]' : ''
+      }`}
+    >
       <div className="text-[11px] font-medium text-zinc-500">{label}</div>
       <div className="mt-1 truncate text-lg font-semibold tracking-tight text-zinc-100 tabular-nums">
         {value}
       </div>
       {hint && <div className="mt-0.5 truncate text-[11px] text-zinc-500">{hint}</div>}
-    </div>
+    </Tag>
   );
 }
 
-export function ProgressBar({
-  value,
-  max = 100,
-}: {
-  value: number;
-  max?: number;
-}) {
+export function ProgressBar({ value, max = 100 }: { value: number; max?: number }) {
   const pct = max > 0 ? Math.min(100, Math.max(0, (value / max) * 100)) : 0;
   const bar = pct >= 85 ? 'bg-rose-400' : pct >= 65 ? 'bg-amber-400' : 'bg-emerald-400';
   return (
     <div className="h-1 w-full overflow-hidden rounded-full bg-[#242832]">
-      <div className={`h-full rounded-full transition-all duration-300 ${bar}`} style={{ width: `${pct}%` }} />
+      <div
+        className={`h-full rounded-full transition-[width,background-color] duration-300 ease-out ${bar}`}
+        style={{ width: `${pct}%` }}
+      />
     </div>
   );
 }
@@ -149,13 +193,13 @@ export function ToggleSwitch({
       role="switch"
       aria-checked={checked}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full transition ${
+      className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors duration-150 ${
         checked ? 'bg-emerald-500' : 'bg-[#2a2f3a]'
       }`}
     >
       <span
-        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition ${
-          checked ? 'translate-x-4.5' : 'translate-x-0.5'
+        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform duration-150 ${
+          checked ? 'translate-x-[18px]' : 'translate-x-[3px]'
         }`}
       />
     </button>
@@ -181,6 +225,9 @@ export function Modal({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const { rendered, visible } = usePresence(open, 170);
+  useBodyScrollLock(rendered);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -190,7 +237,7 @@ export function Modal({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   const widths = {
     sm: 'max-w-md',
@@ -202,15 +249,19 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+      className={`fixed inset-0 z-50 flex items-center justify-center p-4 transition-opacity duration-150 ease-out ${
+        visible ? 'bg-black/70 opacity-100' : 'bg-black/0 opacity-0'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`flex max-h-[90vh] w-full flex-col overflow-hidden rounded-xl border border-[#262b36] bg-[#14171d] shadow-2xl shadow-black/75 ${widths[size]}`}
+        className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-xl border border-[#262b36] bg-[#14171d] shadow-2xl shadow-black/80 transition-all duration-150 ease-out ${
+          widths[size]
+        } ${visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'}`}
       >
-        <div className="flex items-center justify-between gap-4 border-b border-[#222630] px-5 py-3.5">
+        <div className="flex shrink-0 items-center justify-between gap-4 border-b border-[#222630] px-5 py-3.5">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="truncate text-sm font-semibold text-zinc-100">{title}</h2>
@@ -223,14 +274,15 @@ export function Modal({
           <button
             type="button"
             onClick={onClose}
-            className="shrink-0 rounded-md p-1 text-zinc-500 transition hover:bg-[#222630] hover:text-zinc-200"
+            aria-label="Close"
+            className="shrink-0 rounded-md p-1 text-zinc-500 transition-colors hover:bg-[#222630] hover:text-zinc-200"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto px-5 py-4">{children}</div>
         {footer && (
-          <div className="flex items-center justify-between gap-3 border-t border-[#222630] bg-[#111419] px-5 py-3">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#222630] bg-[#111419] px-5 py-3">
             {footer}
           </div>
         )}
@@ -254,6 +306,9 @@ export function Drawer({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const { rendered, visible } = usePresence(open, 200);
+  useBodyScrollLock(rendered);
+
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => {
@@ -263,17 +318,23 @@ export function Drawer({
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
 
-  if (!open) return null;
+  if (!rendered) return null;
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-black/65"
+      className={`fixed inset-0 z-50 flex justify-end transition-colors duration-200 ease-out ${
+        visible ? 'bg-black/65' : 'bg-black/0'
+      }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex h-full w-full max-w-[480px] flex-col border-l border-[#262b36] bg-[#14171d] shadow-2xl shadow-black/75">
-        <div className="flex items-center justify-between gap-3 border-b border-[#222630] px-5 py-3.5">
+      <div
+        className={`flex h-full w-full max-w-[520px] flex-col border-l border-[#262b36] bg-[#14171d] shadow-2xl shadow-black/80 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
+          visible ? 'translate-x-0' : 'translate-x-full'
+        }`}
+      >
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[#222630] px-5 py-3.5">
           <div className="min-w-0">
             <h2 className="truncate text-sm font-semibold text-zinc-100">{title}</h2>
             {subtitle && (
@@ -283,19 +344,81 @@ export function Drawer({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md p-1 text-zinc-500 transition hover:bg-[#222630] hover:text-zinc-200"
+            aria-label="Close"
+            className="rounded-md p-1 text-zinc-500 transition-colors hover:bg-[#222630] hover:text-zinc-200"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
         <div className="flex-1 overflow-y-auto p-5">{children}</div>
         {footer && (
-          <div className="flex items-center justify-between gap-3 border-t border-[#222630] bg-[#111419] px-5 py-3">
+          <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[#222630] bg-[#111419] px-5 py-3">
             {footer}
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+export interface ConfirmOptions {
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  danger?: boolean;
+  onConfirm: () => Promise<void> | void;
+}
+
+export function ConfirmDialog({
+  options,
+  onClose,
+}: {
+  options: ConfirmOptions | null;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const lastOptionsRef = useRef<ConfirmOptions | null>(null);
+  if (options) lastOptionsRef.current = options;
+  const active = options ?? lastOptionsRef.current;
+
+  const run = async () => {
+    if (!active) return;
+    setBusy(true);
+    try {
+      await active.onConfirm();
+      onClose();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={Boolean(options)}
+      onClose={() => {
+        if (!busy) onClose();
+      }}
+      size="sm"
+      title={active?.title ?? ''}
+      footer={
+        <>
+          <button type="button" disabled={busy} onClick={onClose} className={btnGhostCls}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void run()}
+            className={active?.danger ? btnDangerCls : btnPrimaryCls}
+          >
+            {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            {active?.confirmLabel ?? 'Confirm'}
+          </button>
+        </>
+      }
+    >
+      <p className="text-xs leading-relaxed text-zinc-400">{active?.description}</p>
+    </Modal>
   );
 }
 
@@ -322,7 +445,7 @@ export function CopyBox({
         <button
           type="button"
           onClick={copy}
-          className="inline-flex items-center gap-1 rounded border border-[#2a2f3a] bg-[#181b22] px-2 py-0.5 text-[11px] text-zinc-300 hover:bg-[#222630]"
+          className="inline-flex items-center gap-1 rounded border border-[#2a2f3a] bg-[#181b22] px-2 py-0.5 text-[11px] text-zinc-300 transition-colors hover:bg-[#222630]"
         >
           {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
           {copied ? 'Copied' : 'Copy'}
@@ -374,13 +497,13 @@ export function formatRelativeTime(iso: string | null): string {
 }
 
 export const inputCls =
-  'w-full rounded-lg border border-[#262b36] bg-[#101217] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 transition focus:border-[#4b5568] focus:outline-none';
+  'w-full rounded-lg border border-[#262b36] bg-[#101217] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 transition-colors duration-150 focus:border-[#4b5568] focus:outline-none';
 
 export const btnPrimaryCls =
-  'inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition hover:bg-white disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex items-center justify-center gap-1.5 rounded-lg bg-zinc-100 px-3 py-1.5 text-xs font-medium text-zinc-950 transition-colors duration-150 hover:bg-white disabled:cursor-not-allowed disabled:opacity-45';
 
 export const btnGhostCls =
-  'inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#262b36] bg-[#181b22] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:border-[#343b49] hover:bg-[#1f232c] disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex items-center justify-center gap-1.5 rounded-lg border border-[#262b36] bg-[#181b22] px-3 py-1.5 text-xs font-medium text-zinc-200 transition-colors duration-150 hover:border-[#343b49] hover:bg-[#1f232c] disabled:cursor-not-allowed disabled:opacity-45';
 
 export const btnDangerCls =
-  'inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex items-center justify-center gap-1.5 rounded-lg border border-rose-500/30 bg-rose-500/12 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors duration-150 hover:bg-rose-500/22 disabled:cursor-not-allowed disabled:opacity-45';

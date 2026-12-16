@@ -1,10 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowLeft,
+  ChevronRight,
   Code2,
   Copy,
+  Loader2,
   Maximize2,
   Minimize2,
+  Play,
   Plus,
   Save,
   Server,
@@ -21,6 +23,7 @@ import {
   btnGhostCls,
   btnPrimaryCls,
   inputCls,
+  type ConfirmOptions,
 } from '../components/ui';
 
 export function ProfileEditorPage({
@@ -29,6 +32,7 @@ export function ProfileEditorPage({
   files,
   onBack,
   onRefresh,
+  onConfirm,
   notify,
 }: {
   profile: TemplateRow;
@@ -36,6 +40,7 @@ export function ProfileEditorPage({
   files: ManagedFileRow[];
   onBack: () => void;
   onRefresh: () => Promise<void>;
+  onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const [name, setName] = useState(profile.name);
@@ -49,7 +54,7 @@ export function ProfileEditorPage({
     })),
   );
 
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<'save' | 'validate' | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [filesDrawerOpen, setFilesDrawerOpen] = useState(false);
   const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
@@ -72,9 +77,33 @@ export function ProfileEditorPage({
     );
   }, [profile]);
 
-  const attachedCount = nodes.filter((n) => n.template_id === profile.id).length;
+  const isDirty = useMemo(() => {
+    if (name !== profile.name) return true;
+    if (desc !== profile.description) return true;
+    if (format !== profile.format) return true;
+    if (body !== profile.body) return true;
+    const origVars = Object.entries(profile.default_vars ?? {})
+      .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`)
+      .sort()
+      .join('\n');
+    const curVars = varsList
+      .filter((r) => r.key.trim())
+      .map((r) => `${r.key.trim()}=${r.value}`)
+      .sort()
+      .join('\n');
+    return origVars !== curVars;
+  }, [name, desc, format, body, varsList, profile]);
 
-  const handleSave = async () => {
+  const attachedNodes = useMemo(
+    () => nodes.filter((n) => n.template_id === profile.id),
+    [nodes, profile.id],
+  );
+  const onlineAttachedNode = useMemo(
+    () => attachedNodes.find((n) => n.status === 'online') ?? null,
+    [attachedNodes],
+  );
+
+  const handleSave = useCallback(async (): Promise<boolean> => {
     if (format === 'json') {
       try {
         JSON.parse(body);
@@ -82,11 +111,11 @@ export function ProfileEditorPage({
         const msg = `${new Date().toLocaleTimeString()} | Invalid JSON: ${(e as Error).message}`;
         setStatusLine({ kind: 'err', text: msg });
         notify('err', 'Invalid JSON syntax');
-        return;
+        return false;
       }
     }
 
-    setBusy(true);
+    setBusy('save');
     try {
       const default_vars: Record<string, string> = {};
       for (const row of varsList) {
@@ -100,17 +129,66 @@ export function ProfileEditorPage({
         default_vars,
       });
       await onRefresh();
-      setStatusLine({
-        kind: 'ok',
-        text: `${new Date().toLocaleTimeString()} | Saved.`,
-      });
-      notify('ok', `Profile "${name.trim()}" saved`);
+      setStatusLine({ kind: 'ok', text: `${new Date().toLocaleTimeString()} | Profile saved.` });
+      notify('ok', `Saved "${name.trim()}"`);
+      return true;
+    } catch (e) {
+      const errMsg = (e as Error).message;
+      setStatusLine({ kind: 'err', text: `${new Date().toLocaleTimeString()} | ${errMsg}` });
+      notify('err', errMsg);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }, [body, desc, format, name, notify, onRefresh, profile.id, varsList]);
+
+  // Global Cmd+S / Ctrl+S inside editor
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (!busy) void handleSave();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [busy, handleSave]);
+
+  const handleValidateOnNode = async () => {
+    if (!onlineAttachedNode) {
+      notify('err', 'Assign an online node to this profile to run remote raddy validate');
+      return;
+    }
+    if (isDirty) {
+      const saved = await handleSave();
+      if (!saved) return;
+    }
+    setBusy('validate');
+    try {
+      const res = await api.validateNode(onlineAttachedNode.id);
+      if (res.result.ok) {
+        const msg = res.result.stdout.trim() || 'Raddy config is valid.';
+        setStatusLine({
+          kind: 'ok',
+          text: `${new Date().toLocaleTimeString()} | [${onlineAttachedNode.name}] ${msg}`,
+        });
+        notify('ok', `Validated on ${onlineAttachedNode.name}`);
+      } else {
+        const msg =
+          [res.result.stderr, res.result.error].filter(Boolean).join(' ').trim() ||
+          'Validation failed.';
+        setStatusLine({
+          kind: 'err',
+          text: `${new Date().toLocaleTimeString()} | [${onlineAttachedNode.name}] ${msg}`,
+        });
+        notify('err', `Validation failed on ${onlineAttachedNode.name}`);
+      }
     } catch (e) {
       const errMsg = (e as Error).message;
       setStatusLine({ kind: 'err', text: `${new Date().toLocaleTimeString()} | ${errMsg}` });
       notify('err', errMsg);
     } finally {
-      setBusy(false);
+      setBusy(null);
     }
   };
 
@@ -133,17 +211,62 @@ export function ProfileEditorPage({
           .join('\n')
           .trimEnd() + '\n';
       setBody(cleaned);
-      setStatusLine({ kind: 'ok', text: `${new Date().toLocaleTimeString()} | Cleaned whitespace.` });
+      setStatusLine({
+        kind: 'ok',
+        text: `${new Date().toLocaleTimeString()} | Cleaned Raddyfile formatting.`,
+      });
     }
   };
 
-  const editorHeight = fullscreen ? 'calc(100vh - 190px)' : '560px';
+  const requestBack = () => {
+    if (isDirty) {
+      onConfirm({
+        title: 'Leave with unsaved changes?',
+        description: `Your edits to "${name || profile.name}" have not been saved yet.`,
+        confirmLabel: 'Discard & Leave',
+        danger: true,
+        onConfirm: () => {
+          setFullscreen(false);
+          onBack();
+        },
+      });
+      return;
+    }
+    setFullscreen(false);
+    onBack();
+  };
+
+  const editorHeight = fullscreen ? 'calc(100vh - 205px)' : '560px';
 
   return (
-    <div className={fullscreen ? 'fixed inset-0 z-50 bg-[#0f1115] p-4' : 'space-y-4'}>
+    <div
+      className={
+        fullscreen
+          ? 'fixed inset-0 z-50 bg-[#0f1115] p-4'
+          : 'animate-page-enter space-y-4'
+      }
+    >
       <PageHeader
+        breadcrumb={
+          <>
+            <button
+              type="button"
+              onClick={requestBack}
+              className="text-zinc-500 transition-colors hover:text-zinc-200"
+            >
+              Config Profiles
+            </button>
+            <ChevronRight className="h-3 w-3 text-zinc-600" />
+            <span className="text-zinc-300">{name || profile.name}</span>
+            {isDirty && (
+              <span className="ml-1 rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                Unsaved
+              </span>
+            )}
+          </>
+        }
         title={name || profile.name}
-        description={profile.id}
+        description={profile.description || `${format === 'json' ? 'raddy.json' : 'Raddyfile'} · ${attachedNodes.length} node(s)`}
         actions={
           <>
             <button
@@ -152,20 +275,12 @@ export function ProfileEditorPage({
               className={btnGhostCls}
             >
               <SlidersHorizontal className="h-3.5 w-3.5" />
-              Settings
+              Settings & Vars
             </button>
             <button type="button" onClick={() => setFilesDrawerOpen(true)} className={btnGhostCls}>
               <Code2 className="h-3.5 w-3.5" />
               Files ({files.length})
             </button>
-            <IconBtn
-              title="Back to Config Profiles"
-              onClick={() => {
-                setFullscreen(false);
-                onBack();
-              }}
-              icon={<ArrowLeft className="h-4 w-4" />}
-            />
           </>
         }
       />
@@ -176,15 +291,15 @@ export function ProfileEditorPage({
         </div>
 
         <div
-          className={`border-b border-[#20242d] px-4 py-1.5 font-mono text-[11px] ${
+          className={`border-b border-[#20242d] px-4 py-2 font-mono text-[11px] ${
             statusLine.kind === 'ok' ? 'text-emerald-400' : 'text-rose-400'
           }`}
         >
           {statusLine.text}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#13161c] px-3 py-2">
-          <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-[#13161c] px-3 py-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             <IconBtn
               size="sm"
               title={fullscreen ? 'Exit fullscreen' : 'Fullscreen'}
@@ -199,12 +314,37 @@ export function ProfileEditorPage({
             />
             <button
               type="button"
-              disabled={busy}
+              disabled={busy !== null}
               onClick={() => void handleSave()}
-              className={btnPrimaryCls}
+              className={isDirty ? btnPrimaryCls : btnGhostCls}
             >
-              <Save className="h-3.5 w-3.5" />
-              {busy ? 'Saving...' : 'Save'}
+              {busy === 'save' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              Save
+              <kbd className="hidden rounded border border-current/20 px-1 font-mono text-[10px] opacity-70 sm:inline">
+                ⌘S
+              </kbd>
+            </button>
+            <button
+              type="button"
+              disabled={busy !== null || !onlineAttachedNode}
+              title={
+                onlineAttachedNode
+                  ? `Run raddy validate on ${onlineAttachedNode.name}`
+                  : 'Attach an online node to validate remotely'
+              }
+              onClick={() => void handleValidateOnNode()}
+              className={btnGhostCls}
+            >
+              {busy === 'validate' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+              Validate
             </button>
             <button type="button" onClick={handleFormat} className={btnGhostCls}>
               Format
@@ -217,16 +357,23 @@ export function ProfileEditorPage({
             </span>
             <button
               type="button"
-              onClick={() => setActiveNodesOpen(true)}
-              className={btnGhostCls}
+              onClick={async () => {
+                if (isDirty) {
+                  const ok = await handleSave();
+                  if (!ok) return;
+                }
+                setActiveNodesOpen(true);
+              }}
+              className={btnPrimaryCls}
             >
               <Server className="h-3.5 w-3.5" />
-              Deploy ({attachedCount})
+              Deploy ({attachedNodes.length})
             </button>
           </div>
         </div>
       </div>
 
+      {/* Settings & Default Variables Drawer */}
       <Drawer
         open={settingsDrawerOpen}
         onClose={() => setSettingsDrawerOpen(false)}
@@ -243,10 +390,10 @@ export function ProfileEditorPage({
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy !== null}
               onClick={async () => {
-                await handleSave();
-                setSettingsDrawerOpen(false);
+                const ok = await handleSave();
+                if (ok) setSettingsDrawerOpen(false);
               }}
               className={btnPrimaryCls}
             >
@@ -296,7 +443,7 @@ export function ProfileEditorPage({
               </button>
             </div>
             {varsList.length === 0 ? (
-              <p className="text-xs text-zinc-500">None defined.</p>
+              <p className="text-xs text-zinc-500">No default variables defined.</p>
             ) : (
               <div className="space-y-1.5">
                 {varsList.map((row, idx) => (
@@ -336,14 +483,17 @@ export function ProfileEditorPage({
         </div>
       </Drawer>
 
+      {/* Managed Files Reference Drawer */}
       <Drawer
         open={filesDrawerOpen}
         onClose={() => setFilesDrawerOpen(false)}
         title="Managed Files"
-        subtitle="Click to copy path"
+        subtitle="Click to copy path for use in Raddyfile"
       >
         {files.length === 0 ? (
-          <p className="text-xs text-zinc-500">No managed files yet.</p>
+          <p className="text-xs text-zinc-500">
+            No managed files yet. Create them in the Files tab.
+          </p>
         ) : (
           <div className="space-y-2">
             {files.map((f) => {

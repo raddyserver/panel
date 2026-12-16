@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Search } from 'lucide-react';
+import { Search, X } from 'lucide-react';
 import type { AuditRow } from '../api';
 import { EmptyState, PageHeader, inputCls } from '../components/ui';
 
@@ -19,7 +19,7 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
   }, [audit, query]);
 
   return (
-    <div className="space-y-4">
+    <div className="animate-page-enter space-y-4">
       <PageHeader
         title="Audit Log"
         description={`${filtered.length} event(s)`}
@@ -30,8 +30,17 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Filter events..."
-              className={`${inputCls} py-1.5 pl-8`}
+              className={`${inputCls} py-1.5 pl-8 pr-7`}
             />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
         }
       />
@@ -57,7 +66,7 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
               {filtered.map((a) => {
                 const pairs = Object.entries(a.details ?? {}).slice(0, 4);
                 return (
-                  <tr key={a.id} className="hover:bg-[#191d26]">
+                  <tr key={a.id} className="transition-colors hover:bg-[#191d26]">
                     <td className="whitespace-nowrap px-4 py-2.5 font-mono text-zinc-500 tabular-nums">
                       {new Date(a.created_at).toLocaleString()}
                     </td>

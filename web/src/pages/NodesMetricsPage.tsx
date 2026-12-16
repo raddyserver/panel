@@ -8,15 +8,21 @@ import {
   formatUptime,
 } from '../components/ui';
 
-export function NodesMetricsPage({ nodes }: { nodes: NodeRow[] }) {
+export function NodesMetricsPage({
+  nodes,
+  onOpenNode,
+}: {
+  nodes: NodeRow[];
+  onOpenNode: (nodeId: string) => void;
+}) {
   return (
-    <div className="space-y-4">
+    <div className="animate-page-enter space-y-4">
       <PageHeader title="Metrics" description="Host resources and Raddy runtime telemetry" />
 
       {nodes.length === 0 ? (
         <EmptyState
           title="No metrics available"
-          description="Add a node in Nodes → Management to collect telemetry."
+          description="Add a node in the Nodes tab to collect telemetry."
         />
       ) : (
         <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
@@ -31,7 +37,8 @@ export function NodesMetricsPage({ nodes }: { nodes: NodeRow[] }) {
             return (
               <div
                 key={node.id}
-                className="space-y-3.5 rounded-lg border border-[#222630] bg-[#15181f] p-4"
+                onClick={() => onOpenNode(node.id)}
+                className="cursor-pointer space-y-3.5 rounded-lg border border-[#222630] bg-[#15181f] p-4 transition-colors duration-150 hover:border-[#323846] hover:bg-[#191d26]"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>

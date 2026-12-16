@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Upload, XCircle } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
 import { Modal, StatusBadge, btnGhostCls, btnPrimaryCls } from '../ui';
@@ -16,20 +16,23 @@ export function ActiveNodesModal({
   onDeployed: () => Promise<void>;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const lastProfileRef = useRef<TemplateRow | null>(null);
+  if (profile) lastProfileRef.current = profile;
+  const active = profile ?? lastProfileRef.current;
+
   const [busy, setBusy] = useState(false);
   const [results, setResults] = useState<
     Array<{ node_name: string; outcome: { ok: boolean; error?: string } }> | null
   >(null);
 
-  if (!profile) return null;
-
-  const attached = nodes.filter((n) => n.template_id === profile.id);
+  const attached = active ? nodes.filter((n) => n.template_id === active.id) : [];
 
   const deployAll = async () => {
+    if (!active) return;
     setBusy(true);
     setResults(null);
     try {
-      const res = await api.deployTemplate(profile.id);
+      const res = await api.deployTemplate(active.id);
       setResults(res.results);
       const failed = res.results.filter((r) => !r.outcome.ok).length;
       notify(
@@ -44,32 +47,28 @@ export function ActiveNodesModal({
     }
   };
 
+  const handleClose = () => {
+    if (busy) return;
+    setResults(null);
+    onClose();
+  };
+
   return (
     <Modal
       open={Boolean(profile)}
-      onClose={() => {
-        setResults(null);
-        onClose();
-      }}
+      onClose={handleClose}
       size="md"
-      title={`Active Nodes · ${profile.name}`}
+      title={active ? `Deploy · ${active.name}` : 'Deploy'}
       subtitle={`${attached.length} attached node(s)`}
       footer={
         <>
-          <button
-            type="button"
-            onClick={() => {
-              setResults(null);
-              onClose();
-            }}
-            className={btnGhostCls}
-          >
+          <button type="button" disabled={busy} onClick={handleClose} className={btnGhostCls}>
             Close
           </button>
           <button
             type="button"
             disabled={busy || attached.length === 0}
-            onClick={deployAll}
+            onClick={() => void deployAll()}
             className={btnPrimaryCls}
           >
             {busy ? (
@@ -84,7 +83,7 @@ export function ActiveNodesModal({
     >
       {attached.length === 0 ? (
         <div className="py-8 text-center text-xs text-zinc-500">
-          No nodes are assigned to this profile.
+          No nodes are assigned to this profile yet. Assign it from the Nodes tab.
         </div>
       ) : (
         <div className="space-y-1.5">

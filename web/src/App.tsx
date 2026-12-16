@@ -9,7 +9,9 @@ import {
   type NodeRow,
   type TemplateRow,
 } from './api';
+import { CommandPalette } from './components/CommandPalette';
 import { TopNav, type NavRoute } from './components/TopNav';
+import { ConfirmDialog, type ConfirmOptions } from './components/ui';
 import { AuditPage } from './pages/AuditPage';
 import { AuthScreen } from './pages/AuthScreen';
 import { FilesPage } from './pages/FilesPage';
@@ -19,10 +21,36 @@ import { NodesPage } from './pages/NodesPage';
 import { ProfileEditorPage } from './pages/ProfileEditorPage';
 import { ProfilesPage } from './pages/ProfilesPage';
 
+function parseHash(): { route: NavRoute; profileId: string | null } {
+  const raw = window.location.hash.replace(/^#\/?/, '');
+  const [seg, id] = raw.split('/');
+  if (seg === 'home') return { route: 'home', profileId: null };
+  if (seg === 'metrics') return { route: 'nodes-metrics', profileId: null };
+  if (seg === 'profiles') return { route: 'profiles', profileId: id || null };
+  if (seg === 'files') return { route: 'files', profileId: null };
+  if (seg === 'audit') return { route: 'audit', profileId: null };
+  return { route: 'nodes', profileId: null };
+}
+
+function buildHash(route: NavRoute, profileId: string | null): string {
+  if (route === 'home') return '#/home';
+  if (route === 'nodes-metrics') return '#/metrics';
+  if (route === 'profiles') return profileId ? `#/profiles/${profileId}` : '#/profiles';
+  if (route === 'files') return '#/files';
+  if (route === 'audit') return '#/audit';
+  return '#/nodes';
+}
+
 export default function App() {
+  const initial = parseHash();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
-  const [route, setRoute] = useState<NavRoute>('nodes');
-  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [route, setRoute] = useState<NavRoute>(initial.route);
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(initial.profileId);
+
+  const [pendingOpenNodeId, setPendingOpenNodeId] = useState<string | null>(null);
+  const [pendingOpenFileId, setPendingOpenFileId] = useState<string | null>(null);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
 
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [nodes, setNodes] = useState<NodeRow[]>([]);
@@ -34,6 +62,38 @@ export default function App() {
 
   const notify = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
+  }, []);
+
+  const navigate = useCallback((nextRoute: NavRoute, nextProfileId: string | null = null) => {
+    setRoute(nextRoute);
+    setEditingProfileId(nextProfileId);
+    const nextHash = buildHash(nextRoute, nextProfileId);
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash;
+    }
+  }, []);
+
+  // Sync browser back/forward buttons
+  useEffect(() => {
+    const onHashChange = () => {
+      const parsed = parseHash();
+      setRoute(parsed.route);
+      setEditingProfileId(parsed.profileId);
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, []);
+
+  // Global Cmd+K / Ctrl+K quick jump
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
   }, []);
 
   useEffect(() => {
@@ -87,6 +147,22 @@ export default function App() {
     }
   }, [auth?.authenticated, refreshAll]);
 
+  const openNodeById = useCallback(
+    (nodeId: string) => {
+      navigate('nodes');
+      setPendingOpenNodeId(nodeId);
+    },
+    [navigate],
+  );
+
+  const openFileById = useCallback(
+    (fileId: string) => {
+      navigate('files');
+      setPendingOpenFileId(fileId);
+    },
+    [navigate],
+  );
+
   if (!auth) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#0f1115] text-xs text-zinc-500">
@@ -109,19 +185,20 @@ export default function App() {
   }
 
   const editingProfile = templates.find((t) => t.id === editingProfileId) ?? null;
+  const onlineCount = nodes.filter((n) => n.status === 'online').length;
 
   return (
     <div className="min-h-screen bg-[#0f1115] text-[#e4e7ec]">
       <TopNav
         route={route}
-        onSelect={(next) => {
-          setRoute(next);
-          setEditingProfileId(null);
-        }}
+        onSelect={(next) => navigate(next, null)}
+        nodesCount={nodes.length}
+        onlineCount={onlineCount}
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
         refreshing={refreshing}
         onRefresh={() => void refreshAll(false)}
+        onOpenSearch={() => setPaletteOpen(true)}
         onLogout={async () => {
           await api.logout();
           await refreshAuth();
@@ -130,7 +207,14 @@ export default function App() {
 
       <main className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6">
         {route === 'home' && dashboard && (
-          <HomePage data={dashboard} nodes={nodes} templates={templates} files={files} />
+          <HomePage
+            data={dashboard}
+            nodes={nodes}
+            templates={templates}
+            files={files}
+            onNavigate={(r) => navigate(r)}
+            onOpenNode={openNodeById}
+          />
         )}
 
         {route === 'nodes' && (
@@ -139,23 +223,26 @@ export default function App() {
             nodes={nodes}
             templates={templates}
             files={files}
-            onOpenProfileEditor={(pid) => {
-              setRoute('profiles');
-              setEditingProfileId(pid);
-            }}
+            externalOpenNodeId={pendingOpenNodeId}
+            onClearExternalNode={() => setPendingOpenNodeId(null)}
+            onOpenProfileEditor={(pid) => navigate('profiles', pid)}
             onRefresh={() => refreshAll(true)}
+            onConfirm={setConfirmOpts}
             notify={notify}
           />
         )}
 
-        {route === 'nodes-metrics' && <NodesMetricsPage nodes={nodes} />}
+        {route === 'nodes-metrics' && (
+          <NodesMetricsPage nodes={nodes} onOpenNode={openNodeById} />
+        )}
 
         {route === 'profiles' && !editingProfile && (
           <ProfilesPage
             templates={templates}
             nodes={nodes}
-            onOpenEditor={(id) => setEditingProfileId(id)}
+            onOpenEditor={(id) => navigate('profiles', id)}
             onRefresh={() => refreshAll(true)}
+            onConfirm={setConfirmOpts}
             notify={notify}
           />
         )}
@@ -165,18 +252,40 @@ export default function App() {
             profile={editingProfile}
             nodes={nodes}
             files={files}
-            onBack={() => setEditingProfileId(null)}
+            onBack={() => navigate('profiles', null)}
             onRefresh={() => refreshAll(true)}
+            onConfirm={setConfirmOpts}
             notify={notify}
           />
         )}
 
         {route === 'files' && (
-          <FilesPage files={files} onRefresh={() => refreshAll(true)} notify={notify} />
+          <FilesPage
+            files={files}
+            externalOpenFileId={pendingOpenFileId}
+            onClearExternalFile={() => setPendingOpenFileId(null)}
+            onRefresh={() => refreshAll(true)}
+            onConfirm={setConfirmOpts}
+            notify={notify}
+          />
         )}
 
         {route === 'audit' && <AuditPage audit={audit} />}
       </main>
+
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        nodes={nodes}
+        templates={templates}
+        files={files}
+        onNavigate={(r) => navigate(r)}
+        onOpenNode={openNodeById}
+        onOpenProfile={(pid) => navigate('profiles', pid)}
+        onOpenFile={openFileById}
+      />
+
+      <ConfirmDialog options={confirmOpts} onClose={() => setConfirmOpts(null)} />
 
       {toast && <Toast toast={toast} onClose={() => setToast(null)} />}
     </div>
@@ -191,7 +300,7 @@ function Toast({
   onClose: () => void;
 }) {
   return (
-    <div className="fixed bottom-4 right-4 z-50 max-w-sm">
+    <div className="animate-toast-enter fixed bottom-4 right-4 z-50 max-w-sm">
       <div
         className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-xl shadow-black/70 ${
           toast.kind === 'ok'

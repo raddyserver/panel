@@ -1,5 +1,19 @@
-import { useMemo, useState } from 'react';
-import { LayoutGrid, Plus, RefreshCw, Search, Table2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  History,
+  LayoutGrid,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCw,
+  Search,
+  Sliders,
+  Table2,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import {
   api,
   formatBytes,
@@ -9,8 +23,7 @@ import {
   type TemplateRow,
 } from '../api';
 import { CreateNodeModal } from '../components/modals/CreateNodeModal';
-import { EditNodeModal } from '../components/modals/EditNodeModal';
-import { NodeRevisionsModal } from '../components/modals/NodeRevisionsModal';
+import { EditNodeModal, type NodeModalTab } from '../components/modals/EditNodeModal';
 import {
   EmptyState,
   IconBtn,
@@ -23,6 +36,7 @@ import {
   btnPrimaryCls,
   formatUptime,
   inputCls,
+  type ConfirmOptions,
 } from '../components/ui';
 
 export function NodesPage({
@@ -30,25 +44,39 @@ export function NodesPage({
   nodes,
   templates,
   files,
+  externalOpenNodeId,
+  onClearExternalNode,
   onOpenProfileEditor,
   onRefresh,
+  onConfirm,
   notify,
 }: {
   dashboard: DashboardData | null;
   nodes: NodeRow[];
   templates: TemplateRow[];
   files: ManagedFileRow[];
+  externalOpenNodeId: string | null;
+  onClearExternalNode: () => void;
   onOpenProfileEditor: (profileId: string) => void;
   onRefresh: () => Promise<void>;
+  onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const [view, setView] = useState<'rows' | 'table'>('rows');
-  const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
-  const [revisionsNodeId, setRevisionsNodeId] = useState<string | null>(null);
+  const [modalTab, setModalTab] = useState<NodeModalTab>('overview');
+  const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [reloadingAll, setReloadingAll] = useState(false);
+
+  useEffect(() => {
+    if (externalOpenNodeId) {
+      setModalTab('overview');
+      setEditingNodeId(externalOpenNodeId);
+      onClearExternalNode();
+    }
+  }, [externalOpenNodeId, onClearExternalNode]);
 
   const tplById = useMemo(() => new Map(templates.map((t) => [t.id, t.name])), [templates]);
 
@@ -64,30 +92,44 @@ export function NodesPage({
   }, [nodes, query]);
 
   const editingNode = nodes.find((n) => n.id === editingNodeId) ?? null;
-  const revisionsNode = nodes.find((n) => n.id === revisionsNodeId) ?? null;
   const fleet = dashboard?.fleet;
 
-  const reloadAll = async () => {
+  const openNode = (id: string, tab: NodeModalTab = 'overview') => {
+    setRowMenuId(null);
+    setModalTab(tab);
+    setEditingNodeId(id);
+  };
+
+  const requestReloadAll = () => {
     const online = nodes.filter((n) => n.status === 'online');
-    if (online.length === 0) return;
-    if (!confirm(`Send SIGUSR1 reload to ${online.length} online node(s)?`)) return;
-    setReloadingAll(true);
-    let ok = 0;
-    for (const n of online) {
-      try {
-        const res = await api.reloadNode(n.id);
-        if (res.ok) ok++;
-      } catch {
-        // continue
-      }
+    if (online.length === 0) {
+      notify('err', 'No online nodes to reload');
+      return;
     }
-    setReloadingAll(false);
-    notify('ok', `Reloaded ${ok} / ${online.length} node(s)`);
-    await onRefresh();
+    onConfirm({
+      title: `Reload ${online.length} online node(s)?`,
+      description: 'Each online node will receive a zero-downtime SIGUSR1 reload signal.',
+      confirmLabel: 'Reload All',
+      onConfirm: async () => {
+        setReloadingAll(true);
+        let ok = 0;
+        for (const n of online) {
+          try {
+            const res = await api.reloadNode(n.id);
+            if (res.ok) ok++;
+          } catch {
+            // continue
+          }
+        }
+        setReloadingAll(false);
+        notify('ok', `Reloaded ${ok} / ${online.length} node(s)`);
+        await onRefresh();
+      },
+    });
   };
 
   return (
-    <div className="space-y-4">
+    <div className="animate-page-enter space-y-4">
       {fleet && (
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <MetricTile
@@ -118,50 +160,10 @@ export function NodesPage({
         description={`${nodes.length} server(s)`}
         actions={
           <>
-            {searchOpen && (
-              <div className="relative w-48 sm:w-56">
-                <input
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Filter..."
-                  autoFocus
-                  className={`${inputCls} py-1.5 pr-7`}
-                />
-                {query && (
-                  <button
-                    type="button"
-                    onClick={() => setQuery('')}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            )}
-            <IconBtn
-              active={searchOpen}
-              title="Search"
-              onClick={() => {
-                setSearchOpen((v) => !v);
-                if (searchOpen) setQuery('');
-              }}
-              icon={<Search className="h-3.5 w-3.5" />}
-            />
-            <IconBtn
-              title={view === 'rows' ? 'Table view' : 'Row view'}
-              onClick={() => setView((v) => (v === 'rows' ? 'table' : 'rows'))}
-              icon={
-                view === 'rows' ? (
-                  <Table2 className="h-3.5 w-3.5" />
-                ) : (
-                  <LayoutGrid className="h-3.5 w-3.5" />
-                )
-              }
-            />
             <button
               type="button"
               disabled={reloadingAll}
-              onClick={() => void reloadAll()}
+              onClick={requestReloadAll}
               className={btnGhostCls}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${reloadingAll ? 'animate-spin' : ''}`} />
@@ -174,6 +176,55 @@ export function NodesPage({
           </>
         }
       />
+
+      {/* Stable Filter Bar — controls never shift when searching */}
+      {nodes.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="relative w-full max-w-xs">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Filter by name, host, or region..."
+              className={`${inputCls} py-1.5 pl-8 pr-7`}
+            />
+            {query && (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                className="absolute right-2 top-1/2 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 rounded-lg border border-[#222630] bg-[#15181f] p-0.5">
+            <button
+              type="button"
+              onClick={() => setView('rows')}
+              title="Row cards"
+              className={`rounded-md p-1.5 transition-colors ${
+                view === 'rows' ? 'bg-[#252a34] text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setView('table')}
+              title="Table view"
+              className={`rounded-md p-1.5 transition-colors ${
+                view === 'table'
+                  ? 'bg-[#252a34] text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-300'
+              }`}
+            >
+              <Table2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {filtered.length === 0 ? (
         <EmptyState
@@ -215,18 +266,19 @@ export function NodesPage({
 
             const leftAccent =
               node.status === 'online'
-                ? 'border-l-emerald-400/70'
+                ? 'border-l-emerald-400/75'
                 : node.status === 'offline'
-                  ? 'border-l-rose-400/70'
-                  : 'border-l-amber-400/70';
+                  ? 'border-l-rose-400/75'
+                  : 'border-l-amber-400/75';
+
+            const menuOpen = rowMenuId === node.id;
 
             return (
               <div
                 key={node.id}
-                onClick={() => setEditingNodeId(node.id)}
-                className={`group grid cursor-pointer grid-cols-1 items-center gap-3 rounded-lg border border-[#222630] border-l-2 bg-[#15181f] px-4 py-3 transition hover:border-[#323846] hover:bg-[#191d26] lg:grid-cols-[minmax(260px,1.2fr)_minmax(160px,0.8fr)_minmax(240px,1fr)_auto] ${leftAccent}`}
+                onClick={() => openNode(node.id, 'overview')}
+                className={`group grid cursor-pointer grid-cols-1 items-center gap-3 rounded-lg border border-[#222630] border-l-2 bg-[#15181f] px-4 py-3 transition-colors duration-150 hover:border-[#323846] hover:bg-[#191d26] lg:grid-cols-[minmax(250px,1.2fr)_minmax(160px,0.8fr)_minmax(220px,1fr)_auto_auto] ${leftAccent}`}
               >
-                {/* Col 1: Name, region, status, profile */}
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <StatusDot status={node.status} />
@@ -249,7 +301,6 @@ export function NodesPage({
                   </div>
                 </div>
 
-                {/* Col 2: Address (click to copy) */}
                 <div className="min-w-0">
                   <button
                     type="button"
@@ -258,14 +309,13 @@ export function NodesPage({
                       void navigator.clipboard.writeText(`${node.host}:${node.agent_port}`);
                       notify('ok', `Copied ${node.host}:${node.agent_port}`);
                     }}
-                    className="truncate font-mono text-xs text-zinc-400 hover:text-zinc-100"
+                    className="truncate font-mono text-xs text-zinc-400 transition-colors hover:text-zinc-100"
                     title="Click to copy address"
                   >
                     {node.host}:{node.agent_port}
                   </button>
                 </div>
 
-                {/* Col 3: Real Host Resources */}
                 <div className="grid grid-cols-2 gap-4 font-mono text-[11px] tabular-nums">
                   <div className="space-y-1">
                     <div className="flex justify-between text-zinc-400">
@@ -283,7 +333,6 @@ export function NodesPage({
                   </div>
                 </div>
 
-                {/* Col 4: Conns & Streams */}
                 <div className="flex items-center gap-4 font-mono text-xs text-zinc-400 tabular-nums lg:justify-end">
                   <span>
                     <strong className="font-medium text-zinc-200">{conns}</strong> conns
@@ -291,6 +340,102 @@ export function NodesPage({
                   <span>
                     <strong className="font-medium text-zinc-200">{streams}</strong> streams
                   </span>
+                </div>
+
+                {/* Row Quick Menu */}
+                <div
+                  className="relative flex justify-end"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <IconBtn
+                    size="sm"
+                    active={menuOpen}
+                    title="Node actions"
+                    onClick={() => setRowMenuId(menuOpen ? null : node.id)}
+                    icon={<MoreHorizontal className="h-3.5 w-3.5" />}
+                  />
+                  {menuOpen && (
+                    <>
+                      <div
+                        className="fixed inset-0 z-30"
+                        onClick={() => setRowMenuId(null)}
+                      />
+                      <div className="animate-toast-enter absolute right-0 top-full z-40 mt-1.5 w-44 overflow-hidden rounded-lg border border-[#2a2f3a] bg-[#181b22] p-1 shadow-xl shadow-black/75">
+                        <MenuBtn
+                          icon={<Pencil className="h-3.5 w-3.5" />}
+                          label="Edit node"
+                          onClick={() => openNode(node.id, 'overview')}
+                        />
+                        <MenuBtn
+                          icon={<Sliders className="h-3.5 w-3.5" />}
+                          label="Config & Vars"
+                          onClick={() => openNode(node.id, 'config')}
+                        />
+                        <MenuBtn
+                          icon={<History className="h-3.5 w-3.5" />}
+                          label="Revisions"
+                          onClick={() => openNode(node.id, 'revisions')}
+                        />
+                        <div className="my-1 border-t border-[#242832]" />
+                        <MenuBtn
+                          icon={<Upload className="h-3.5 w-3.5" />}
+                          label="Deploy config"
+                          onClick={async () => {
+                            setRowMenuId(null);
+                            try {
+                              const res = await api.deployNode(node.id);
+                              notify(
+                                res.ok ? 'ok' : 'err',
+                                res.ok
+                                  ? `Deployed rev #${res.revision_num} to ${node.name}`
+                                  : `Deploy failed on ${node.name}`,
+                              );
+                              await onRefresh();
+                            } catch (err) {
+                              notify('err', (err as Error).message);
+                            }
+                          }}
+                        />
+                        <MenuBtn
+                          icon={<RotateCw className="h-3.5 w-3.5" />}
+                          label="Reload (SIGUSR1)"
+                          onClick={async () => {
+                            setRowMenuId(null);
+                            try {
+                              const res = await api.reloadNode(node.id);
+                              notify(
+                                res.ok ? 'ok' : 'err',
+                                res.ok ? `Reloaded ${node.name}` : (res.error ?? 'Reload failed'),
+                              );
+                            } catch (err) {
+                              notify('err', (err as Error).message);
+                            }
+                          }}
+                        />
+                        <div className="my-1 border-t border-[#242832]" />
+                        <MenuBtn
+                          danger
+                          icon={<Trash2 className="h-3.5 w-3.5" />}
+                          label="Delete"
+                          onClick={() => {
+                            setRowMenuId(null);
+                            onConfirm({
+                              title: `Delete node "${node.name}"?`,
+                              description:
+                                'The node and its revision history will be removed from the panel.',
+                              confirmLabel: 'Delete Node',
+                              danger: true,
+                              onConfirm: async () => {
+                                await api.deleteNode(node.id);
+                                await onRefresh();
+                                notify('ok', `Deleted ${node.name}`);
+                              },
+                            });
+                          }}
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
             );
@@ -315,8 +460,8 @@ export function NodesPage({
                 return (
                   <tr
                     key={n.id}
-                    onClick={() => setEditingNodeId(n.id)}
-                    className="cursor-pointer transition hover:bg-[#1a1e27]"
+                    onClick={() => openNode(n.id, 'overview')}
+                    className="cursor-pointer transition-colors hover:bg-[#1a1e27]"
                   >
                     <td className="px-4 py-2.5 font-medium text-zinc-100">
                       {n.name}
@@ -361,24 +506,45 @@ export function NodesPage({
 
       <EditNodeModal
         node={editingNode}
+        initialTab={modalTab}
         templates={templates}
         files={files}
         onClose={() => setEditingNodeId(null)}
-        onOpenRevisions={(n) => setRevisionsNodeId(n.id)}
         onOpenProfileEditor={(pid) => {
           setEditingNodeId(null);
           onOpenProfileEditor(pid);
         }}
         onRefresh={onRefresh}
-        notify={notify}
-      />
-
-      <NodeRevisionsModal
-        node={revisionsNode}
-        onClose={() => setRevisionsNodeId(null)}
-        onRolledBack={onRefresh}
+        onConfirm={onConfirm}
         notify={notify}
       />
     </div>
+  );
+}
+
+function MenuBtn({
+  icon,
+  label,
+  danger,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  danger?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors ${
+        danger
+          ? 'text-rose-400 hover:bg-rose-500/10'
+          : 'text-zinc-300 hover:bg-[#232732] hover:text-zinc-100'
+      }`}
+    >
+      <span className={danger ? 'text-rose-400' : 'text-zinc-500'}>{icon}</span>
+      {label}
+    </button>
   );
 }

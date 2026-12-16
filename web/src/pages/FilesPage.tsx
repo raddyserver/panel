@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
-import { Copy, Lock, Plus, Save, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Copy, Loader2, Lock, Plus, Save, Trash2 } from 'lucide-react';
 import { api, type ManagedFileRow } from '../api';
+import { CodeEditor } from '../components/CodeEditor';
 import {
   Drawer,
   EmptyState,
@@ -10,6 +11,7 @@ import {
   btnPrimaryCls,
   formatRelativeTime,
   inputCls,
+  type ConfirmOptions,
 } from '../components/ui';
 
 const KIND_LABELS: Record<ManagedFileRow['kind'], string> = {
@@ -22,11 +24,17 @@ const KIND_LABELS: Record<ManagedFileRow['kind'], string> = {
 
 export function FilesPage({
   files,
+  externalOpenFileId,
+  onClearExternalFile,
   onRefresh,
+  onConfirm,
   notify,
 }: {
   files: ManagedFileRow[];
+  externalOpenFileId: string | null;
+  onClearExternalFile: () => void;
   onRefresh: () => Promise<void>;
+  onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const [kindFilter, setKindFilter] = useState<string>('all');
@@ -38,6 +46,24 @@ export function FilesPage({
   const [content, setContent] = useState('');
   const [isSecret, setIsSecret] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  const openEdit = (f: ManagedFileRow) => {
+    setEditing(f);
+    setName(f.name);
+    setRelPath(f.rel_path);
+    setKind(f.kind);
+    setContent(f.is_secret ? '' : f.content);
+    setIsSecret(f.is_secret);
+    setDrawerOpen(true);
+  };
+
+  useEffect(() => {
+    if (externalOpenFileId) {
+      const target = files.find((f) => f.id === externalOpenFileId);
+      if (target) openEdit(target);
+      onClearExternalFile();
+    }
+  }, [externalOpenFileId, files, onClearExternalFile]);
 
   const filtered = useMemo(() => {
     if (kindFilter === 'all') return files;
@@ -54,18 +80,12 @@ export function FilesPage({
     setDrawerOpen(true);
   };
 
-  const openEdit = (f: ManagedFileRow) => {
-    setEditing(f);
-    setName(f.name);
-    setRelPath(f.rel_path);
-    setKind(f.kind);
-    setContent(f.is_secret ? '' : f.content);
-    setIsSecret(f.is_secret);
-    setDrawerOpen(true);
-  };
-
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!content.trim()) {
+      notify('err', 'File content cannot be empty');
+      return;
+    }
     setBusy(true);
     try {
       const payload = {
@@ -77,10 +97,10 @@ export function FilesPage({
       };
       if (editing) {
         await api.updateFile(editing.id, payload);
-        notify('ok', `File "${payload.name}" updated`);
+        notify('ok', `Updated "${payload.name}"`);
       } else {
         await api.createFile(payload);
-        notify('ok', `File "${payload.name}" created`);
+        notify('ok', `Created "${payload.name}"`);
       }
       setDrawerOpen(false);
       await onRefresh();
@@ -91,16 +111,23 @@ export function FilesPage({
     }
   };
 
-  const handleDelete = async (f: ManagedFileRow) => {
-    if (!confirm(`Delete file "${f.name}"?`)) return;
-    await api.deleteFile(f.id);
-    setDrawerOpen(false);
-    await onRefresh();
-    notify('ok', `File "${f.name}" deleted`);
+  const requestDelete = (f: ManagedFileRow) => {
+    onConfirm({
+      title: `Delete file "${f.name}"?`,
+      description: `managed/${f.rel_path} will be removed from the panel and detached from nodes.`,
+      confirmLabel: 'Delete File',
+      danger: true,
+      onConfirm: async () => {
+        await api.deleteFile(f.id);
+        setDrawerOpen(false);
+        await onRefresh();
+        notify('ok', `Deleted "${f.name}"`);
+      },
+    });
   };
 
   return (
-    <div className="space-y-4">
+    <div className="animate-page-enter space-y-4">
       <PageHeader
         title="Files"
         description="Synced into managed/<path> next to Raddyfile"
@@ -124,7 +151,7 @@ export function FilesPage({
                   key={k}
                   type="button"
                   onClick={() => setKindFilter(k)}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition ${
+                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
                     active
                       ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
                       : 'border-[#222630] bg-[#15181f] text-zinc-500 hover:text-zinc-200'
@@ -156,13 +183,24 @@ export function FilesPage({
             <div
               key={f.id}
               onClick={() => openEdit(f)}
-              className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-xs transition hover:bg-[#1a1e27]"
+              className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-xs transition-colors hover:bg-[#1a1e27]"
             >
               <div className="min-w-0">
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
                   {f.is_secret && <Lock className="h-3 w-3 text-amber-400" />}
                   <span className="font-medium text-zinc-100">{f.name}</span>
-                  <span className="font-mono text-zinc-500">managed/{f.rel_path}</span>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void navigator.clipboard.writeText(`managed/${f.rel_path}`);
+                      notify('ok', `Copied managed/${f.rel_path}`);
+                    }}
+                    className="font-mono text-zinc-500 hover:text-zinc-200"
+                    title="Click to copy path"
+                  >
+                    managed/{f.rel_path}
+                  </button>
                 </div>
                 <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-zinc-500">
                   <span>{KIND_LABELS[f.kind] ?? f.kind}</span>
@@ -184,11 +222,11 @@ export function FilesPage({
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         title={editing ? editing.name : 'Add File'}
-        subtitle={editing ? editing.id : 'managed/<path>'}
+        subtitle={editing ? `managed/${editing.rel_path}` : 'Synced into managed/<path>'}
         footer={
           <>
             <button type="submit" form="file-drawer-form" disabled={busy} className={btnPrimaryCls}>
-              <Save className="h-3.5 w-3.5" />
+              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
               {busy ? 'Saving...' : 'Save'}
             </button>
             {editing && (
@@ -206,7 +244,7 @@ export function FilesPage({
                   size="sm"
                   danger
                   title="Delete file"
-                  onClick={() => void handleDelete(editing)}
+                  onClick={() => requestDelete(editing)}
                   icon={<Trash2 className="h-3.5 w-3.5" />}
                 />
               </div>
@@ -265,15 +303,14 @@ export function FilesPage({
             <label className="mb-1 block text-[11px] text-zinc-400">
               Content {editing?.is_secret && '(enter new value to replace)'}
             </label>
-            <textarea
-              rows={12}
-              placeholder="Paste file contents..."
-              value={content}
-              onChange={(e) => setContent(e.target.value)}
-              required
-              spellCheck={false}
-              className={`${inputCls} font-mono leading-relaxed`}
-            />
+            <div className="overflow-hidden rounded-lg border border-[#262b36]">
+              <CodeEditor
+                value={content}
+                onChange={setContent}
+                format={relPath.endsWith('.json') ? 'json' : 'caddyfile'}
+                height="280px"
+              />
+            </div>
           </div>
         </form>
       </Drawer>

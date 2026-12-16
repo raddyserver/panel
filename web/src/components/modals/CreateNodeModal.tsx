@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Plus, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
 import { CopyBox, Modal, StatusBadge, btnGhostCls, btnPrimaryCls, inputCls } from '../ui';
 
@@ -24,6 +24,7 @@ export function CreateNodeModal({
   const [templateId, setTemplateId] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [busy, setBusy] = useState(false);
+  const [checking, setChecking] = useState(false);
 
   const [createdNode, setCreatedNode] = useState<NodeRow | null>(null);
   const [issuedEnv, setIssuedEnv] = useState<string>('');
@@ -42,21 +43,26 @@ export function CreateNodeModal({
     }
   }, [open, templates]);
 
+  const checkNow = async (nodeId: string) => {
+    setChecking(true);
+    try {
+      const updated = await api.pollNode(nodeId);
+      setCreatedNode(updated);
+      if (updated.status === 'online') await onCreated();
+    } catch {
+      // Agent not ready yet
+    } finally {
+      setChecking(false);
+    }
+  };
+
   useEffect(() => {
     if (!open || step !== 2 || !createdNode) return;
     if (createdNode.status === 'online') return;
-
-    const timer = setInterval(async () => {
-      try {
-        const updated = await api.pollNode(createdNode.id);
-        setCreatedNode(updated);
-        if (updated.status === 'online') await onCreated();
-      } catch {
-        // Agent not running yet
-      }
-    }, 3000);
+    const timer = setInterval(() => void checkNow(createdNode.id), 3000);
     return () => clearInterval(timer);
-  }, [open, step, createdNode, onCreated]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, step, createdNode?.id, createdNode?.status]);
 
   const handleCreate = async () => {
     setBusy(true);
@@ -86,6 +92,7 @@ export function CreateNodeModal({
   };
 
   const step1Valid = name.trim().length > 0 && host.trim().length > 0 && port > 0 && port <= 65535;
+  const stepLabels = ['Connection', 'Config Profile', 'Agent Setup'];
 
   return (
     <Modal
@@ -93,7 +100,7 @@ export function CreateNodeModal({
       onClose={onClose}
       size="md"
       title="Add Node"
-      subtitle={`Step ${step + 1} of 3`}
+      subtitle={`Step ${step + 1} of 3 · ${stepLabels[step]}`}
       footer={
         step === 0 ? (
           <>
@@ -117,12 +124,25 @@ export function CreateNodeModal({
               Back
             </button>
             <button type="button" disabled={busy} onClick={handleCreate} className={btnPrimaryCls}>
-              {busy ? 'Creating...' : 'Create Node'}
+              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {busy ? 'Creating...' : 'Create & Issue Cert'}
             </button>
           </>
         ) : (
           <>
-            <span className="text-[11px] text-zinc-500">Polling node status every 3s</span>
+            {createdNode && createdNode.status !== 'online' ? (
+              <button
+                type="button"
+                disabled={checking}
+                onClick={() => void checkNow(createdNode.id)}
+                className={btnGhostCls}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
+                Check now
+              </button>
+            ) : (
+              <span className="text-[11px] text-emerald-400">Agent connected</span>
+            )}
             <button type="button" onClick={onClose} className={btnPrimaryCls}>
               Done
             </button>
@@ -133,13 +153,17 @@ export function CreateNodeModal({
       <div className="mb-5 grid grid-cols-3 gap-1.5">
         {[0, 1, 2].map((idx) => (
           <div key={idx} className="h-1 overflow-hidden rounded-full bg-[#242832]">
-            <div className={`h-full transition-all ${step >= idx ? 'w-full bg-zinc-200' : 'w-0'}`} />
+            <div
+              className={`h-full transition-[width] duration-300 ease-out ${
+                step >= idx ? 'w-full bg-zinc-200' : 'w-0'
+              }`}
+            />
           </div>
         ))}
       </div>
 
       {step === 0 && (
-        <div className="space-y-3">
+        <div className="animate-page-enter space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-[11px] text-zinc-400">Name *</label>
@@ -186,13 +210,13 @@ export function CreateNodeModal({
       )}
 
       {step === 1 && (
-        <div className="space-y-4">
+        <div className="animate-page-enter space-y-4">
           <div className="space-y-1.5">
             <label className="block text-[11px] text-zinc-400">Config Profile</label>
             <button
               type="button"
               onClick={() => setTemplateId('')}
-              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                 templateId === ''
                   ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
                   : 'border-[#242832] bg-[#101217] text-zinc-400 hover:text-zinc-200'
@@ -214,7 +238,7 @@ export function CreateNodeModal({
                     }));
                     if (varsList.length === 0 && defaults.length > 0) setVarsList(defaults);
                   }}
-                  className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs ${
+                  className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
                     selected
                       ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
                       : 'border-[#242832] bg-[#101217] text-zinc-400 hover:text-zinc-200'
@@ -281,7 +305,7 @@ export function CreateNodeModal({
       )}
 
       {step === 2 && createdNode && (
-        <div className="space-y-3.5">
+        <div className="animate-page-enter space-y-3.5">
           <div className="flex items-center justify-between rounded-lg border border-[#242832] bg-[#101217] px-3.5 py-2.5 text-xs">
             <div className="flex items-center gap-2">
               {createdNode.status === 'online' ? (
@@ -299,10 +323,15 @@ export function CreateNodeModal({
           </div>
 
           <CopyBox
-            label="/etc/raddy/agent.env"
+            label="/etc/raddy/agent.env (shown once)"
             value={issuedEnv}
             onCopy={() => notify('ok', 'Copied agent.env')}
           />
+
+          <p className="text-[11px] text-zinc-500">
+            Save to <code className="text-zinc-300">/etc/raddy/agent.env</code> (mode 0600) and run{' '}
+            <code className="text-zinc-300">systemctl enable --now raddy-agent</code>.
+          </p>
         </div>
       )}
     </Modal>
