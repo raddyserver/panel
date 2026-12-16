@@ -1,0 +1,43 @@
+use std::net::SocketAddr;
+
+use clap::Parser;
+
+#[derive(Parser, Debug, Clone)]
+#[command(
+    name = "raddy-panel",
+    version,
+    about = "Centralized control plane and Web UI for managing Raddy proxy nodes"
+)]
+pub struct PanelConfig {
+    /// HTTP listen address for the panel API & embedded Web UI.
+    #[arg(long, env = "PANEL_LISTEN", default_value = "0.0.0.0:3000")]
+    pub listen: SocketAddr,
+
+    /// PostgreSQL connection string (e.g. postgres://raddy:pass@postgres:5432/raddy_panel).
+    #[arg(long, env = "DATABASE_URL")]
+    pub database_url: String,
+
+    /// Secret used to sign admin session JWTs (auto-generated ephemerally if omitted in dev).
+    #[arg(long, env = "JWT_SECRET")]
+    pub jwt_secret: Option<String>,
+
+    /// Set true when serving behind HTTPS so session cookies include the `Secure` attribute.
+    #[arg(long, env = "COOKIE_SECURE", default_value_t = false)]
+    pub cookie_secure: bool,
+
+    /// Optional bootstrap admin username created automatically if no admins exist.
+    #[arg(long, env = "ADMIN_USERNAME")]
+    pub admin_username: Option<String>,
+
+    /// Optional bootstrap admin password (used together with ADMIN_USERNAME).
+    #[arg(long, env = "ADMIN_PASSWORD")]
+    pub admin_password: Option<String>,
+
+    /// Node telemetry polling interval in seconds.
+    #[arg(long, env = "POLL_INTERVAL_SECS", default_value_t = 10)]
+    pub poll_interval_secs: u64,
+
+    /// Historical node_metrics retention window in days.
+    #[arg(long, env = "METRICS_RETENTION_DAYS", default_value_t = 14)]
+    pub metrics_retention_days: i64,
+}

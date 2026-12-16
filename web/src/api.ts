@@ -1,0 +1,275 @@
+export interface AuthStatus {
+  needs_setup: boolean;
+  authenticated: boolean;
+  username: string | null;
+  panel_version: string;
+}
+
+export interface NodeRow {
+  id: string;
+  name: string;
+  host: string;
+  agent_port: number;
+  region: string;
+  tags: string[];
+  enabled: boolean;
+  template_id: string | null;
+  format: 'caddyfile' | 'json';
+  override_body: string | null;
+  vars: Record<string, unknown>;
+  status: 'unknown' | 'online' | 'offline' | 'degraded';
+  raddy_healthy: boolean;
+  raddy_version: string | null;
+  agent_version: string | null;
+  active_config_sha256: string | null;
+  last_deployed_sha256: string | null;
+  last_error: string | null;
+  last_seen_at: string | null;
+  last_metrics: {
+    host?: {
+      cpu_usage_percent?: number;
+      memory_used_bytes?: number;
+      memory_total_bytes?: number;
+      load_avg_1m?: number;
+      host_uptime_secs?: number;
+      hostname?: string;
+    };
+    raddy?: {
+      uptime_seconds?: number;
+      open_fds?: number;
+      active_connections?: {
+        http: number;
+        https: number;
+        stream: number;
+        websocket: number;
+      };
+      http_requests?: {
+        '2xx': number;
+        '3xx': number;
+        '4xx': number;
+        '5xx': number;
+      };
+      pool?: {
+        hits: number;
+        dials: number;
+        waiters: number;
+        active_conns: number;
+        active_streams: number;
+        acquire_errors: number;
+        acquire_timeouts: number;
+      };
+      stream?: {
+        connections: number;
+        bytes_in: number;
+        bytes_out: number;
+      };
+      reloads?: { ok: number; error: number };
+      waf_blocked_total?: number;
+      rate_limited_total?: number;
+      upstream_errors_total?: number;
+      cert_expiry_seconds?: Record<string, number>;
+    };
+  } | null;
+  file_ids?: string[];
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TemplateRow {
+  id: string;
+  name: string;
+  description: string;
+  format: 'caddyfile' | 'json';
+  body: string;
+  default_vars: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface ManagedFileRow {
+  id: string;
+  name: string;
+  rel_path: string;
+  kind: 'cidr_list' | 'waf_rules' | 'tls_cert' | 'tls_key' | 'snippet';
+  content: string;
+  is_secret: boolean;
+  sha256: string;
+  updated_at: string;
+}
+
+export interface RevisionRow {
+  id: string;
+  node_id: string;
+  revision_num: number;
+  format: string;
+  rendered_content: string;
+  sha256: string;
+  status: 'pending' | 'applied' | 'failed' | 'rolled_back';
+  error_output: string | null;
+  created_by: string;
+  created_at: string;
+  applied_at: string | null;
+}
+
+export interface AuditRow {
+  id: number;
+  actor: string;
+  action: string;
+  target_type: string;
+  target_id: string;
+  details: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface DashboardData {
+  fleet: {
+    total: number;
+    online: number;
+    degraded: number;
+    offline: number;
+    drifted: number;
+    active_connections: number;
+    pool_active_streams: number;
+    pool_waiters: number;
+    stream_bytes_in: number;
+    stream_bytes_out: number;
+  };
+  expiring_certs: Array<{
+    node_id: string;
+    node_name: string;
+    host: string;
+    remaining_secs: number;
+  }>;
+  recent_audit: AuditRow[];
+}
+
+export interface DeployResult {
+  ok: boolean;
+  stage: string;
+  dry_run: boolean;
+  rolled_back: boolean;
+  active_config_sha256: string | null;
+  stdout: string;
+  stderr: string;
+  error: string | null;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(path, {
+    credentials: 'include',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(init?.headers ?? {}),
+    },
+    ...init,
+  });
+  const text = await res.text();
+  const data = text ? JSON.parse(text) : null;
+  if (!res.ok) {
+    throw new Error(data?.error || `HTTP ${res.status}`);
+  }
+  return data as T;
+}
+
+export const api = {
+  authStatus: () => request<AuthStatus>('/api/v1/auth/status'),
+  setup: (username: string, password: string) =>
+    request<{ ok: boolean; username: string }>('/api/v1/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  login: (username: string, password: string) =>
+    request<{ ok: boolean; username: string }>('/api/v1/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }),
+  logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+
+  dashboard: () => request<DashboardData>('/api/v1/dashboard'),
+  audit: () => request<AuditRow[]>('/api/v1/audit'),
+
+  listNodes: () => request<NodeRow[]>('/api/v1/nodes'),
+  getNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}`),
+  createNode: (payload: Record<string, unknown>) =>
+    request<{ node: NodeRow; node_cert: string; agent_env_snippet: string }>('/api/v1/nodes', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNode: (id: string, payload: Record<string, unknown>) =>
+    request<NodeRow>(`/api/v1/nodes/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteNode: (id: string) => request<{ ok: boolean }>(`/api/v1/nodes/${id}`, { method: 'DELETE' }),
+  rotateCert: (id: string) =>
+    request<{ node_cert: string; agent_env_snippet: string }>(`/api/v1/nodes/${id}/rotate-cert`, {
+      method: 'POST',
+    }),
+  pollNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}/poll`, { method: 'POST' }),
+  renderNode: (id: string) =>
+    request<{
+      format: string;
+      rendered: string;
+      sha256: string;
+      unresolved_vars: string[];
+      files: Array<{ rel_path: string; is_secret: boolean; bytes: number }>;
+    }>(`/api/v1/nodes/${id}/render`),
+  liveConfig: (id: string) =>
+    request<{ path: string; exists: boolean; content: string; sha256: string | null }>(
+      `/api/v1/nodes/${id}/live-config`,
+    ),
+  validateNode: (id: string) =>
+    request<{ sha256: string; unresolved_vars: string[]; result: DeployResult }>(
+      `/api/v1/nodes/${id}/validate`,
+      { method: 'POST' },
+    ),
+  deployNode: (id: string) =>
+    request<{ ok: boolean; revision_num: number; result: DeployResult }>(
+      `/api/v1/nodes/${id}/deploy`,
+      { method: 'POST' },
+    ),
+  reloadNode: (id: string) =>
+    request<{ ok: boolean; raddy_healthy: boolean; error: string | null }>(
+      `/api/v1/nodes/${id}/reload`,
+      { method: 'POST' },
+    ),
+  revisions: (id: string) => request<RevisionRow[]>(`/api/v1/nodes/${id}/revisions`),
+  rollback: (nodeId: string, revId: string) =>
+    request<{ ok: boolean; revision_num: number; result: DeployResult }>(
+      `/api/v1/nodes/${nodeId}/revisions/${revId}/rollback`,
+      { method: 'POST' },
+    ),
+
+  listTemplates: () => request<TemplateRow[]>('/api/v1/templates'),
+  createTemplate: (payload: Record<string, unknown>) =>
+    request<TemplateRow>('/api/v1/templates', { method: 'POST', body: JSON.stringify(payload) }),
+  updateTemplate: (id: string, payload: Record<string, unknown>) =>
+    request<TemplateRow>(`/api/v1/templates/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteTemplate: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/templates/${id}`, { method: 'DELETE' }),
+  deployTemplate: (id: string) =>
+    request<{ deployed: number; results: Array<{ node_name: string; outcome: { ok: boolean; error?: string } }> }>(
+      `/api/v1/templates/${id}/deploy`,
+      { method: 'POST' },
+    ),
+
+  listFiles: () => request<ManagedFileRow[]>('/api/v1/files'),
+  createFile: (payload: Record<string, unknown>) =>
+    request<ManagedFileRow>('/api/v1/files', { method: 'POST', body: JSON.stringify(payload) }),
+  updateFile: (id: string, payload: Record<string, unknown>) =>
+    request<ManagedFileRow>(`/api/v1/files/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteFile: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/files/${id}`, { method: 'DELETE' }),
+};
+
+export function formatBytes(bytes: number): string {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
+  const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
+  return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}

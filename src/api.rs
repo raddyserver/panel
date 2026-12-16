@@ -1,0 +1,1330 @@
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use axum_extra::extract::cookie::CookieJar;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use crate::{
+    AppState,
+    agent_client::{AgentDeployRequest, AgentManagedFile},
+    auth::{
+        AuthUser, clear_session_cookie, hash_password, issue_jwt, session_cookie, verify_password,
+    },
+    models::{
+        AuditRow, CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeRow,
+        RevisionRow, TemplateRow, UpdateNodeReq, UpsertFileReq, UpsertTemplateReq,
+    },
+    poller::poll_one_node,
+    template::{render_config, sha256_str},
+};
+
+#[derive(Debug)]
+pub struct ApiError(pub StatusCode, pub String);
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        (self.0, Json(json!({ "error": self.1 }))).into_response()
+    }
+}
+
+impl From<sqlx::Error> for ApiError {
+    fn from(err: sqlx::Error) -> Self {
+        match &err {
+            sqlx::Error::RowNotFound => Self(StatusCode::NOT_FOUND, "resource not found".into()),
+            sqlx::Error::Database(db_err) if db_err.code().as_deref() == Some("23505") => {
+                Self(StatusCode::CONFLICT, "resource already exists".into())
+            }
+            _ => Self(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("database error: {err}"),
+            ),
+        }
+    }
+}
+
+impl From<anyhow::Error> for ApiError {
+    fn from(err: anyhow::Error) -> Self {
+        Self(StatusCode::BAD_REQUEST, format!("{err:#}"))
+    }
+}
+
+type ApiResult<T> = Result<T, ApiError>;
+
+pub fn router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route(
+            "/api/v1/healthz",
+            get(|| async { Json(json!({ "ok": true })) }),
+        )
+        // Auth
+        .route("/api/v1/auth/status", get(auth_status))
+        .route("/api/v1/auth/setup", post(auth_setup))
+        .route("/api/v1/auth/login", post(auth_login))
+        .route("/api/v1/auth/logout", post(auth_logout))
+        // Dashboard & Audit
+        .route("/api/v1/dashboard", get(dashboard))
+        .route("/api/v1/audit", get(list_audit))
+        // Nodes
+        .route("/api/v1/nodes", get(list_nodes).post(create_node))
+        .route(
+            "/api/v1/nodes/{id}",
+            get(get_node).patch(update_node).delete(delete_node),
+        )
+        .route("/api/v1/nodes/{id}/rotate-cert", post(rotate_node_cert))
+        .route("/api/v1/nodes/{id}/poll", post(poll_node_now))
+        .route("/api/v1/nodes/{id}/metrics", get(node_metrics))
+        .route("/api/v1/nodes/{id}/render", get(render_node_config))
+        .route("/api/v1/nodes/{id}/live-config", get(fetch_live_config))
+        .route("/api/v1/nodes/{id}/validate", post(validate_node_config))
+        .route("/api/v1/nodes/{id}/deploy", post(deploy_node_config))
+        .route("/api/v1/nodes/{id}/reload", post(reload_node))
+        .route("/api/v1/nodes/{id}/revisions", get(list_revisions))
+        .route(
+            "/api/v1/nodes/{id}/revisions/{rev_id}/rollback",
+            post(rollback_revision),
+        )
+        // Templates
+        .route(
+            "/api/v1/templates",
+            get(list_templates).post(create_template),
+        )
+        .route(
+            "/api/v1/templates/{id}",
+            get(get_template)
+                .patch(update_template)
+                .delete(delete_template),
+        )
+        .route("/api/v1/templates/{id}/deploy", post(deploy_template_nodes))
+        // Managed files
+        .route("/api/v1/files", get(list_files).post(create_file))
+        .route(
+            "/api/v1/files/{id}",
+            get(get_file).patch(update_file).delete(delete_file),
+        )
+        .with_state(state)
+}
+
+async fn record_audit(
+    state: &AppState,
+    actor: &str,
+    action: &str,
+    target_type: &str,
+    target_id: &str,
+    details: Value,
+) {
+    let _ = sqlx::query(
+        "INSERT INTO audit_logs (actor, action, target_type, target_id, details) VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(actor)
+    .bind(action)
+    .bind(target_type)
+    .bind(target_id)
+    .bind(details)
+    .execute(&state.db)
+    .await;
+}
+
+// ---------------------------------------------------------------------------
+// Auth
+// ---------------------------------------------------------------------------
+
+async fn auth_status(
+    State(state): State<Arc<AppState>>,
+    user: Option<AuthUser>,
+) -> ApiResult<Json<Value>> {
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(json!({
+        "needs_setup": count.0 == 0,
+        "authenticated": user.is_some(),
+        "username": user.as_ref().map(|u| u.username.as_str()),
+        "panel_version": env!("CARGO_PKG_VERSION"),
+    })))
+}
+
+async fn auth_setup(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+    Json(req): Json<CredentialsReq>,
+) -> ApiResult<(CookieJar, Json<Value>)> {
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
+        .fetch_one(&state.db)
+        .await?;
+    if count.0 > 0 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "panel administrator already exists".into(),
+        ));
+    }
+    let username = req.username.trim();
+    if username.len() < 3 || req.password.len() < 8 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "username must be >= 3 chars and password >= 8 chars".into(),
+        ));
+    }
+    let id = Uuid::new_v4();
+    let hash = hash_password(&req.password)?;
+    sqlx::query(
+        "INSERT INTO admins (id, username, password_hash, role) VALUES ($1, $2, $3, 'admin')",
+    )
+    .bind(id)
+    .bind(username)
+    .bind(hash)
+    .execute(&state.db)
+    .await?;
+
+    let token = issue_jwt(&state.jwt_secret, id, username, "admin")?;
+    record_audit(
+        &state,
+        username,
+        "admin.setup",
+        "admin",
+        &id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok((
+        jar.add(session_cookie(token.clone(), state.config.cookie_secure)),
+        Json(json!({ "ok": true, "username": username, "token": token })),
+    ))
+}
+
+async fn auth_login(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+    Json(req): Json<CredentialsReq>,
+) -> ApiResult<(CookieJar, Json<Value>)> {
+    let row: Option<(Uuid, String, String, String)> =
+        sqlx::query_as("SELECT id, username, password_hash, role FROM admins WHERE username = $1")
+            .bind(req.username.trim())
+            .fetch_optional(&state.db)
+            .await?;
+
+    let Some((id, username, hash, role)) = row else {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid username or password".into(),
+        ));
+    };
+    if !verify_password(&req.password, &hash) {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid username or password".into(),
+        ));
+    }
+    let token = issue_jwt(&state.jwt_secret, id, &username, &role)?;
+    Ok((
+        jar.add(session_cookie(token.clone(), state.config.cookie_secure)),
+        Json(json!({ "ok": true, "username": username, "token": token })),
+    ))
+}
+
+async fn auth_logout(
+    State(state): State<Arc<AppState>>,
+    jar: CookieJar,
+) -> (CookieJar, Json<Value>) {
+    (
+        jar.add(clear_session_cookie(state.config.cookie_secure)),
+        Json(json!({ "ok": true })),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard & Audit
+// ---------------------------------------------------------------------------
+
+async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
+    let nodes: Vec<NodeRow> = sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let recent_audit: Vec<AuditRow> =
+        sqlx::query_as("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 20")
+            .fetch_all(&state.db)
+            .await?;
+
+    let mut online = 0usize;
+    let mut offline = 0usize;
+    let mut degraded = 0usize;
+    let mut drifted = 0usize;
+    let mut total_active_conns = 0i64;
+    let mut total_pool_streams = 0i64;
+    let mut total_pool_waiters = 0i64;
+    let mut total_stream_bytes_in = 0u64;
+    let mut total_stream_bytes_out = 0u64;
+    let mut expiring_certs = Vec::new();
+
+    for n in &nodes {
+        match n.status.as_str() {
+            "online" => online += 1,
+            "degraded" => degraded += 1,
+            _ => offline += 1,
+        }
+        if let (Some(active), Some(deployed)) = (&n.active_config_sha256, &n.last_deployed_sha256)
+            && active != deployed
+        {
+            drifted += 1;
+        }
+        if let Some(m) = &n.last_metrics
+            && let Some(raddy) = m.get("raddy")
+        {
+            if let Some(ac) = raddy.get("active_connections") {
+                for k in ["http", "https", "stream", "websocket"] {
+                    total_active_conns += ac.get(k).and_then(Value::as_i64).unwrap_or(0);
+                }
+            }
+            if let Some(pool) = raddy.get("pool") {
+                total_pool_streams += pool
+                    .get("active_streams")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0);
+                total_pool_waiters += pool.get("waiters").and_then(Value::as_i64).unwrap_or(0);
+            }
+            if let Some(st) = raddy.get("stream") {
+                total_stream_bytes_in += st.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
+                total_stream_bytes_out += st.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
+            }
+            if let Some(certs) = raddy.get("cert_expiry_seconds").and_then(Value::as_object) {
+                for (host, secs) in certs {
+                    if let Some(remaining) = secs.as_i64()
+                        && remaining < 14 * 86_400
+                    {
+                        expiring_certs.push(json!({
+                            "node_id": n.id,
+                            "node_name": n.name,
+                            "host": host,
+                            "remaining_secs": remaining,
+                        }));
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(Json(json!({
+        "fleet": {
+            "total": nodes.len(),
+            "online": online,
+            "degraded": degraded,
+            "offline": offline,
+            "drifted": drifted,
+            "active_connections": total_active_conns,
+            "pool_active_streams": total_pool_streams,
+            "pool_waiters": total_pool_waiters,
+            "stream_bytes_in": total_stream_bytes_in,
+            "stream_bytes_out": total_stream_bytes_out,
+        },
+        "expiring_certs": expiring_certs,
+        "recent_audit": recent_audit,
+    })))
+}
+
+async fn list_audit(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Vec<AuditRow>>> {
+    let rows: Vec<AuditRow> =
+        sqlx::query_as("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 100")
+            .fetch_all(&state.db)
+            .await?;
+    Ok(Json(rows))
+}
+
+// ---------------------------------------------------------------------------
+// Nodes
+// ---------------------------------------------------------------------------
+
+async fn list_nodes(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Vec<NodeRow>>> {
+    let rows: Vec<NodeRow> = sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC")
+        .fetch_all(&state.db)
+        .await?;
+    Ok(Json(rows))
+}
+
+async fn get_node(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let file_ids: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT file_id FROM node_files WHERE node_id = $1")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
+    let mut val = serde_json::to_value(&node).unwrap_or_default();
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert(
+            "file_ids".to_owned(),
+            json!(file_ids.into_iter().map(|(fid,)| fid).collect::<Vec<_>>()),
+        );
+    }
+    Ok(Json(val))
+}
+
+async fn create_node(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<CreateNodeReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    if req.name.trim().is_empty() || req.host.trim().is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "name and host are required".into(),
+        ));
+    }
+    if !(1..=65535).contains(&req.agent_port) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "agent_port must be 1..=65535".into(),
+        ));
+    }
+    let id = Uuid::new_v4();
+    let node_cert = state
+        .pki
+        .issue_node_cert_bundle(req.name.trim(), req.host.trim())?;
+
+    let node: NodeRow = sqlx::query_as(
+        "INSERT INTO nodes (id, name, host, agent_port, region, tags, template_id, format, override_body, vars)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(req.name.trim())
+    .bind(req.host.trim())
+    .bind(req.agent_port)
+    .bind(req.region.trim())
+    .bind(&req.tags)
+    .bind(req.template_id)
+    .bind(&req.format)
+    .bind(&req.override_body)
+    .bind(&req.vars)
+    .fetch_one(&state.db)
+    .await?;
+
+    for file_id in &req.file_ids {
+        sqlx::query(
+            "INSERT INTO node_files (node_id, file_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(id)
+        .bind(file_id)
+        .execute(&state.db)
+        .await?;
+    }
+
+    record_audit(
+        &state,
+        &user.username,
+        "node.create",
+        "node",
+        &id.to_string(),
+        json!({ "name": node.name, "host": node.host, "port": node.agent_port }),
+    )
+    .await;
+
+    let env_snippet = format!(
+        "AGENT_LISTEN=0.0.0.0:{}\nNODE_CERT={}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nRADDY_METRICS_URL=http://127.0.0.1:9100\n",
+        node.agent_port, node_cert
+    );
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "node": node,
+            "node_cert": node_cert,
+            "agent_env_snippet": env_snippet,
+        })),
+    ))
+}
+
+async fn update_node(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateNodeReq>,
+) -> ApiResult<Json<NodeRow>> {
+    let mut node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    if let Some(name) = req.name {
+        node.name = name.trim().to_owned();
+    }
+    if let Some(host) = req.host {
+        node.host = host.trim().to_owned();
+    }
+    if let Some(port) = req.agent_port {
+        node.agent_port = port;
+    }
+    if let Some(region) = req.region {
+        node.region = region.trim().to_owned();
+    }
+    if let Some(tags) = req.tags {
+        node.tags = tags;
+    }
+    if let Some(enabled) = req.enabled {
+        node.enabled = enabled;
+    }
+    if let Some(template_id) = req.template_id {
+        node.template_id = template_id;
+    }
+    if let Some(format) = req.format {
+        node.format = format;
+    }
+    if let Some(override_body) = req.override_body {
+        node.override_body = override_body;
+    }
+    if let Some(vars) = req.vars {
+        node.vars = vars;
+    }
+
+    let updated: NodeRow = sqlx::query_as(
+        "UPDATE nodes
+         SET name = $2, host = $3, agent_port = $4, region = $5, tags = $6,
+             enabled = $7, template_id = $8, format = $9, override_body = $10, vars = $11,
+             updated_at = NOW()
+         WHERE id = $1
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&node.name)
+    .bind(&node.host)
+    .bind(node.agent_port)
+    .bind(&node.region)
+    .bind(&node.tags)
+    .bind(node.enabled)
+    .bind(node.template_id)
+    .bind(&node.format)
+    .bind(&node.override_body)
+    .bind(&node.vars)
+    .fetch_one(&state.db)
+    .await?;
+
+    if let Some(file_ids) = req.file_ids {
+        sqlx::query("DELETE FROM node_files WHERE node_id = $1")
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+        for fid in file_ids {
+            sqlx::query(
+                "INSERT INTO node_files (node_id, file_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(fid)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    record_audit(
+        &state,
+        &user.username,
+        "node.update",
+        "node",
+        &id.to_string(),
+        json!({ "name": updated.name }),
+    )
+    .await;
+
+    Ok(Json(updated))
+}
+
+async fn delete_node(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let res = sqlx::query("DELETE FROM nodes WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "node not found".into()));
+    }
+    record_audit(
+        &state,
+        &user.username,
+        "node.delete",
+        "node",
+        &id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn rotate_node_cert(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let node_cert = state.pki.issue_node_cert_bundle(&node.name, &node.host)?;
+    record_audit(
+        &state,
+        &user.username,
+        "node.rotate_cert",
+        "node",
+        &id.to_string(),
+        json!({ "name": node.name }),
+    )
+    .await;
+    Ok(Json(json!({
+        "node_cert": node_cert,
+        "agent_env_snippet": format!(
+            "AGENT_LISTEN=0.0.0.0:{}\nNODE_CERT={}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nRADDY_METRICS_URL=http://127.0.0.1:9100\n",
+            node.agent_port, node_cert
+        ),
+    })))
+}
+
+async fn poll_node_now(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<NodeRow>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    poll_one_node(&state, node.id, &node.host, node.agent_port).await;
+    let refreshed: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(refreshed))
+}
+
+#[derive(Deserialize)]
+struct MetricsQuery {
+    minutes: Option<i64>,
+}
+
+async fn node_metrics(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+    Query(q): Query<MetricsQuery>,
+) -> ApiResult<Json<Vec<MetricPointRow>>> {
+    let minutes = q.minutes.unwrap_or(60).clamp(5, 14 * 24 * 60);
+    let rows: Vec<MetricPointRow> = sqlx::query_as(
+        "SELECT recorded_at, payload
+         FROM node_metrics
+         WHERE node_id = $1 AND recorded_at >= NOW() - ($2::bigint * INTERVAL '1 minute')
+         ORDER BY recorded_at ASC
+         LIMIT 500",
+    )
+    .bind(id)
+    .bind(minutes)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn resolve_node_render(
+    state: &AppState,
+    node: &NodeRow,
+) -> ApiResult<(String, String, String, Vec<String>, Vec<AgentManagedFile>)> {
+    let template: Option<TemplateRow> = if let Some(tid) = node.template_id {
+        sqlx::query_as("SELECT * FROM templates WHERE id = $1")
+            .bind(tid)
+            .fetch_optional(&state.db)
+            .await?
+    } else {
+        None
+    };
+
+    let (raw_body, format) = if let Some(override_body) = node
+        .override_body
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        (override_body.to_owned(), node.format.clone())
+    } else if let Some(tpl) = &template {
+        (tpl.body.clone(), tpl.format.clone())
+    } else {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "node has neither a template nor an override config body".into(),
+        ));
+    };
+
+    let rendered = render_config(
+        &raw_body,
+        &node.name,
+        &node.host,
+        &node.region,
+        template.as_ref().map(|t| &t.default_vars),
+        &node.vars,
+    );
+
+    let files: Vec<ManagedFileRow> = sqlx::query_as(
+        "SELECT mf.*
+         FROM managed_files mf
+         INNER JOIN node_files nf ON nf.file_id = mf.id
+         WHERE nf.node_id = $1
+         ORDER BY mf.rel_path ASC",
+    )
+    .bind(node.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let payload_files = files
+        .into_iter()
+        .map(|f| AgentManagedFile {
+            rel_path: f.rel_path,
+            content: f.content,
+            is_secret: f.is_secret,
+        })
+        .collect();
+
+    Ok((
+        format,
+        rendered.rendered,
+        rendered.sha256,
+        rendered.unresolved,
+        payload_files,
+    ))
+}
+
+async fn render_node_config(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let (format, rendered, sha256, unresolved, files) = resolve_node_render(&state, &node).await?;
+    Ok(Json(json!({
+        "format": format,
+        "rendered": rendered,
+        "sha256": sha256,
+        "unresolved_vars": unresolved,
+        "files": files.iter().map(|f| json!({
+            "rel_path": f.rel_path,
+            "is_secret": f.is_secret,
+            "bytes": f.content.len(),
+        })).collect::<Vec<_>>(),
+    })))
+}
+
+async fn fetch_live_config(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let live = state
+        .agent
+        .live_config(&node.host, node.agent_port)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(serde_json::to_value(live).unwrap_or_default()))
+}
+
+async fn validate_node_config(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let (format, rendered, sha256, unresolved, files) = resolve_node_render(&state, &node).await?;
+    let result = state
+        .agent
+        .deploy(
+            &node.host,
+            node.agent_port,
+            &AgentDeployRequest {
+                revision_id: None,
+                format,
+                content: rendered,
+                files,
+                dry_run: true,
+            },
+        )
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    Ok(Json(json!({
+        "sha256": sha256,
+        "unresolved_vars": unresolved,
+        "result": result,
+    })))
+}
+
+async fn execute_node_deploy(
+    state: &AppState,
+    node: &NodeRow,
+    actor: &str,
+    format: String,
+    rendered: String,
+    sha256: String,
+    files: Vec<AgentManagedFile>,
+) -> ApiResult<Value> {
+    let next_rev: (i32,) = sqlx::query_as(
+        "SELECT COALESCE(MAX(revision_num), 0) + 1 FROM config_revisions WHERE node_id = $1",
+    )
+    .bind(node.id)
+    .fetch_one(&state.db)
+    .await?;
+
+    let rev_id = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO config_revisions (id, node_id, revision_num, format, rendered_content, sha256, status, created_by)
+         VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)",
+    )
+    .bind(rev_id)
+    .bind(node.id)
+    .bind(next_rev.0)
+    .bind(&format)
+    .bind(&rendered)
+    .bind(&sha256)
+    .bind(actor)
+    .execute(&state.db)
+    .await?;
+
+    let agent_res = state
+        .agent
+        .deploy(
+            &node.host,
+            node.agent_port,
+            &AgentDeployRequest {
+                revision_id: Some(rev_id.to_string()),
+                format,
+                content: rendered,
+                files,
+                dry_run: false,
+            },
+        )
+        .await;
+
+    match agent_res {
+        Ok(resp) if resp.ok => {
+            sqlx::query(
+                "UPDATE config_revisions SET status = 'applied', applied_at = NOW() WHERE id = $1",
+            )
+            .bind(rev_id)
+            .execute(&state.db)
+            .await?;
+            sqlx::query(
+                "UPDATE nodes
+                 SET last_deployed_sha256 = $2,
+                     active_config_sha256 = COALESCE($3, $2),
+                     last_error = NULL,
+                     updated_at = NOW()
+                 WHERE id = $1",
+            )
+            .bind(node.id)
+            .bind(&sha256)
+            .bind(&resp.active_config_sha256)
+            .execute(&state.db)
+            .await?;
+            record_audit(
+                state,
+                actor,
+                "node.deploy",
+                "node",
+                &node.id.to_string(),
+                json!({ "revision": next_rev.0, "sha256": sha256, "status": "applied" }),
+            )
+            .await;
+            Ok(json!({
+                "ok": true,
+                "revision_id": rev_id,
+                "revision_num": next_rev.0,
+                "result": resp,
+            }))
+        }
+        Ok(resp) => {
+            let status = if resp.rolled_back {
+                "rolled_back"
+            } else {
+                "failed"
+            };
+            let err_msg = resp.error.clone().unwrap_or_else(|| resp.stderr.clone());
+            sqlx::query("UPDATE config_revisions SET status = $2, error_output = $3 WHERE id = $1")
+                .bind(rev_id)
+                .bind(status)
+                .bind(&err_msg)
+                .execute(&state.db)
+                .await?;
+            record_audit(
+                state,
+                actor,
+                "node.deploy_failed",
+                "node",
+                &node.id.to_string(),
+                json!({ "revision": next_rev.0, "status": status, "error": err_msg }),
+            )
+            .await;
+            Ok(json!({
+                "ok": false,
+                "revision_id": rev_id,
+                "revision_num": next_rev.0,
+                "result": resp,
+            }))
+        }
+        Err(err) => {
+            let err_msg = format!("{err:#}");
+            sqlx::query(
+                "UPDATE config_revisions SET status = 'failed', error_output = $2 WHERE id = $1",
+            )
+            .bind(rev_id)
+            .bind(&err_msg)
+            .execute(&state.db)
+            .await?;
+            Err(ApiError(StatusCode::BAD_GATEWAY, err_msg))
+        }
+    }
+}
+
+async fn deploy_node_config(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let (format, rendered, sha256, unresolved, files) = resolve_node_render(&state, &node).await?;
+    if !unresolved.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("unresolved template variables: {}", unresolved.join(", ")),
+        ));
+    }
+    let out = execute_node_deploy(
+        &state,
+        &node,
+        &user.username,
+        format,
+        rendered,
+        sha256,
+        files,
+    )
+    .await?;
+    Ok(Json(out))
+}
+
+async fn reload_node(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let res = state
+        .agent
+        .reload(&node.host, node.agent_port)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    record_audit(
+        &state,
+        &user.username,
+        "node.reload",
+        "node",
+        &id.to_string(),
+        json!({ "ok": res.ok }),
+    )
+    .await;
+    Ok(Json(serde_json::to_value(res).unwrap_or_default()))
+}
+
+async fn list_revisions(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<RevisionRow>>> {
+    let rows: Vec<RevisionRow> = sqlx::query_as(
+        "SELECT * FROM config_revisions WHERE node_id = $1 ORDER BY revision_num DESC LIMIT 50",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(rows))
+}
+
+async fn rollback_revision(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path((node_id, rev_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(node_id)
+        .fetch_one(&state.db)
+        .await?;
+    let rev: RevisionRow =
+        sqlx::query_as("SELECT * FROM config_revisions WHERE id = $1 AND node_id = $2")
+            .bind(rev_id)
+            .bind(node_id)
+            .fetch_one(&state.db)
+            .await?;
+    let files: Vec<ManagedFileRow> = sqlx::query_as(
+        "SELECT mf.* FROM managed_files mf
+         INNER JOIN node_files nf ON nf.file_id = mf.id
+         WHERE nf.node_id = $1",
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await?;
+    let payload_files = files
+        .into_iter()
+        .map(|f| AgentManagedFile {
+            rel_path: f.rel_path,
+            content: f.content,
+            is_secret: f.is_secret,
+        })
+        .collect();
+
+    let out = execute_node_deploy(
+        &state,
+        &node,
+        &user.username,
+        rev.format,
+        rev.rendered_content,
+        rev.sha256,
+        payload_files,
+    )
+    .await?;
+    Ok(Json(out))
+}
+
+// ---------------------------------------------------------------------------
+// Templates
+// ---------------------------------------------------------------------------
+
+async fn list_templates(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Vec<TemplateRow>>> {
+    let rows: Vec<TemplateRow> = sqlx::query_as("SELECT * FROM templates ORDER BY name ASC")
+        .fetch_all(&state.db)
+        .await?;
+    Ok(Json(rows))
+}
+
+async fn get_template(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<TemplateRow>> {
+    let row: TemplateRow = sqlx::query_as("SELECT * FROM templates WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(row))
+}
+
+async fn create_template(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<UpsertTemplateReq>,
+) -> ApiResult<(StatusCode, Json<TemplateRow>)> {
+    let id = Uuid::new_v4();
+    let row: TemplateRow = sqlx::query_as(
+        "INSERT INTO templates (id, name, description, format, body, default_vars)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(req.name.trim())
+    .bind(req.description.trim())
+    .bind(&req.format)
+    .bind(&req.body)
+    .bind(&req.default_vars)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "template.create",
+        "template",
+        &id.to_string(),
+        json!({ "name": row.name }),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(row)))
+}
+
+async fn update_template(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpsertTemplateReq>,
+) -> ApiResult<Json<TemplateRow>> {
+    let row: TemplateRow = sqlx::query_as(
+        "UPDATE templates
+         SET name = $2, description = $3, format = $4, body = $5, default_vars = $6, updated_at = NOW()
+         WHERE id = $1
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(req.name.trim())
+    .bind(req.description.trim())
+    .bind(&req.format)
+    .bind(&req.body)
+    .bind(&req.default_vars)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "template.update",
+        "template",
+        &id.to_string(),
+        json!({ "name": row.name }),
+    )
+    .await;
+    Ok(Json(row))
+}
+
+async fn delete_template(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let res = sqlx::query("DELETE FROM templates WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "template not found".into()));
+    }
+    record_audit(
+        &state,
+        &user.username,
+        "template.delete",
+        "template",
+        &id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+/// Rolling sequential deploy across all enabled nodes using a given template.
+async fn deploy_template_nodes(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let nodes: Vec<NodeRow> = sqlx::query_as(
+        "SELECT * FROM nodes WHERE template_id = $1 AND enabled = TRUE ORDER BY name ASC",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut results = Vec::with_capacity(nodes.len());
+    for node in &nodes {
+        let outcome = match resolve_node_render(&state, node).await {
+            Ok((format, rendered, sha256, unresolved, files)) if unresolved.is_empty() => {
+                match execute_node_deploy(
+                    &state,
+                    node,
+                    &user.username,
+                    format,
+                    rendered,
+                    sha256,
+                    files,
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "error": e.1 }),
+                }
+            }
+            Ok((_, _, _, unresolved, _)) => json!({
+                "ok": false,
+                "error": format!("unresolved vars: {}", unresolved.join(", "))
+            }),
+            Err(e) => json!({ "ok": false, "error": e.1 }),
+        };
+        results.push(json!({
+            "node_id": node.id,
+            "node_name": node.name,
+            "outcome": outcome,
+        }));
+    }
+    Ok(Json(
+        json!({ "deployed": results.len(), "results": results }),
+    ))
+}
+
+// ---------------------------------------------------------------------------
+// Managed Files
+// ---------------------------------------------------------------------------
+
+fn mask_secret_file(mut row: ManagedFileRow) -> ManagedFileRow {
+    if row.is_secret {
+        row.content = "•••••••• (secret — write-only)".to_owned();
+    }
+    row
+}
+
+async fn list_files(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Vec<ManagedFileRow>>> {
+    let rows: Vec<ManagedFileRow> =
+        sqlx::query_as("SELECT * FROM managed_files ORDER BY rel_path ASC")
+            .fetch_all(&state.db)
+            .await?;
+    Ok(Json(rows.into_iter().map(mask_secret_file).collect()))
+}
+
+async fn get_file(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<ManagedFileRow>> {
+    let row: ManagedFileRow = sqlx::query_as("SELECT * FROM managed_files WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    Ok(Json(mask_secret_file(row)))
+}
+
+async fn create_file(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<UpsertFileReq>,
+) -> ApiResult<(StatusCode, Json<ManagedFileRow>)> {
+    validate_rel_path(&req.rel_path)?;
+    let id = Uuid::new_v4();
+    let sha = sha256_str(&req.content);
+    let row: ManagedFileRow = sqlx::query_as(
+        "INSERT INTO managed_files (id, name, rel_path, kind, content, is_secret, sha256)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(req.name.trim())
+    .bind(req.rel_path.trim())
+    .bind(&req.kind)
+    .bind(&req.content)
+    .bind(req.is_secret)
+    .bind(&sha)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "file.create",
+        "managed_file",
+        &id.to_string(),
+        json!({ "name": row.name, "rel_path": row.rel_path, "is_secret": row.is_secret }),
+    )
+    .await;
+    Ok((StatusCode::CREATED, Json(mask_secret_file(row))))
+}
+
+async fn update_file(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpsertFileReq>,
+) -> ApiResult<Json<ManagedFileRow>> {
+    validate_rel_path(&req.rel_path)?;
+    let sha = sha256_str(&req.content);
+    let row: ManagedFileRow = sqlx::query_as(
+        "UPDATE managed_files
+         SET name = $2, rel_path = $3, kind = $4, content = $5, is_secret = $6, sha256 = $7, updated_at = NOW()
+         WHERE id = $1
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(req.name.trim())
+    .bind(req.rel_path.trim())
+    .bind(&req.kind)
+    .bind(&req.content)
+    .bind(req.is_secret)
+    .bind(&sha)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "file.update",
+        "managed_file",
+        &id.to_string(),
+        json!({ "name": row.name, "rel_path": row.rel_path }),
+    )
+    .await;
+    Ok(Json(mask_secret_file(row)))
+}
+
+async fn delete_file(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let res = sqlx::query("DELETE FROM managed_files WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError(StatusCode::NOT_FOUND, "file not found".into()));
+    }
+    record_audit(
+        &state,
+        &user.username,
+        "file.delete",
+        "managed_file",
+        &id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn validate_rel_path(rel: &str) -> Result<(), ApiError> {
+    let trimmed = rel.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || trimmed
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("invalid relative file path: {rel:?}"),
+        ));
+    }
+    Ok(())
+}

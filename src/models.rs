@@ -1,0 +1,169 @@
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::FromRow;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct TemplateRow {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub format: String,
+    pub body: String,
+    pub default_vars: Value,
+    pub structured_spec: Option<Value>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ManagedFileRow {
+    pub id: Uuid,
+    pub name: String,
+    pub rel_path: String,
+    pub kind: String,
+    pub content: String,
+    pub is_secret: bool,
+    pub sha256: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct NodeRow {
+    pub id: Uuid,
+    pub name: String,
+    pub host: String,
+    pub agent_port: i32,
+    pub region: String,
+    pub tags: Vec<String>,
+    pub enabled: bool,
+    pub template_id: Option<Uuid>,
+    pub format: String,
+    pub override_body: Option<String>,
+    pub vars: Value,
+    pub status: String,
+    pub raddy_healthy: bool,
+    pub raddy_version: Option<String>,
+    pub agent_version: Option<String>,
+    pub active_config_sha256: Option<String>,
+    pub last_deployed_sha256: Option<String>,
+    pub last_error: Option<String>,
+    pub last_seen_at: Option<DateTime<Utc>>,
+    pub last_metrics: Option<Value>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct RevisionRow {
+    pub id: Uuid,
+    pub node_id: Uuid,
+    pub revision_num: i32,
+    pub format: String,
+    pub rendered_content: String,
+    pub sha256: String,
+    pub status: String,
+    pub error_output: Option<String>,
+    pub created_by: String,
+    pub created_at: DateTime<Utc>,
+    pub applied_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct MetricPointRow {
+    pub recorded_at: DateTime<Utc>,
+    pub payload: Value,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AuditRow {
+    pub id: i64,
+    pub actor: String,
+    pub action: String,
+    pub target_type: String,
+    pub target_id: String,
+    pub details: Value,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CredentialsReq {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateNodeReq {
+    pub name: String,
+    pub host: String,
+    #[serde(default = "default_agent_port")]
+    pub agent_port: i32,
+    #[serde(default)]
+    pub region: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub template_id: Option<Uuid>,
+    #[serde(default = "default_format")]
+    pub format: String,
+    pub override_body: Option<String>,
+    #[serde(default = "default_empty_obj")]
+    pub vars: Value,
+    #[serde(default)]
+    pub file_ids: Vec<Uuid>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateNodeReq {
+    pub name: Option<String>,
+    pub host: Option<String>,
+    pub agent_port: Option<i32>,
+    pub region: Option<String>,
+    pub tags: Option<Vec<String>>,
+    pub enabled: Option<bool>,
+    pub template_id: Option<Option<Uuid>>,
+    pub format: Option<String>,
+    pub override_body: Option<Option<String>>,
+    pub vars: Option<Value>,
+    pub file_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertTemplateReq {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_format")]
+    pub format: String,
+    pub body: String,
+    #[serde(default = "default_empty_obj")]
+    pub default_vars: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertFileReq {
+    pub name: String,
+    pub rel_path: String,
+    #[serde(default = "default_file_kind")]
+    pub kind: String,
+    pub content: String,
+    #[serde(default)]
+    pub is_secret: bool,
+}
+
+fn default_agent_port() -> i32 {
+    2222
+}
+
+fn default_format() -> String {
+    "caddyfile".to_owned()
+}
+
+fn default_file_kind() -> String {
+    "cidr_list".to_owned()
+}
+
+fn default_empty_obj() -> Value {
+    Value::Object(Default::default())
+}

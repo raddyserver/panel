@@ -1,0 +1,36 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: raddy
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-env}
+      POSTGRES_DB: raddy_panel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U raddy -d raddy_panel"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  panel:
+    build:
+      context: ..
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      PANEL_LISTEN: 0.0.0.0:3000
+      DATABASE_URL: postgres://raddy:${POSTGRES_PASSWORD:-change-me-in-env}@postgres:5432/raddy_panel
+      JWT_SECRET: ${JWT_SECRET:-replace-with-32-byte-random-hex}
+      COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      POLL_INTERVAL_SECS: 10
+      METRICS_RETENTION_DAYS: 14
+
+volumes:
+  pgdata:
