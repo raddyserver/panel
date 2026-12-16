@@ -1,15 +1,15 @@
 import { useState } from 'react';
-import { FileCode2, Pencil, Plus, Server, Trash2 } from 'lucide-react';
+import { FileCode2, Pencil, Plus, Server, Sparkles, Trash2 } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../api';
 import { ActiveNodesModal } from '../components/modals/ActiveNodesModal';
 import {
   EmptyState,
+  IconSquareBtn,
   Modal,
   OverlayHeader,
   PageHeader,
   btnGhostCls,
   btnPrimaryCls,
-  btnSoftCls,
   formatRelativeTime,
   inputCls,
 } from '../components/ui';
@@ -74,16 +74,19 @@ export function ProfilesPage({
   };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <PageHeader
-        icon={<FileCode2 className="h-4 w-4" />}
+        icon={<Sparkles className="h-4 w-4" />}
+        tone="teal"
         title="Config Profiles"
-        description={`${templates.length} reusable Raddy configuration template(s)`}
+        description={`${templates.length} profile(s)`}
         actions={
-          <button onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
-            <Plus className="h-3.5 w-3.5" />
-            Create Profile
-          </button>
+          <IconSquareBtn
+            tone="teal"
+            title="Create Config Profile"
+            onClick={() => setCreateOpen(true)}
+            icon={<Plus className="h-4 w-4" />}
+          />
         }
       />
 
@@ -100,7 +103,7 @@ export function ProfilesPage({
           }
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
           {templates.map((t) => {
             const attachedCount = nodes.filter((n) => n.template_id === t.id).length;
             const varCount = Object.keys(t.default_vars ?? {}).length;
@@ -108,83 +111,85 @@ export function ProfilesPage({
               <div
                 key={t.id}
                 onClick={() => onOpenEditor(t.id)}
-                className="group flex cursor-pointer flex-col justify-between rounded-2xl border border-white/[0.06] bg-[#121824] p-4 transition hover:border-sky-500/35 hover:bg-[#151c2a]"
+                className="group flex cursor-pointer flex-col justify-between rounded-xl border border-white/[0.07] bg-[#181c23] p-4 transition hover:border-teal-500/35 hover:bg-[#1b2028]"
               >
                 <div>
                   <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <h3 className="truncate text-sm font-semibold text-slate-100 group-hover:text-sky-300">
-                        {t.name}
-                      </h3>
-                      {t.description ? (
-                        <p className="mt-1 line-clamp-2 text-xs text-slate-400">{t.description}</p>
-                      ) : (
-                        <p className="mt-1 font-mono text-[11px] text-slate-600">
-                          {t.id.slice(0, 8)}
-                        </p>
-                      )}
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-teal-500/25 bg-teal-500/12 text-teal-400">
+                        <FileCode2 className="h-4 w-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <h3 className="truncate text-sm font-semibold text-zinc-100 group-hover:text-teal-300">
+                          {t.name}
+                        </h3>
+                        <p className="truncate font-mono text-[10px] text-zinc-500">{t.id}</p>
+                      </div>
                     </div>
-                    <span className="shrink-0 rounded-md bg-white/[0.05] px-2 py-0.5 font-mono text-[10px] uppercase text-slate-300">
+                    <span className="shrink-0 rounded border border-white/[0.08] bg-[#12151b] px-2 py-0.5 font-mono text-[10px] uppercase text-zinc-400">
                       {t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'}
                     </span>
                   </div>
 
-                  <div className="mt-4 flex items-center gap-2.5 text-[11px]">
+                  {t.description && (
+                    <p className="mt-2.5 line-clamp-2 text-xs text-zinc-400">{t.description}</p>
+                  )}
+
+                  <div className="mt-3.5 flex items-center gap-2 text-[11px]">
                     <button
                       type="button"
                       onClick={(e) => {
                         e.stopPropagation();
                         setActiveNodesProfile(t);
                       }}
-                      className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 font-medium transition ${
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-mono text-[11px] transition ${
                         attachedCount > 0
-                          ? 'bg-emerald-500/12 text-emerald-300 ring-1 ring-inset ring-emerald-500/25 hover:bg-emerald-500/20'
-                          : 'bg-white/[0.04] text-slate-400 hover:bg-white/[0.08]'
+                          ? 'border-teal-500/25 bg-teal-500/10 text-teal-300 hover:bg-teal-500/20'
+                          : 'border-white/[0.08] bg-white/[0.03] text-zinc-400 hover:bg-white/[0.07]'
                       }`}
                     >
                       <Server className="h-3 w-3" />
-                      {attachedCount} {attachedCount === 1 ? 'node' : 'nodes'}
+                      {attachedCount}
                     </button>
-                    <span className="text-slate-600">·</span>
-                    <span className="text-slate-400">{varCount} vars</span>
-                    <span className="text-slate-600">·</span>
-                    <span className="text-slate-500">{formatRelativeTime(t.updated_at)}</span>
+                    <span className="rounded-md border border-white/[0.07] bg-white/[0.03] px-2 py-0.5 font-mono text-[11px] text-zinc-400">
+                      {varCount} vars
+                    </span>
+                    <span className="ml-auto text-zinc-500">
+                      {formatRelativeTime(t.updated_at)}
+                    </span>
                   </div>
                 </div>
 
                 <div
-                  className="mt-4 flex items-center gap-2 border-t border-white/[0.05] pt-3"
+                  className="mt-3.5 flex items-center justify-end gap-1.5 border-t border-white/[0.06] pt-3"
                   onClick={(e) => e.stopPropagation()}
                 >
-                  <button
-                    type="button"
+                  <IconSquareBtn
+                    size="sm"
+                    tone="gray"
+                    title="Edit Config"
                     onClick={() => onOpenEditor(t.id)}
-                    className={`${btnGhostCls} flex-1 py-1.5 text-[11px]`}
-                  >
-                    <Pencil className="h-3 w-3" />
-                    Edit Config
-                  </button>
-                  <button
-                    type="button"
+                    icon={<Pencil className="h-3.5 w-3.5" />}
+                  />
+                  <IconSquareBtn
+                    size="sm"
+                    tone="teal"
+                    title="Active Nodes & Deploy"
                     onClick={() => setActiveNodesProfile(t)}
-                    className={`${btnSoftCls} flex-1 py-1.5 text-[11px]`}
-                  >
-                    <Server className="h-3 w-3" />
-                    Active Nodes
-                  </button>
-                  <button
-                    type="button"
+                    icon={<Server className="h-3.5 w-3.5" />}
+                  />
+                  <IconSquareBtn
+                    size="sm"
+                    tone="rose"
+                    title="Delete Profile"
                     onClick={async () => {
                       if (!confirm(`Delete config profile "${t.name}"?`)) return;
                       await api.deleteTemplate(t.id);
                       await onRefresh();
                       notify('ok', `Profile "${t.name}" deleted`);
                     }}
-                    title="Delete profile"
-                    className="rounded-lg p-1.5 text-slate-500 transition hover:bg-rose-500/10 hover:text-rose-300"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
+                    icon={<Trash2 className="h-3.5 w-3.5" />}
+                  />
                 </div>
               </div>
             );
@@ -192,7 +197,6 @@ export function ProfilesPage({
         </div>
       )}
 
-      {/* Compact Create Profile Modal -> redirects straight into full-page Editor (like Remnawave) */}
       <Modal
         open={createOpen}
         onClose={() => setCreateOpen(false)}
@@ -200,9 +204,9 @@ export function ProfilesPage({
         header={
           <OverlayHeader
             icon={<FileCode2 className="h-4 w-4" />}
-            tone="sky"
+            tone="teal"
             title="Create Config Profile"
-            subtitle="Choose a name and format, then edit full configuration"
+            subtitle="Configure basic metadata and open full editor"
           />
         }
         footer={
@@ -216,18 +220,18 @@ export function ProfilesPage({
               disabled={busy}
               className={btnPrimaryCls}
             >
-              {busy ? 'Creating...' : 'Create & Open Editor'}
+              {busy ? 'Creating...' : 'Create & Open'}
             </button>
           </>
         }
       >
-        <form id="create-profile-form" onSubmit={handleCreate} className="space-y-4">
+        <form id="create-profile-form" onSubmit={handleCreate} className="space-y-3.5">
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
+            <label className="mb-1 block text-xs text-zinc-400">
               Profile Name <span className="text-rose-400">*</span>
             </label>
             <input
-              placeholder="edge-xhttp-de"
+              placeholder="DE-EDGE-1"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
@@ -236,16 +240,16 @@ export function ProfilesPage({
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">Description</label>
+            <label className="mb-1 block text-xs text-zinc-400">Description</label>
             <input
-              placeholder="Optional description"
+              placeholder="Optional note"
               value={desc}
               onChange={(e) => setDesc(e.target.value)}
               className={inputCls}
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">Format</label>
+            <label className="mb-1 block text-xs text-zinc-400">Format</label>
             <select
               value={format}
               onChange={(e) => setFormat(e.target.value as 'caddyfile' | 'json')}
@@ -258,7 +262,6 @@ export function ProfilesPage({
         </form>
       </Modal>
 
-      {/* Active Nodes & Rolling Deploy Modal */}
       <ActiveNodesModal
         profile={activeNodesProfile}
         nodes={nodes}

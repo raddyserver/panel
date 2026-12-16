@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { ArrowRight, Zap } from 'lucide-react';
 import { api } from '../api';
-import { btnPrimaryCls, inputCls } from '../components/ui';
+import { btnSolidCls, inputCls } from '../components/ui';
 
 export function AuthScreen({
   needsSetup,
@@ -34,30 +34,28 @@ export function AuthScreen({
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#0b0f17] p-4">
-      <div className="pointer-events-none absolute -top-40 left-1/2 h-[420px] w-[620px] -translate-x-1/2 rounded-full bg-sky-500/10 blur-[120px]" />
+    <div className="relative flex min-h-screen items-center justify-center overflow-hidden bg-[#111418] p-4">
+      <div className="pointer-events-none absolute -top-40 left-1/2 h-[380px] w-[580px] -translate-x-1/2 rounded-full bg-teal-500/10 blur-[120px]" />
 
-      <div className="relative w-full max-w-[380px]">
-        <div className="mb-7 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-sky-400 to-blue-600 text-slate-950 shadow-lg shadow-sky-500/25">
-            <Zap className="h-6 w-6 stroke-[2.5]" />
+      <div className="relative w-full max-w-[360px]">
+        <div className="mb-6 flex flex-col items-center text-center">
+          <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-teal-400 to-sky-500 text-zinc-950 shadow-lg shadow-teal-500/20">
+            <Zap className="h-5 w-5 stroke-[2.5]" />
           </div>
-          <h1 className="text-xl font-semibold tracking-tight text-slate-100">
-            {needsSetup ? 'Initialize Raddy' : 'Raddy Panel'}
+          <h1 className="text-lg font-bold tracking-tight text-zinc-100">
+            {needsSetup ? 'Initialize Raddy' : 'RADDY'}
           </h1>
-          <p className="mt-1 text-xs text-slate-400">
-            {needsSetup
-              ? 'Create your administrator account to get started'
-              : 'Sign in to manage your edge nodes'}
+          <p className="mt-1 text-xs text-zinc-400">
+            {needsSetup ? 'Create administrator account' : 'Sign in to Raddy Panel'}
           </p>
         </div>
 
         <form
           onSubmit={submit}
-          className="space-y-4 rounded-2xl border border-white/[0.08] bg-[#111722]/90 p-6 shadow-2xl shadow-black/50 backdrop-blur-xl"
+          className="space-y-4 rounded-xl border border-white/[0.08] bg-[#181c23] p-6 shadow-2xl shadow-black/60"
         >
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">Username</label>
+            <label className="mb-1.5 block text-xs text-zinc-400">Username</label>
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -67,8 +65,8 @@ export function AuthScreen({
             />
           </div>
           <div>
-            <label className="mb-1.5 block text-xs font-medium text-slate-300">
-              Password {needsSetup && <span className="text-slate-500">(min 8 chars)</span>}
+            <label className="mb-1.5 block text-xs text-zinc-400">
+              Password {needsSetup && <span className="text-zinc-500">(min 8 chars)</span>}
             </label>
             <input
               type="password"
@@ -79,7 +77,7 @@ export function AuthScreen({
               className={inputCls}
             />
           </div>
-          <button disabled={busy} className={`${btnPrimaryCls} w-full py-2.5 text-sm`}>
+          <button disabled={busy} className={`${btnSolidCls} w-full py-2.5 text-sm`}>
             {busy ? 'Signing in...' : needsSetup ? 'Create Account' : 'Sign In'}
             {!busy && <ArrowRight className="h-4 w-4" />}
           </button>

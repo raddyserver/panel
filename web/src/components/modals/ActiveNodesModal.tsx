@@ -55,7 +55,7 @@ export function ActiveNodesModal({
       header={
         <OverlayHeader
           icon={<Server className="h-4 w-4" />}
-          tone="sky"
+          tone="teal"
           title={`Active Nodes · ${profile.name}`}
           subtitle={`${attached.length} node(s) using this Config Profile`}
         />
@@ -89,8 +89,8 @@ export function ActiveNodesModal({
       }
     >
       {attached.length === 0 ? (
-        <div className="py-8 text-center text-xs text-slate-500">
-          No nodes are currently assigned to this profile. Assign it from Nodes → Management.
+        <div className="py-8 text-center text-xs text-zinc-500">
+          No nodes assigned to this profile yet.
         </div>
       ) : (
         <div className="space-y-2">
@@ -99,18 +99,18 @@ export function ActiveNodesModal({
             return (
               <div
                 key={n.id}
-                className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-[#0c1018] px-3.5 py-2.5 text-xs"
+                className="flex items-center justify-between rounded-lg border border-white/[0.07] bg-[#12151b] px-3.5 py-2.5 text-xs"
               >
                 <div>
-                  <div className="font-medium text-slate-100">{n.name}</div>
-                  <div className="font-mono text-[11px] text-slate-500">
+                  <div className="font-medium text-zinc-100">{n.name}</div>
+                  <div className="font-mono text-[11px] text-zinc-500">
                     {n.host}:{n.agent_port}
                   </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div>
                   {res ? (
                     res.outcome.ok ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-400">
+                      <span className="inline-flex items-center gap-1 text-teal-400">
                         <CheckCircle2 className="h-3.5 w-3.5" />
                         Applied
                       </span>

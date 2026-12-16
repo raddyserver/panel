@@ -11,11 +11,12 @@ import {
 
 export function NodesMetricsPage({ nodes }: { nodes: NodeRow[] }) {
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <PageHeader
         icon={<BarChart3 className="h-4 w-4" />}
+        tone="violet"
         title="Nodes Metrics"
-        description="Live host resources and Raddy proxy telemetry across all nodes"
+        description="Live host resources and Raddy proxy telemetry"
       />
 
       {nodes.length === 0 ? (
@@ -25,83 +26,81 @@ export function NodesMetricsPage({ nodes }: { nodes: NodeRow[] }) {
           description="Add a node in Nodes → Management to start collecting real-time telemetry."
         />
       ) : (
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
           {nodes.map((node) => {
             const h = node.last_metrics?.host;
             const r = node.last_metrics?.raddy;
             const cpu = h?.cpu_usage_percent ?? 0;
             const memUsed = h?.memory_used_bytes ?? 0;
             const memTotal = h?.memory_total_bytes ?? 0;
-            const memPct = memTotal > 0 ? (memUsed / memTotal) * 100 : 0;
+            const memPct = memTotal > 0 ? Math.round((memUsed / memTotal) * 100) : 0;
 
             return (
               <div
                 key={node.id}
-                className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#121824] p-5"
+                className="space-y-3.5 rounded-xl border border-white/[0.07] bg-[#181c23] p-4"
               >
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="flex items-center gap-2">
-                      <h3 className="text-sm font-semibold text-slate-100">{node.name}</h3>
+                      <h3 className="text-sm font-semibold text-zinc-100">{node.name}</h3>
                       <StatusBadge status={node.status} />
                     </div>
-                    <div className="mt-0.5 font-mono text-[11px] text-slate-500">
-                      {node.host}:{node.agent_port} · {node.raddy_version ?? '—'} · updated{' '}
+                    <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                      {node.host}:{node.agent_port} · {node.raddy_version ?? '—'} ·{' '}
                       {formatRelativeTime(node.last_seen_at)}
                     </div>
                   </div>
-                  <span className="font-mono text-[11px] text-slate-500">
-                    up {formatUptime(h?.host_uptime_secs)}
+                  <span className="rounded border border-teal-500/25 bg-teal-500/10 px-2 py-0.5 font-mono text-[10px] uppercase text-teal-300">
+                    {formatUptime(h?.host_uptime_secs)}
                   </span>
                 </div>
 
-                {/* Host CPU / RAM */}
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <div className="space-y-1.5 rounded-xl bg-[#0c1018] p-3 ring-1 ring-inset ring-white/[0.05]">
+                <div className="grid gap-2.5 sm:grid-cols-2">
+                  <div className="space-y-1.5 rounded-lg border border-white/[0.06] bg-[#12151b] p-3">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-slate-400">
-                        <Cpu className="h-3.5 w-3.5 text-sky-400" /> CPU
+                      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                        <Cpu className="h-3.5 w-3.5 text-teal-400" /> CPU
                       </span>
-                      <span className="font-mono font-semibold text-slate-100 tabular-nums">
+                      <span className="font-mono font-semibold text-zinc-100 tabular-nums">
                         {h?.cpu_usage_percent != null ? `${cpu.toFixed(1)}%` : '—'}
                       </span>
                     </div>
                     <ProgressBar value={cpu} tone="auto" />
-                    <div className="text-[11px] text-slate-500 tabular-nums">
+                    <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
                       Load 1m: {h?.load_avg_1m != null ? h.load_avg_1m.toFixed(2) : '—'}
                     </div>
                   </div>
 
-                  <div className="space-y-1.5 rounded-xl bg-[#0c1018] p-3 ring-1 ring-inset ring-white/[0.05]">
+                  <div className="space-y-1.5 rounded-lg border border-white/[0.06] bg-[#12151b] p-3">
                     <div className="flex items-center justify-between text-xs">
-                      <span className="inline-flex items-center gap-1.5 text-slate-400">
-                        <HardDrive className="h-3.5 w-3.5 text-sky-400" /> RAM
+                      <span className="inline-flex items-center gap-1.5 text-zinc-400">
+                        <HardDrive className="h-3.5 w-3.5 text-teal-400" /> RAM
                       </span>
-                      <span className="font-mono font-semibold text-slate-100 tabular-nums">
-                        {memTotal > 0 ? `${memPct.toFixed(0)}%` : '—'}
+                      <span className="font-mono font-semibold text-zinc-100 tabular-nums">
+                        {memTotal > 0 ? `${memPct}%` : '—'}
                       </span>
                     </div>
                     <ProgressBar value={memPct} tone="auto" />
-                    <div className="text-[11px] text-slate-500 tabular-nums">
+                    <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
                       {memTotal > 0 ? `${formatBytes(memUsed)} / ${formatBytes(memTotal)}` : '—'}
                     </div>
                   </div>
                 </div>
 
-                {/* Raddy Proxy Stats */}
-                <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
                   <StatCell
                     icon={<Network className="h-3 w-3 text-sky-400" />}
                     label="HTTP / HTTPS"
                     value={`${r?.active_connections?.http ?? 0} / ${r?.active_connections?.https ?? 0}`}
                   />
                   <StatCell
-                    icon={<Waves className="h-3 w-3 text-emerald-400" />}
+                    icon={<Waves className="h-3 w-3 text-teal-400" />}
                     label="Pool Streams"
                     value={`${r?.pool?.active_streams ?? 0} (${r?.pool?.active_conns ?? 0})`}
                   />
                   <StatCell
-                    label="Waiters / Err"
+                    label="Wait / Err"
                     value={`${r?.pool?.waiters ?? 0} / ${r?.pool?.acquire_errors ?? 0}`}
                   />
                   <StatCell
@@ -128,12 +127,12 @@ function StatCell({
   value: string;
 }) {
   return (
-    <div className="rounded-xl bg-[#0c1018] px-3 py-2.5 ring-1 ring-inset ring-white/[0.05]">
-      <div className="flex items-center gap-1 text-[10px] text-slate-500">
+    <div className="rounded-lg border border-white/[0.06] bg-[#12151b] px-2.5 py-2">
+      <div className="flex items-center gap-1 text-[10px] text-zinc-500">
         {icon}
         {label}
       </div>
-      <div className="mt-1 font-mono text-xs font-semibold text-slate-200 tabular-nums">
+      <div className="mt-1 font-mono text-xs font-semibold text-zinc-200 tabular-nums">
         {value}
       </div>
     </div>

@@ -19,14 +19,15 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
   }, [audit, query]);
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       <PageHeader
         icon={<History className="h-4 w-4" />}
+        tone="gray"
         title="Audit Log"
-        description={`${filtered.length} recorded control-plane event(s)`}
+        description={`${filtered.length} event(s)`}
         actions={
           <div className="relative w-56">
-            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -41,12 +42,12 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
         <EmptyState
           icon={<History className="h-5 w-5" />}
           title="No audit events"
-          description="Configuration changes, node deployments, and certificate rotations will appear here."
+          description="Configuration changes, deployments, and certificate rotations will appear here."
         />
       ) : (
-        <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#121824]">
+        <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#181c23]">
           <table className="w-full text-left text-xs">
-            <thead className="border-b border-white/[0.06] bg-white/[0.02] text-[11px] uppercase tracking-wider text-slate-500">
+            <thead className="border-b border-white/[0.07] bg-white/[0.02] text-[11px] uppercase tracking-wider text-zinc-500">
               <tr>
                 <th className="px-4 py-3 font-medium">Time</th>
                 <th className="px-4 py-3 font-medium">Actor</th>
@@ -60,28 +61,28 @@ export function AuditPage({ audit }: { audit: AuditRow[] }) {
                 const pairs = Object.entries(a.details ?? {}).slice(0, 4);
                 return (
                   <tr key={a.id} className="hover:bg-white/[0.02]">
-                    <td className="whitespace-nowrap px-4 py-3 text-slate-400 tabular-nums">
+                    <td className="whitespace-nowrap px-4 py-3 font-mono text-zinc-400 tabular-nums">
                       {new Date(a.created_at).toLocaleString()}
                     </td>
-                    <td className="px-4 py-3 font-medium text-slate-200">{a.actor}</td>
+                    <td className="px-4 py-3 font-medium text-zinc-200">{a.actor}</td>
                     <td className="px-4 py-3">
-                      <span className="rounded-md bg-sky-500/10 px-2 py-0.5 font-mono text-[11px] text-sky-300 ring-1 ring-inset ring-sky-500/20">
+                      <span className="rounded border border-teal-500/25 bg-teal-500/10 px-2 py-0.5 font-mono text-[11px] text-teal-300">
                         {a.action}
                       </span>
                     </td>
-                    <td className="px-4 py-3 font-mono text-slate-400">
+                    <td className="px-4 py-3 font-mono text-zinc-400">
                       {a.target_type}
-                      <span className="text-slate-600">:{a.target_id.slice(0, 8)}</span>
+                      <span className="text-zinc-600">:{a.target_id.slice(0, 8)}</span>
                     </td>
                     <td className="px-4 py-3">
                       {pairs.length === 0 ? (
-                        <span className="text-slate-600">—</span>
+                        <span className="text-zinc-600">—</span>
                       ) : (
                         <div className="flex flex-wrap gap-1.5">
                           {pairs.map(([k, v]) => (
                             <span
                               key={k}
-                              className="rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-slate-400"
+                              className="rounded bg-white/[0.04] px-1.5 py-0.5 font-mono text-[10px] text-zinc-400"
                             >
                               {k}={typeof v === 'string' ? v : JSON.stringify(v)}
                             </span>

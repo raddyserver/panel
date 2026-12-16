@@ -42,14 +42,14 @@ export function NodeRevisionsModal({
           icon={<History className="h-4 w-4" />}
           tone="violet"
           title={`Revisions · ${node.name}`}
-          subtitle="Immutable history of deployed configurations with instant rollback"
+          subtitle="Immutable config deployment history with instant rollback"
         />
       }
     >
       {loading ? (
-        <div className="py-10 text-center text-xs text-slate-500">Loading revisions...</div>
+        <div className="py-10 text-center text-xs text-zinc-500">Loading revisions...</div>
       ) : revisions.length === 0 ? (
-        <div className="py-10 text-center text-xs text-slate-500">
+        <div className="py-10 text-center text-xs text-zinc-500">
           No deployments yet for this node.
         </div>
       ) : (
@@ -59,25 +59,25 @@ export function NodeRevisionsModal({
             return (
               <div
                 key={r.id}
-                className="overflow-hidden rounded-xl border border-white/[0.06] bg-[#0c1018]"
+                className="overflow-hidden rounded-lg border border-white/[0.07] bg-[#12151b]"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
                   <button
                     type="button"
                     onClick={() => setExpandedId(open ? null : r.id)}
-                    className="flex items-center gap-2.5 text-left"
+                    className="flex items-center gap-2 text-left"
                   >
                     <ChevronDown
-                      className={`h-3.5 w-3.5 text-slate-500 transition ${open ? 'rotate-180' : ''}`}
+                      className={`h-3.5 w-3.5 text-zinc-500 transition ${open ? 'rotate-180' : ''}`}
                     />
-                    <span className="font-mono font-semibold text-slate-100">
+                    <span className="font-mono font-semibold text-zinc-100">
                       #{r.revision_num}
                     </span>
                     <StatusBadge status={r.status} />
-                    <span className="font-mono text-[11px] text-slate-500">
+                    <span className="font-mono text-[11px] text-zinc-500">
                       {r.sha256.slice(0, 10)}
                     </span>
-                    <span className="text-slate-500">
+                    <span className="text-zinc-500">
                       · {r.created_by} · {new Date(r.created_at).toLocaleString()}
                     </span>
                   </button>
@@ -107,13 +107,13 @@ export function NodeRevisionsModal({
                 </div>
 
                 {open && (
-                  <div className="border-t border-white/[0.06] bg-[#080c13] p-3.5">
+                  <div className="border-t border-white/[0.06] bg-[#0e1015] p-3">
                     {r.error_output && (
-                      <div className="mb-2 rounded-lg border border-rose-500/25 bg-rose-500/10 p-2 font-mono text-[11px] text-rose-200">
+                      <div className="mb-2 rounded border border-rose-500/25 bg-rose-500/10 p-2 font-mono text-[11px] text-rose-200">
                         {r.error_output}
                       </div>
                     )}
-                    <pre className="max-h-64 overflow-auto font-mono text-[11px] leading-relaxed text-slate-300">
+                    <pre className="max-h-60 overflow-auto font-mono text-[11px] leading-relaxed text-zinc-300">
                       {r.rendered_content}
                     </pre>
                   </div>
