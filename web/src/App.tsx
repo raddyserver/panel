@@ -218,6 +218,7 @@ export default function App() {
             nodes={nodes}
             templates={templates}
             files={files}
+            liveTick={liveTick}
             onNavigate={(r) => navigate(r)}
             onOpenNode={openNodeById}
             onAddNode={openAddNode}

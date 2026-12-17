@@ -463,7 +463,7 @@ export function ProgressBar({
   );
 }
 
-type ChartPoint = [number, number];
+export type ChartPoint = [number, number];
 
 function resamplePoints(pts: ChartPoint[], count: number): ChartPoint[] {
   if (pts.length === count) return pts;
@@ -514,7 +514,7 @@ function buildSmoothPaths(pts: ChartPoint[], baseY: number): { line: string; are
   return { line, area };
 }
 
-function useAnimatedSvgSeries(
+export function useAnimatedSvgSeries(
   targetPts: ChartPoint[],
   baseY: number,
   duration = 560,
