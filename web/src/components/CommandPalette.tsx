@@ -1,10 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server, ShieldCheck } from 'lucide-react';
 import type { CertificateRow, ManagedFileRow, NodeRow, TemplateRow } from '../api';
 import { useI18n } from '../i18n';
 import type { NavRoute } from './TopNav';
-import { StatusDot, regionFlag } from './ui';
+import { StatusDot, regionFlag, useBodyScrollLock, useEscapeLayer } from './ui';
 
 interface CommandItem {
   id: string;
@@ -43,6 +43,9 @@ export function CommandPalette({
   const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
+  const itemRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  useBodyScrollLock(open);
+  useEscapeLayer(open, onClose);
 
   const items = useMemo<CommandItem[]>(() => {
     const pages: CommandItem[] = [
@@ -163,11 +166,13 @@ export function CommandPalette({
 
   useEffect(() => {
     if (!open) return;
+    itemRefs.current[selected]?.scrollIntoView({ block: 'nearest' });
+  }, [open, selected]);
+
+  useEffect(() => {
+    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      } else if (e.key === 'ArrowDown') {
+      if (e.key === 'ArrowDown') {
         e.preventDefault();
         setSelected((s) => (items.length ? (s + 1) % items.length : 0));
       } else if (e.key === 'ArrowUp') {
@@ -192,7 +197,12 @@ export function CommandPalette({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="animate-toast-enter w-full max-w-lg overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171a21] shadow-2xl shadow-black/80">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('nav.quickJump')}
+        className="animate-toast-enter w-full max-w-lg overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171a21] shadow-2xl shadow-black/80"
+      >
         <div className="flex items-center gap-2.5 border-b border-white/[0.06] px-4 py-3.5">
           <Search className="h-4 w-4 text-[#7e8599]" />
           <input
@@ -222,6 +232,9 @@ export function CommandPalette({
               return (
                 <button
                   key={item.id}
+                  ref={(el) => {
+                    itemRefs.current[idx] = el;
+                  }}
                   type="button"
                   onMouseEnter={() => setSelected(idx)}
                   onClick={() => {

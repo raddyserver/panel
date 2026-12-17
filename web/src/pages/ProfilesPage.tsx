@@ -32,6 +32,8 @@ import {
   btnPrimaryCls,
   copyText,
   regionFlag,
+  useBodyScrollLock,
+  useEscapeLayer,
   useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
@@ -104,6 +106,8 @@ export function ProfilesPage({
 
   const [busy, setBusy] = useState<'save' | 'validate' | 'deploy' | 'create' | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  useBodyScrollLock(fullscreen);
+  useEscapeLayer(fullscreen, () => setFullscreen(false));
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
   const [deployResults, setDeployResults] = useState<DeployItemResult[] | null>(null);
 

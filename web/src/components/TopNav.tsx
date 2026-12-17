@@ -35,7 +35,7 @@ export function TopNav({
       {/* Brand (04 · Mist Glass) */}
       <button
         type="button"
-        onClick={() => onSelect('nodes')}
+        onClick={() => onSelect('home')}
         className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
       >
         <span className="flex h-7 w-7 items-center justify-center rounded-xl border border-indigo-400/30 bg-indigo-500/20 text-xs font-semibold text-indigo-300">
@@ -45,10 +45,10 @@ export function TopNav({
       </button>
 
       {/* Floating Capsule Nav with A2 Liquid Stretch Pill */}
-      <nav aria-label={t('nav.aria')}>
+      <nav aria-label={t('nav.aria')} className="order-3 w-full max-w-full overflow-x-auto md:order-none md:w-auto">
         <div
           ref={containerRef}
-          className="relative flex items-center gap-0.5 rounded-full border border-white/[0.06] bg-[#181b22] p-1 shadow-sm"
+          className="relative inline-flex min-w-max items-center gap-0.5 rounded-full border border-white/[0.06] bg-[#181b22] p-1 shadow-sm"
         >
           <span
             ref={pillRef}
@@ -88,10 +88,11 @@ export function TopNav({
           type="button"
           onClick={onOpenSearch}
           title={t('nav.quickJump')}
-          className="hidden h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs text-[#838a9c] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white sm:inline-flex"
+          aria-label={t('nav.quickJump')}
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs text-[#838a9c] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white"
         >
           <Search className="h-3.5 w-3.5" />
-          <span className="text-[11px] leading-none text-[#6f7688]">⌘K</span>
+          <span className="hidden text-[11px] leading-none text-[#6f7688] sm:inline">⌘K</span>
         </button>
 
         <span className="hidden text-xs text-[#6f7688] tabular-nums lg:inline">v{version}</span>

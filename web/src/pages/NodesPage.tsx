@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   LayoutGrid,
   MoreHorizontal,
@@ -36,6 +37,7 @@ import {
   btnPrimaryCls,
   formatUptime,
   regionFlag,
+  useEscapeLayer,
   useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
@@ -90,8 +92,46 @@ export function NodesPage({
   const [createOpen, setCreateOpen] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<NodeDrawerTab>('overview');
-  const [rowMenuId, setRowMenuId] = useState<string | null>(null);
+  const [rowMenuState, setRowMenuState] = useState<{
+    nodeId: string;
+    triggerEl: HTMLButtonElement;
+  } | null>(null);
+  const [rowMenuPos, setRowMenuPos] = useState<{ top: number; left: number; up: boolean } | null>(
+    null,
+  );
   const [reloadingAll, setReloadingAll] = useState(false);
+
+  const closeRowMenu = useCallback(() => {
+    setRowMenuState(null);
+    setRowMenuPos(null);
+  }, []);
+
+  useEscapeLayer(Boolean(rowMenuState), closeRowMenu);
+
+  const updateRowMenuPosition = useCallback(() => {
+    if (!rowMenuState) return;
+    const r = rowMenuState.triggerEl.getBoundingClientRect();
+    const menuWidth = 192;
+    const spaceBelow = window.innerHeight - r.bottom;
+    const up = spaceBelow < 220 && r.top > spaceBelow;
+    const left = Math.max(12, Math.min(r.right - menuWidth, window.innerWidth - menuWidth - 12));
+    setRowMenuPos({
+      top: up ? r.top - 6 : r.bottom + 6,
+      left,
+      up,
+    });
+  }, [rowMenuState]);
+
+  useEffect(() => {
+    if (!rowMenuState) return;
+    updateRowMenuPosition();
+    window.addEventListener('resize', updateRowMenuPosition);
+    window.addEventListener('scroll', updateRowMenuPosition, true);
+    return () => {
+      window.removeEventListener('resize', updateRowMenuPosition);
+      window.removeEventListener('scroll', updateRowMenuPosition, true);
+    };
+  }, [rowMenuState, updateRowMenuPosition]);
   const [sparksByNode, setSparksByNode] = useState<Record<string, number[]>>({});
   const fetchedSparkIdsRef = useRef<Set<string>>(new Set());
   const lastSeenByNodeRef = useRef<Record<string, string>>({});
@@ -206,7 +246,7 @@ export function NodesPage({
   const fleet = dashboard?.fleet;
 
   const openNode = (id: string, tab: NodeDrawerTab = 'overview') => {
-    setRowMenuId(null);
+    closeRowMenu();
     setDrawerTab(tab);
     setEditingNodeId(id);
   };
@@ -278,14 +318,26 @@ export function NodesPage({
     };
   };
 
+  const activeMenuNode = rowMenuState
+    ? (nodes.find((n) => n.id === rowMenuState.nodeId) ?? null)
+    : null;
+
   const renderNodeMenu = (node: NodeRow) => {
-    const menuOpen = rowMenuId === node.id;
+    const menuOpen = rowMenuState?.nodeId === node.id;
     return (
       <div className="relative flex justify-end" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
           title={t('nodes.actions')}
-          onClick={() => setRowMenuId(menuOpen ? null : node.id)}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          onClick={(e) => {
+            if (menuOpen) {
+              closeRowMenu();
+            } else {
+              setRowMenuState({ nodeId: node.id, triggerEl: e.currentTarget });
+            }
+          }}
           className={`rounded-xl p-1.5 transition-colors ${
             menuOpen
               ? 'bg-white/[0.09] text-white'
@@ -294,83 +346,16 @@ export function NodesPage({
         >
           <MoreHorizontal className="h-4 w-4" />
         </button>
-        {menuOpen && (
-          <>
-            <div className="fixed inset-0 z-30" onClick={() => setRowMenuId(null)} />
-            <div className="animate-toast-enter absolute right-0 top-full z-40 mt-1.5 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c25]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
-              <MenuBtn
-                icon={<Pencil className="h-3.5 w-3.5" />}
-                label={t('nodes.openNode')}
-                onClick={() => openNode(node.id, 'overview')}
-              />
-              <MenuBtn
-                icon={<Sliders className="h-3.5 w-3.5" />}
-                label={t('nodes.configuration')}
-                onClick={() => openNode(node.id, 'config')}
-              />
-              <div className="my-1 border-t border-white/[0.06]" />
-              <MenuBtn
-                icon={<Upload className="h-3.5 w-3.5" />}
-                label={t('nodes.deployConfig')}
-                onClick={async () => {
-                  setRowMenuId(null);
-                  try {
-                    const res = await api.deployNode(node.id);
-                    notify(
-                      res.ok ? 'ok' : 'err',
-                      res.ok
-                        ? t('nodes.deployedRevision', { rev: res.revision_num, name: node.name })
-                        : t('nodes.deployFailed', { name: node.name }),
-                    );
-                    await onRefresh();
-                  } catch (err) {
-                    notify('err', (err as Error).message);
-                  }
-                }}
-              />
-              <MenuBtn
-                icon={<RotateCw className="h-3.5 w-3.5" />}
-                label="Reload (SIGUSR1)"
-                onClick={async () => {
-                  setRowMenuId(null);
-                  try {
-                    const res = await api.reloadNode(node.id);
-                    notify(
-                      res.ok ? 'ok' : 'err',
-                      res.ok
-                        ? t('nodes.reloadedNode', { name: node.name })
-                        : (res.error ?? t('nodes.reloadFailed')),
-                    );
-                  } catch (err) {
-                    notify('err', (err as Error).message);
-                  }
-                }}
-              />
-              <div className="my-1 border-t border-white/[0.06]" />
-              <MenuBtn
-                danger
-                icon={<Trash2 className="h-3.5 w-3.5" />}
-                label={t('common.delete')}
-                onClick={() => {
-                  setRowMenuId(null);
-                  onConfirm({
-                    title: t('nodes.deleteConfirmTitle', { name: node.name }),
-                    description: t('nodes.deleteConfirmDesc'),
-                    confirmLabel: t('common.delete'),
-                    danger: true,
-                    onConfirm: async () => {
-                      await api.deleteNode(node.id);
-                      await onRefresh();
-                      notify('ok', t('nodes.deletedNode', { name: node.name }));
-                    },
-                  });
-                }}
-              />
-            </div>
-          </>
-        )}
       </div>
     );
+  };
+
+  const handleRowKeyDown = (e: React.KeyboardEvent, nodeId: string) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter' || e.key === ' ') {
+      e.preventDefault();
+      openNode(nodeId, 'overview');
+    }
   };
 
   return (
@@ -479,8 +464,11 @@ export function NodesPage({
             return (
               <div
                 key={node.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => openNode(node.id, 'overview')}
-                className={`group flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border p-5 transition-all duration-150 ${
+                onKeyDown={(e) => handleRowKeyDown(e, node.id)}
+                className={`group flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border p-5 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
                   selected
                     ? 'border-indigo-400/50 bg-[#1b1f2b]'
                     : 'border-white/[0.06] bg-[#171a21] hover:border-indigo-400/35 hover:bg-[#1a1e27]'
@@ -589,8 +577,11 @@ export function NodesPage({
             return (
               <div
                 key={node.id}
+                role="button"
+                tabIndex={0}
                 onClick={() => openNode(node.id, 'overview')}
-                className={`cursor-pointer rounded-2xl border px-4 py-3.5 transition-all duration-150 sm:px-5 ${
+                onKeyDown={(e) => handleRowKeyDown(e, node.id)}
+                className={`cursor-pointer rounded-2xl border px-4 py-3.5 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 sm:px-5 ${
                   selected
                     ? 'border-indigo-400/50 bg-[#1b1f2b]'
                     : 'border-white/[0.06] bg-[#171a21] hover:border-indigo-400/35 hover:bg-[#1a1e27]'
@@ -710,8 +701,10 @@ export function NodesPage({
                 return (
                   <tr
                     key={node.id}
+                    tabIndex={0}
                     onClick={() => openNode(node.id, 'overview')}
-                    className={`cursor-pointer transition-colors hover:bg-white/[0.025] ${
+                    onKeyDown={(e) => handleRowKeyDown(e, node.id)}
+                    className={`cursor-pointer transition-colors hover:bg-white/[0.025] focus:outline-none focus-visible:bg-indigo-500/[0.08] ${
                       selected ? 'bg-indigo-500/[0.07]' : ''
                     }`}
                   >
@@ -787,6 +780,98 @@ export function NodesPage({
           </table>
         </div>
       )}
+
+      {activeMenuNode &&
+        rowMenuPos &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-[55]" onMouseDown={closeRowMenu} />
+            <div
+              role="menu"
+              style={{
+                position: 'fixed',
+                left: rowMenuPos.left,
+                ...(rowMenuPos.up
+                  ? { bottom: window.innerHeight - rowMenuPos.top }
+                  : { top: rowMenuPos.top }),
+              }}
+              className="animate-toast-enter z-[60] w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c25]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl"
+            >
+              <MenuBtn
+                icon={<Pencil className="h-3.5 w-3.5" />}
+                label={t('nodes.openNode')}
+                onClick={() => openNode(activeMenuNode.id, 'overview')}
+              />
+              <MenuBtn
+                icon={<Sliders className="h-3.5 w-3.5" />}
+                label={t('nodes.configuration')}
+                onClick={() => openNode(activeMenuNode.id, 'config')}
+              />
+              <div className="my-1 border-t border-white/[0.06]" />
+              <MenuBtn
+                icon={<Upload className="h-3.5 w-3.5" />}
+                label={t('nodes.deployConfig')}
+                onClick={async () => {
+                  const target = activeMenuNode;
+                  closeRowMenu();
+                  try {
+                    const res = await api.deployNode(target.id);
+                    notify(
+                      res.ok ? 'ok' : 'err',
+                      res.ok
+                        ? t('nodes.deployedRevision', { rev: res.revision_num, name: target.name })
+                        : t('nodes.deployFailed', { name: target.name }),
+                    );
+                    await onRefresh();
+                  } catch (err) {
+                    notify('err', (err as Error).message);
+                  }
+                }}
+              />
+              <MenuBtn
+                icon={<RotateCw className="h-3.5 w-3.5" />}
+                label="Reload (SIGUSR1)"
+                onClick={async () => {
+                  const target = activeMenuNode;
+                  closeRowMenu();
+                  try {
+                    const res = await api.reloadNode(target.id);
+                    notify(
+                      res.ok ? 'ok' : 'err',
+                      res.ok
+                        ? t('nodes.reloadedNode', { name: target.name })
+                        : (res.error ?? t('nodes.reloadFailed')),
+                    );
+                  } catch (err) {
+                    notify('err', (err as Error).message);
+                  }
+                }}
+              />
+              <div className="my-1 border-t border-white/[0.06]" />
+              <MenuBtn
+                danger
+                icon={<Trash2 className="h-3.5 w-3.5" />}
+                label={t('common.delete')}
+                onClick={() => {
+                  const target = activeMenuNode;
+                  closeRowMenu();
+                  onConfirm({
+                    title: t('nodes.deleteConfirmTitle', { name: target.name }),
+                    description: t('nodes.deleteConfirmDesc'),
+                    confirmLabel: t('common.delete'),
+                    danger: true,
+                    onConfirm: async () => {
+                      await api.deleteNode(target.id);
+                      await onRefresh();
+                      notify('ok', t('nodes.deletedNode', { name: target.name }));
+                    },
+                  });
+                }}
+              />
+            </div>
+          </>,
+          document.body,
+        )}
 
       <CreateNodeModal
         open={createOpen}

@@ -493,11 +493,20 @@ export function CertificatesPage({
                   return (
                     <div
                       key={cert.id}
+                      role="button"
+                      tabIndex={0}
                       onClick={() => {
                         setCreating(false);
                         setEditingCertId(cert.id);
                       }}
-                      className="group grid cursor-pointer grid-cols-1 items-center gap-3 px-5 py-3.5 transition-colors hover:bg-white/[0.025] md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(0,1.1fr)_auto] md:gap-4"
+                      onKeyDown={(e) => {
+                        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                          e.preventDefault();
+                          setCreating(false);
+                          setEditingCertId(cert.id);
+                        }
+                      }}
+                      className="group grid cursor-pointer grid-cols-1 items-center gap-3 px-5 py-3.5 transition-colors hover:bg-white/[0.025] focus:outline-none focus-visible:bg-indigo-500/[0.08] md:grid-cols-[minmax(0,2.2fr)_minmax(0,1.2fr)_minmax(0,1.1fr)_auto] md:gap-4"
                     >
                       {/* Certificate identity + SANs */}
                       <div className="flex min-w-0 items-center gap-3">

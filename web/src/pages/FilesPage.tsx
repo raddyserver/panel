@@ -441,8 +441,15 @@ export function FilesPage({
                     return (
                       <tr
                         key={f.id}
+                        tabIndex={0}
                         onClick={() => openEdit(f)}
-                        className="group cursor-pointer transition-colors hover:bg-white/[0.025]"
+                        onKeyDown={(e) => {
+                          if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+                            e.preventDefault();
+                            openEdit(f);
+                          }
+                        }}
+                        className="group cursor-pointer transition-colors hover:bg-white/[0.025] focus:outline-none focus-visible:bg-indigo-500/[0.08]"
                       >
                         <td className="px-4 py-3">
                           <div className="flex items-center gap-3">

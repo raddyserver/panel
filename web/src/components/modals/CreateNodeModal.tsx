@@ -335,7 +335,7 @@ export function CreateNodeModal({
             <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4 text-xs leading-relaxed text-[#8c93a6]">
               <div className="flex items-center gap-2 font-medium text-[#eceef2]">
                 <Terminal className="h-3.5 w-3.5 text-[#7e8599]" />
-                <span>Setup</span>
+                <span>{t('createNode.setupTitle')}</span>
               </div>
               <p>
                 {t('createNode.envInstructionsPre')}{' '}
