@@ -653,35 +653,26 @@ export function EditNodeModal({
             </div>
 
             {/* Unified 3-column live metrics bar */}
-            <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-3 tabular-nums">
-              <div className="px-4">
+            <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-3.5 tabular-nums">
+              <div className="px-4" title={`${r?.pool?.active_conns ?? 0} conns`}>
                 <div className="text-[11px] text-[#697084]">Потоки</div>
                 <div className="mt-1 text-sm font-medium text-white">
                   {streams.toLocaleString()}
                 </div>
-                <div className="mt-0.5 text-[10.5px] text-[#7e8599]">
-                  {r?.pool?.active_conns ?? 0} conns
-                </div>
               </div>
-              <div className="px-4">
-                <div className="text-[11px] text-[#697084]">Трафик ↓ / ↑</div>
+              <div
+                className="px-4"
+                title={`↓ ${formatBytes(r?.stream?.bytes_in ?? 0)} · ↑ ${formatBytes(r?.stream?.bytes_out ?? 0)}`}
+              >
+                <div className="text-[11px] text-[#697084]">Трафик</div>
                 <div className="mt-1 text-sm font-medium text-white">
                   {formatBytes((r?.stream?.bytes_in ?? 0) + (r?.stream?.bytes_out ?? 0))}
-                </div>
-                <div className="mt-0.5 truncate text-[10.5px] text-[#7e8599]">
-                  <span className="text-emerald-400">↓</span>
-                  {formatBytes(r?.stream?.bytes_in ?? 0)}{' '}
-                  <span className="text-indigo-400">↑</span>
-                  {formatBytes(r?.stream?.bytes_out ?? 0)}
                 </div>
               </div>
               <div className="px-4">
                 <div className="text-[11px] text-[#697084]">Агент</div>
                 <div className="mt-1 text-sm font-medium text-white">
                   {activeNode.agent_version ? `v${activeNode.agent_version}` : '—'}
-                </div>
-                <div className="mt-0.5 text-[10.5px] text-[#7e8599]">
-                  up {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
                 </div>
               </div>
             </div>
