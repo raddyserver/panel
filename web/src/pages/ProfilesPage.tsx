@@ -80,7 +80,6 @@ export function ProfilesPage({
   }, [templates, selectedProfileId]);
 
   const [name, setName] = useState('');
-  const [desc, setDesc] = useState('');
   const [format, setFormat] = useState<'caddyfile' | 'json'>('caddyfile');
   const [body, setBody] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
@@ -92,7 +91,6 @@ export function ProfilesPage({
   const [deployOpen, setDeployOpen] = useState(false);
 
   const [newName, setNewName] = useState('');
-  const [newDesc, setNewDesc] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
 
   const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>(() => ({
@@ -103,7 +101,6 @@ export function ProfilesPage({
   useEffect(() => {
     if (!activeProfile) return;
     setName(activeProfile.name);
-    setDesc(activeProfile.description);
     setFormat(activeProfile.format);
     setBody(activeProfile.body);
     setVarsList(
@@ -124,7 +121,6 @@ export function ProfilesPage({
   const isDirty = useMemo(() => {
     if (!activeProfile) return false;
     if (name !== activeProfile.name) return true;
-    if (desc !== activeProfile.description) return true;
     if (format !== activeProfile.format) return true;
     if (body !== activeProfile.body) return true;
     const origVars = Object.entries(activeProfile.default_vars ?? {})
@@ -137,7 +133,7 @@ export function ProfilesPage({
       .sort()
       .join('\n');
     return origVars !== curVars;
-  }, [activeProfile, name, desc, format, body, varsList]);
+  }, [activeProfile, name, format, body, varsList]);
 
   const attachedNodes = useMemo(
     () => (activeProfile ? nodes.filter((n) => n.template_id === activeProfile.id) : []),
@@ -183,7 +179,7 @@ export function ProfilesPage({
       }
       await api.updateTemplate(activeProfile.id, {
         name: name.trim(),
-        description: desc.trim(),
+        description: '',
         format,
         body,
         default_vars,
@@ -203,7 +199,7 @@ export function ProfilesPage({
     } finally {
       setBusy(null);
     }
-  }, [activeProfile, body, desc, format, name, notify, onRefresh, t, varsList]);
+  }, [activeProfile, body, format, name, notify, onRefresh, t, varsList]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -289,7 +285,7 @@ export function ProfilesPage({
     try {
       const created = await api.createTemplate({
         name: newName.trim(),
-        description: newDesc.trim(),
+        description: '',
         format: newFormat,
         body: newFormat === 'caddyfile' ? STARTER_BODY : '{\n  "sites": []\n}\n',
         default_vars:
@@ -299,7 +295,6 @@ export function ProfilesPage({
       });
       setCreateDrawerOpen(false);
       setNewName('');
-      setNewDesc('');
       await onRefresh();
       onSelectProfile(created.id);
       notify('ok', t('profiles.createdToast', { name: created.name }));
@@ -439,29 +434,20 @@ export function ProfilesPage({
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
                   <div className="flex min-w-0 items-center gap-3">
                     <ProfileIcon format={format} size="md" />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-sm font-medium text-white">
-                          {name || activeProfile.name}
-                        </span>
-                        <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
-                          {format === 'json' ? 'JSON' : 'Raddyfile'}
-                        </span>
-                        <span
-                          aria-hidden={!isDirty}
-                          data-visible={isDirty ? 'true' : 'false'}
-                          className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-                        >
-                          {t('profiles.unsaved')}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-[#7e8599]">
-                        {desc ||
-                          t('profiles.updatedMeta', {
-                            count: attachedNodes.length,
-                            time: formatRelativeTime(activeProfile.updated_at, locale),
-                          })}
-                      </div>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-sm font-medium text-white">
+                        {name || activeProfile.name}
+                      </span>
+                      <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
+                        {format === 'json' ? 'JSON' : 'Raddyfile'}
+                      </span>
+                      <span
+                        aria-hidden={!isDirty}
+                        data-visible={isDirty ? 'true' : 'false'}
+                        className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
+                      >
+                        {t('profiles.unsaved')}
+                      </span>
                     </div>
                   </div>
 
@@ -743,17 +729,6 @@ export function ProfilesPage({
             </div>
             <div>
               <label className="mb-1 block text-[11px] text-[#838a9c]">
-                {t('profiles.fieldDesc')}
-              </label>
-              <input
-                value={desc}
-                onChange={(e) => setDesc(e.target.value)}
-                placeholder={t('profiles.fieldDescPlaceholder')}
-                className={inputCls}
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
                 {t('profiles.fieldFormat')}
               </label>
               <select
@@ -829,17 +804,6 @@ export function ProfilesPage({
               onChange={(e) => setNewName(e.target.value)}
               required
               autoFocus
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">
-              {t('profiles.fieldDesc')}
-            </label>
-            <input
-              placeholder={t('profiles.newDescPlaceholder')}
-              value={newDesc}
-              onChange={(e) => setNewDesc(e.target.value)}
               className={inputCls}
             />
           </div>

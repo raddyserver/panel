@@ -1094,18 +1094,11 @@ function ProfileDropdown({
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <ProfileIcon format={t.format} />
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-xs font-medium">{t.name}</span>
-                        <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#8b93a7]">
-                          {t.format === 'json' ? 'JSON' : 'Raddyfile'}
-                        </span>
-                      </div>
-                      {t.description && (
-                        <div className="mt-0.5 truncate text-[11px] text-[#6f7688]">
-                          {t.description}
-                        </div>
-                      )}
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate text-xs font-medium">{t.name}</span>
+                      <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#8b93a7]">
+                        {t.format === 'json' ? 'JSON' : 'Raddyfile'}
+                      </span>
                     </div>
                   </div>
                   {active && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-300" />}
