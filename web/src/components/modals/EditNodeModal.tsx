@@ -41,6 +41,7 @@ import {
   applySavedVarsOrder,
   btnGhostCls,
   btnPrimaryCls,
+  copyText,
   formatUptime,
   regionFlag,
   useLiquidPill,
@@ -524,7 +525,7 @@ export function EditNodeModal({
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard.writeText(`${activeNode.host}:${activeNode.agent_port}`);
+                if (!copyText(`${activeNode.host}:${activeNode.agent_port}`)) return;
                 setCopiedAddr(true);
                 setTimeout(() => setCopiedAddr(false), 1500);
               }}

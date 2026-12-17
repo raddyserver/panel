@@ -28,6 +28,7 @@ import {
   applySavedVarsOrder,
   btnGhostCls,
   btnPrimaryCls,
+  copyText,
   formatRelativeTime,
   regionFlag,
   type ConfirmOptions,
@@ -601,7 +602,7 @@ export function ProfilesPage({
                               type="button"
                               title={`Copy {{${key}}}`}
                               onClick={() => {
-                                void navigator.clipboard.writeText(`{{${key}}}`);
+                                if (!copyText(`{{${key}}}`)) return;
                                 setCopiedVarKey(key);
                                 setTimeout(() => setCopiedVarKey((cur) => (cur === key ? null : cur)), 1500);
                               }}
@@ -716,7 +717,7 @@ export function ProfilesPage({
                               key={f.id}
                               type="button"
                               onClick={() => {
-                                void navigator.clipboard.writeText(fullPath);
+                                if (!copyText(fullPath)) return;
                                 setCopiedFileId(f.id);
                                 setTimeout(() => setCopiedFileId((cur) => (cur === f.id ? null : cur)), 1500);
                               }}

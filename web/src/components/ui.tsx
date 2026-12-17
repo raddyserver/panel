@@ -1022,6 +1022,37 @@ export function ConfirmDialog({
   );
 }
 
+export function copyText(text: string): boolean {
+  if (navigator.clipboard && window.isSecureContext) {
+    void navigator.clipboard.writeText(text).catch(() => {
+      legacyCopy(text);
+    });
+    return true;
+  }
+  return legacyCopy(text);
+}
+
+function legacyCopy(text: string): boolean {
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '-9999px';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.focus({ preventScroll: true });
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy');
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
 export function CopyBox({
   label,
   value,
@@ -1034,7 +1065,7 @@ export function CopyBox({
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const copy = () => {
-    void navigator.clipboard.writeText(value);
+    if (!copyText(value)) return;
     setCopied(true);
     onCopy?.();
     setTimeout(() => setCopied(false), 1800);

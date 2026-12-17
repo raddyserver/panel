@@ -10,6 +10,7 @@ import {
   ToggleSwitch,
   btnGhostCls,
   btnPrimaryCls,
+  copyText,
   formatRelativeTime,
   inputCls,
   type ConfirmOptions,
@@ -287,7 +288,7 @@ export function FilesPage({
                         size="sm"
                         title={t('files.copyPath')}
                         onClick={() => {
-                          void navigator.clipboard.writeText(`managed/${f.rel_path}`);
+                          if (!copyText(`managed/${f.rel_path}`)) return;
                           notify('ok', t('profiles.copiedPath', { path: `managed/${f.rel_path}` }));
                         }}
                         icon={<Copy className="h-3.5 w-3.5" />}
