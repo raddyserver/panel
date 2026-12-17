@@ -119,6 +119,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(list_acme_providers).post(create_acme_provider),
         )
         .route("/api/v1/acme-providers/verify", post(verify_acme_provider))
+        .route(
+            "/api/v1/acme-providers/{id}/verify",
+            post(verify_saved_acme_provider),
+        )
         .route("/api/v1/acme-providers/{id}", delete(delete_acme_provider))
         .route(
             "/api/v1/certificates",
@@ -1514,6 +1518,25 @@ async fn verify_acme_provider(
     Json(req): Json<VerifyCloudflareTokenReq>,
 ) -> ApiResult<Json<Value>> {
     let result = verify_cloudflare_token(&req.api_token)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+async fn verify_saved_acme_provider(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let provider: AcmeProviderRow = sqlx::query_as("SELECT * FROM acme_providers WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let token = state
+        .cipher
+        .decrypt(&provider.api_token_enc)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let result = verify_cloudflare_token(&token)
         .await
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
     Ok(Json(serde_json::to_value(result).unwrap_or_default()))

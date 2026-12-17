@@ -339,6 +339,10 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ api_token }),
     }),
+  verifySavedAcmeProvider: (id: string) =>
+    request<TokenVerifyResult>(`/api/v1/acme-providers/${id}/verify`, {
+      method: 'POST',
+    }),
   createAcmeProvider: (payload: { name: string; email: string; api_token: string }) =>
     request<AcmeProviderRow>('/api/v1/acme-providers', {
       method: 'POST',

@@ -1326,6 +1326,32 @@ function DnsProvidersDrawer({
   const [verifyResult, setVerifyResult] = useState<TokenVerifyResult | null>(null);
   const [verifyError, setVerifyError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [savedVerify, setSavedVerify] = useState<
+    Record<string, { ok: boolean; text: string; zones?: string[] }>
+  >({});
+
+  const handleTestSaved = async (provider: AcmeProviderRow) => {
+    setTestingId(provider.id);
+    try {
+      const res = await api.verifySavedAcmeProvider(provider.id);
+      setSavedVerify((prev) => ({
+        ...prev,
+        [provider.id]: {
+          ok: true,
+          text: t('certs.tokenValid', { count: res.zone_count }),
+          zones: res.zones,
+        },
+      }));
+    } catch (e) {
+      setSavedVerify((prev) => ({
+        ...prev,
+        [provider.id]: { ok: false, text: (e as Error).message },
+      }));
+    } finally {
+      setTestingId(null);
+    }
+  };
 
   const handleTest = async () => {
     if (!apiToken.trim()) return;
@@ -1394,47 +1420,79 @@ function DnsProvidersDrawer({
             </div>
           ) : (
             <div className="divide-y divide-white/[0.05]">
-              {providers.map((p) => (
-                <div
-                  key={p.id}
-                  className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0"
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/20 bg-amber-500/10 text-amber-300">
-                      <Cloud className="h-4 w-4" />
-                    </span>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-xs font-medium text-white">{p.name}</span>
-                        <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] text-[#8c93a6] tabular-nums">
-                          {p.token_hint}
+              {providers.map((p) => {
+                const check = savedVerify[p.id];
+                return (
+                  <div key={p.id} className="py-2.5 first:pt-0 last:pb-0">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-amber-400/20 bg-amber-500/10 text-amber-300">
+                          <Cloud className="h-4 w-4" />
                         </span>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-xs font-medium text-white">
+                              {p.name}
+                            </span>
+                            <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10px] text-[#8c93a6] tabular-nums">
+                              {p.token_hint}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[#6f7688]">
+                            Cloudflare{p.email ? ` · ${p.email}` : ''} · {p.cert_count} certs
+                          </div>
+                        </div>
                       </div>
-                      <div className="mt-0.5 text-[11px] text-[#6f7688]">
-                        Cloudflare{p.email ? ` · ${p.email}` : ''} · {p.cert_count} certs
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={testingId === p.id}
+                          onClick={() => void handleTestSaved(p)}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg border border-white/[0.07] bg-white/[0.03] px-2.5 text-[11px] font-medium text-[#b5bccb] transition-colors hover:border-white/[0.14] hover:bg-white/[0.07] hover:text-white disabled:opacity-50"
+                        >
+                          {testingId === p.id && <Loader2 className="h-3 w-3 animate-spin" />}
+                          <span>{t('certs.testToken')}</span>
+                        </button>
+                        <IconBtn
+                          size="sm"
+                          title={t('common.delete')}
+                          onClick={() =>
+                            onConfirm({
+                              title: t('certs.deleteProviderTitle', { name: p.name }),
+                              description: t('certs.deleteProviderDesc'),
+                              confirmLabel: t('common.delete'),
+                              danger: true,
+                              onConfirm: async () => {
+                                await api.deleteAcmeProvider(p.id);
+                                notify('ok', t('certs.providerDeleted', { name: p.name }));
+                                await onRefresh();
+                              },
+                            })
+                          }
+                          icon={<Trash2 className="h-3.5 w-3.5 text-rose-300/80" />}
+                        />
                       </div>
                     </div>
+                    {check && (
+                      <div
+                        className={`mt-2 rounded-xl border px-3 py-1.5 text-[11px] ${
+                          check.ok
+                            ? 'border-emerald-400/20 bg-emerald-500/[0.08] text-emerald-200'
+                            : 'border-rose-400/20 bg-rose-500/[0.08] text-rose-200'
+                        }`}
+                      >
+                        <div className="font-medium">{check.text}</div>
+                        {check.zones && check.zones.length > 0 && (
+                          <div className="mt-0.5 truncate text-[10.5px] opacity-80">
+                            {check.zones.slice(0, 8).join(', ')}
+                            {check.zones.length > 8 ? '…' : ''}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                  <IconBtn
-                    size="sm"
-                    title={t('common.delete')}
-                    onClick={() =>
-                      onConfirm({
-                        title: t('certs.deleteProviderTitle', { name: p.name }),
-                        description: t('certs.deleteProviderDesc'),
-                        confirmLabel: t('common.delete'),
-                        danger: true,
-                        onConfirm: async () => {
-                          await api.deleteAcmeProvider(p.id);
-                          notify('ok', t('certs.providerDeleted', { name: p.name }));
-                          await onRefresh();
-                        },
-                      })
-                    }
-                    icon={<Trash2 className="h-3.5 w-3.5 text-rose-300/80" />}
-                  />
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>

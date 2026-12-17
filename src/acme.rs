@@ -66,6 +66,8 @@ struct CfTokenVerify {
 struct CfZone {
     id: String,
     name: String,
+    #[serde(default)]
+    status: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -107,7 +109,7 @@ fn format_cf_errors(errors: &[CfApiError]) -> String {
         .join("; ")
 }
 
-/// Verifies a Cloudflare API Token and lists accessible DNS zones.
+/// Verifies a Cloudflare API Token (both User and Account API tokens) and lists accessible DNS zones.
 pub async fn verify_cloudflare_token(token: &str) -> Result<TokenVerifyResult> {
     let token = token.trim();
     if token.is_empty() {
@@ -115,44 +117,41 @@ pub async fn verify_cloudflare_token(token: &str) -> Result<TokenVerifyResult> {
     }
     let http = cf_client()?;
 
-    let verify_resp: CfResponse<CfTokenVerify> = http
-        .get(format!("{CF_API_BASE}/user/tokens/verify"))
+    // Account API Tokens do not support /user/tokens/verify, so verify directly via /zones
+    // and optionally enrich status from /user/tokens/verify when available.
+    let zones_resp: CfResponse<Vec<CfZone>> = http
+        .get(format!("{CF_API_BASE}/zones?per_page=50"))
         .bearer_auth(token)
         .send()
         .await
         .context("could not reach Cloudflare API")?
         .json()
         .await
-        .context("invalid JSON response from Cloudflare token verify")?;
-
-    if !verify_resp.success {
-        bail!(
-            "Cloudflare token verification failed: {}",
-            format_cf_errors(&verify_resp.errors)
-        );
-    }
-
-    let status = verify_resp
-        .result
-        .map(|r| r.status)
-        .unwrap_or_else(|| "active".to_owned());
-
-    let zones_resp: CfResponse<Vec<CfZone>> = http
-        .get(format!("{CF_API_BASE}/zones?status=active&per_page=20"))
-        .bearer_auth(token)
-        .send()
-        .await
-        .context("could not list Cloudflare zones")?
-        .json()
-        .await
         .context("invalid JSON response from Cloudflare zones endpoint")?;
 
     if !zones_resp.success {
         bail!(
-            "Token is active, but cannot list zones (requires Zone:Read + DNS:Edit): {}",
+            "Cloudflare API rejected token (requires Zone:Read + DNS:Edit): {}",
             format_cf_errors(&zones_resp.errors)
         );
     }
+
+    let status = match http
+        .get(format!("{CF_API_BASE}/user/tokens/verify"))
+        .bearer_auth(token)
+        .send()
+        .await
+    {
+        Ok(resp) => resp
+            .json::<CfResponse<CfTokenVerify>>()
+            .await
+            .ok()
+            .filter(|r| r.success)
+            .and_then(|r| r.result)
+            .map(|r| r.status)
+            .unwrap_or_else(|| "active".to_owned()),
+        Err(_) => "active".to_owned(),
+    };
 
     let zones_list = zones_resp.result.unwrap_or_default();
     let total = zones_resp
@@ -163,7 +162,16 @@ pub async fn verify_cloudflare_token(token: &str) -> Result<TokenVerifyResult> {
     Ok(TokenVerifyResult {
         ok: true,
         status,
-        zones: zones_list.into_iter().map(|z| z.name).collect(),
+        zones: zones_list
+            .into_iter()
+            .map(|z| {
+                if z.status.is_empty() || z.status == "active" {
+                    z.name
+                } else {
+                    format!("{} ({})", z.name, z.status)
+                }
+            })
+            .collect(),
         zone_count: total,
     })
 }
@@ -179,11 +187,12 @@ async fn find_cloudflare_zone(http: &reqwest::Client, token: &str, domain: &str)
         bail!("invalid domain name: {domain}");
     }
 
+    // 1. Direct lookup by candidate zone names (without restricting status=active).
     for start in 0..=(labels.len() - 2) {
         let candidate = labels[start..].join(".");
         let resp: CfResponse<Vec<CfZone>> = http
             .get(format!("{CF_API_BASE}/zones"))
-            .query(&[("name", candidate.as_str()), ("status", "active")])
+            .query(&[("name", candidate.as_str())])
             .bearer_auth(token)
             .send()
             .await
@@ -198,12 +207,75 @@ async fn find_cloudflare_zone(http: &reqwest::Client, token: &str, domain: &str)
                 format_cf_errors(&resp.errors)
             );
         }
-        if let Some(zone) = resp.result.and_then(|mut v| v.pop()) {
-            return Ok(zone);
+        if let Some(zones) = resp.result
+            && !zones.is_empty()
+        {
+            if let Some(active) = zones.iter().find(|z| z.status == "active") {
+                return Ok(CfZone {
+                    id: active.id.clone(),
+                    name: active.name.clone(),
+                    status: active.status.clone(),
+                });
+            }
+            return Ok(zones.into_iter().next().unwrap());
         }
     }
 
-    bail!("no active Cloudflare zone found for {domain} (check API token Zone:Read permissions)")
+    // 2. Fallback: list accessible zones and match the longest suffix, or report exact visible zones.
+    let list_resp: CfResponse<Vec<CfZone>> = http
+        .get(format!("{CF_API_BASE}/zones?per_page=50"))
+        .bearer_auth(token)
+        .send()
+        .await
+        .context("Cloudflare fallback zone list failed")?
+        .json()
+        .await
+        .context("invalid Cloudflare zones list JSON")?;
+
+    if !list_resp.success {
+        bail!(
+            "Cloudflare API error listing zones: {}",
+            format_cf_errors(&list_resp.errors)
+        );
+    }
+
+    let accessible = list_resp.result.unwrap_or_default();
+    let mut best: Option<CfZone> = None;
+    for z in &accessible {
+        let zname = z.name.trim_end_matches('.').to_ascii_lowercase();
+        let matches = clean == zname || clean.ends_with(&format!(".{zname}"));
+        if matches
+            && best
+                .as_ref()
+                .is_none_or(|b| zname.len() > b.name.len() || (zname.len() == b.name.len() && z.status == "active"))
+        {
+            best = Some(CfZone {
+                id: z.id.clone(),
+                name: z.name.clone(),
+                status: z.status.clone(),
+            });
+        }
+    }
+    if let Some(found) = best {
+        return Ok(found);
+    }
+
+    if accessible.is_empty() {
+        bail!(
+            "Cloudflare token returned 0 accessible zones for {domain} — verify the token has Zone:Read, belongs to the right Cloudflare account, and changes were saved"
+        );
+    }
+
+    let sample: Vec<String> = accessible
+        .iter()
+        .take(5)
+        .map(|z| z.name.clone())
+        .collect();
+    bail!(
+        "no Cloudflare zone found for {domain} (token sees {} zone(s): {})",
+        accessible.len(),
+        sample.join(", ")
+    )
 }
 
 async fn create_txt_record(
