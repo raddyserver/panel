@@ -30,6 +30,7 @@ import {
 import { CodeEditor } from '../CodeEditor';
 import { useI18n } from '../../i18n';
 import {
+  AnimatedNumber,
   CopyBox,
   Drawer,
   ProfileIcon,
@@ -138,6 +139,7 @@ export function EditNodeModal({
 
   const [cpuSeries, setCpuSeries] = useState<number[]>([]);
   const [memSeries, setMemSeries] = useState<number[]>([]);
+  const lastSparkSeenRef = useRef<string>('');
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
   const [rotatedEnv, setRotatedEnv] = useState<string | null>(null);
@@ -247,10 +249,25 @@ export function EditNodeModal({
     setHeaderMenuOpen(false);
     setActionResult(null);
     setRotatedEnv(null);
+    lastSparkSeenRef.current = node.last_seen_at ?? '';
     hydrateFromNode(node);
     void fetchSecondaryData(node.id, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openedNodeId, initialTab]);
+
+  // Append fresh 2-second live points to drawer CPU/RAM sparklines
+  useEffect(() => {
+    if (!node || !node.last_seen_at) return;
+    if (node.last_seen_at === lastSparkSeenRef.current) return;
+    lastSparkSeenRef.current = node.last_seen_at;
+    const hostMetrics = node.last_metrics?.host;
+    if (!hostMetrics) return;
+    const nextCpu = Math.round((hostMetrics.cpu_usage_percent ?? 0) * 10) / 10;
+    const tot = hostMetrics.memory_total_bytes ?? 0;
+    const nextMem = tot > 0 ? Math.round(((hostMetrics.memory_used_bytes ?? 0) / tot) * 100) : 0;
+    setCpuSeries((prev) => (prev.length >= 2 ? [...prev.slice(-15), nextCpu] : [nextCpu, nextCpu]));
+    setMemSeries((prev) => (prev.length >= 2 ? [...prev.slice(-15), nextMem] : [nextMem, nextMem]));
+  }, [node]);
 
   const buildPayload = useCallback(() => {
     const vars: Record<string, string> = {};
@@ -702,11 +719,22 @@ export function EditNodeModal({
                 </div>
                 <div className="flex items-baseline justify-between gap-2 tabular-nums">
                   <span className="text-2xl font-medium tracking-tight text-white">
-                    {h?.cpu_usage_percent != null ? `${Math.round(cpu)}%` : '—'}
+                    {h?.cpu_usage_percent != null ? (
+                      <AnimatedNumber
+                        value={Math.round(cpu)}
+                        format={(v) => `${Math.round(v)}%`}
+                      />
+                    ) : (
+                      '—'
+                    )}
                   </span>
                   {h?.load_avg_1m != null && (
                     <span className="text-[11px] text-[#697084]">
-                      load {h.load_avg_1m.toFixed(2)}
+                      load{' '}
+                      <AnimatedNumber
+                        value={h.load_avg_1m}
+                        format={(v) => v.toFixed(2)}
+                      />
                     </span>
                   )}
                 </div>
@@ -725,7 +753,11 @@ export function EditNodeModal({
                 </div>
                 <div className="flex items-baseline justify-between gap-2 tabular-nums">
                   <span className="text-2xl font-medium tracking-tight text-white">
-                    {memTotal > 0 ? `${memPct}%` : '—'}
+                    {memTotal > 0 ? (
+                      <AnimatedNumber value={memPct} format={(v) => `${Math.round(v)}%`} />
+                    ) : (
+                      '—'
+                    )}
                   </span>
                   {memTotal > 0 && (
                     <span className="truncate text-[11px] text-[#697084]">
@@ -742,9 +774,10 @@ export function EditNodeModal({
               <div className="min-w-0 px-4">
                 <div className="text-xs text-[#7e8599]">{t('editNode.streams')}</div>
                 <div className="mt-2 flex items-baseline gap-1.5 whitespace-nowrap">
-                  <span className="text-base font-medium tracking-tight text-white">
-                    {streams.toLocaleString()}
-                  </span>
+                  <AnimatedNumber
+                    value={streams}
+                    className="text-base font-medium tracking-tight text-white"
+                  />
                   {((r?.pool?.waiters ?? 0) > 0 || (r?.pool?.active_conns ?? 0) > 0) && (
                     <span
                       className={`truncate text-xs ${
@@ -763,15 +796,19 @@ export function EditNodeModal({
                 <div className="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[14.5px] font-medium tracking-tight text-white">
                   <span className="whitespace-nowrap">
                     <span className="font-normal text-emerald-400/90">↓</span>
-                    {formatSpeed(
-                      activeNode.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0,
-                    )}
+                    <AnimatedNumber
+                      value={activeNode.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0}
+                      format={formatSpeed}
+                    />
                   </span>
                   <span className="whitespace-nowrap">
                     <span className="font-normal text-indigo-400/90">↑</span>
-                    {formatSpeed(
-                      activeNode.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0,
-                    )}
+                    <AnimatedNumber
+                      value={
+                        activeNode.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0
+                      }
+                      format={formatSpeed}
+                    />
                   </span>
                 </div>
               </div>

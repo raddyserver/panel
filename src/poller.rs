@@ -12,12 +12,14 @@ use crate::AppState;
 /// PostgreSQL `node_metrics`, updates live node status, and prunes expired metric history.
 pub fn spawn_poller(state: Arc<AppState>) {
     tokio::spawn(async move {
-        let interval_secs = state.config.poll_interval_secs.max(3);
+        let interval_secs = state.config.poll_interval_secs.max(2);
+        let history_every = (10 / interval_secs).max(1);
         let mut tick = tokio::time::interval(Duration::from_secs(interval_secs));
-        let mut prune_counter: u64 = 0;
+        let mut tick_counter: u64 = 0;
 
         loop {
             tick.tick().await;
+            let record_history = tick_counter.is_multiple_of(history_every);
             let nodes: Vec<(Uuid, String, i32)> =
                 match sqlx::query_as("SELECT id, host, agent_port FROM nodes WHERE enabled = TRUE")
                     .fetch_all(&state.db)
@@ -34,13 +36,13 @@ pub fn spawn_poller(state: Arc<AppState>) {
                 .for_each_concurrent(16, |(id, host, port)| {
                     let state = state.clone();
                     async move {
-                        poll_one_node(&state, id, &host, port).await;
+                        poll_one_node_inner(&state, id, &host, port, record_history).await;
                     }
                 })
                 .await;
 
-            prune_counter = prune_counter.wrapping_add(1);
-            if prune_counter.is_multiple_of(60) {
+            tick_counter = tick_counter.wrapping_add(1);
+            if tick_counter.is_multiple_of(300) {
                 let retention_days = state.config.metrics_retention_days.max(1);
                 if let Err(err) = sqlx::query(
                     "DELETE FROM node_metrics WHERE recorded_at < NOW() - ($1::bigint * INTERVAL '1 day')",
@@ -57,6 +59,16 @@ pub fn spawn_poller(state: Arc<AppState>) {
 }
 
 pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i32) {
+    poll_one_node_inner(state, node_id, host, port, true).await;
+}
+
+async fn poll_one_node_inner(
+    state: &AppState,
+    node_id: Uuid,
+    host: &str,
+    port: i32,
+    record_history: bool,
+) {
     let prev: Option<(Option<DateTime<Utc>>, Option<Value>)> =
         sqlx::query_as("SELECT last_seen_at, last_metrics FROM nodes WHERE id = $1")
             .bind(node_id)
@@ -104,12 +116,13 @@ pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i3
                 warn!(%node_id, %err, "failed to update polled node status");
                 return;
             }
-            if let Err(err) =
-                sqlx::query("INSERT INTO node_metrics (node_id, payload) VALUES ($1, $2)")
-                    .bind(node_id)
-                    .bind(&payload)
-                    .execute(&state.db)
-                    .await
+            if record_history
+                && let Err(err) =
+                    sqlx::query("INSERT INTO node_metrics (node_id, payload) VALUES ($1, $2)")
+                        .bind(node_id)
+                        .bind(&payload)
+                        .execute(&state.db)
+                        .await
             {
                 debug!(%node_id, %err, "failed to insert node_metrics row");
             }

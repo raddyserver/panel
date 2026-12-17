@@ -207,7 +207,76 @@ export function IconBtn({
   );
 }
 
-export function StatusDot({ status, glow = false }: { status: string; glow?: boolean }) {
+export function AnimatedNumber({
+  value,
+  format = (v) => Math.round(v).toLocaleString(),
+  duration = 540,
+  className,
+}: {
+  value: number;
+  format?: (v: number) => string;
+  duration?: number;
+  className?: string;
+}) {
+  const spanRef = useRef<HTMLSpanElement | null>(null);
+  const currentRef = useRef<number>(value);
+  const mountedRef = useRef<boolean>(false);
+  const formatRef = useRef(format);
+  formatRef.current = format;
+
+  useLayoutEffect(() => {
+    const el = spanRef.current;
+    if (!el) return;
+    if (!mountedRef.current) {
+      mountedRef.current = true;
+      currentRef.current = value;
+      el.textContent = formatRef.current(value);
+    }
+  }, [value]);
+
+  useEffect(() => {
+    const el = spanRef.current;
+    if (!el) return;
+
+    const from = currentRef.current;
+    const to = value;
+    if (!Number.isFinite(from) || !Number.isFinite(to) || Math.abs(to - from) < 0.001) {
+      currentRef.current = to;
+      el.textContent = formatRef.current(to);
+      return;
+    }
+
+    let rafId = 0;
+    const start = performance.now();
+    const step = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - (1 - t) ** 3;
+      const cur = from + (to - from) * eased;
+      currentRef.current = cur;
+      el.textContent = formatRef.current(cur);
+      if (t < 1) {
+        rafId = requestAnimationFrame(step);
+      } else {
+        currentRef.current = to;
+        el.textContent = formatRef.current(to);
+      }
+    };
+    rafId = requestAnimationFrame(step);
+    return () => cancelAnimationFrame(rafId);
+  }, [value, duration]);
+
+  return <span ref={spanRef} className={className} />;
+}
+
+export function StatusDot({
+  status,
+  glow = false,
+  pulseKey,
+}: {
+  status: string;
+  glow?: boolean;
+  pulseKey?: number;
+}) {
   const colors: Record<string, string> = {
     online: glow
       ? 'bg-emerald-400 shadow-[0_0_10px_rgba(52,211,153,0.48)]'
@@ -223,9 +292,18 @@ export function StatusDot({ status, glow = false }: { status: string; glow?: boo
     unknown: 'bg-[#697084]',
   };
   return (
-    <span
-      className={`inline-block h-2 w-2 shrink-0 rounded-full transition-colors ${colors[status] ?? colors.unknown}`}
-    />
+    <span className="relative inline-flex h-2 w-2 shrink-0 items-center justify-center">
+      {pulseKey !== undefined && pulseKey > 0 && status === 'online' && (
+        <span
+          key={pulseKey}
+          aria-hidden="true"
+          className="animate-live-ripple pointer-events-none absolute inset-0 rounded-full bg-emerald-400/70"
+        />
+      )}
+      <span
+        className={`relative inline-block h-2 w-2 rounded-full transition-colors ${colors[status] ?? colors.unknown}`}
+      />
+    </span>
   );
 }
 
@@ -309,8 +387,8 @@ export function MetricTile({
   onClick,
 }: {
   label: string;
-  value: string;
-  hint?: string;
+  value: ReactNode;
+  hint?: ReactNode;
   tone?: 'default' | 'warn';
   onClick?: () => void;
 }) {
@@ -377,7 +455,7 @@ export function ProgressBar({
   return (
     <div className="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
       <div
-        className={`h-full rounded-full transition-[width,background-color] duration-300 ease-out ${bar}`}
+        className={`h-full rounded-full transition-[width,background-color] duration-500 ease-[cubic-bezier(0.22,1,0.36,1)] ${bar}`}
         style={{ width: `${Math.max(pct, pct > 0 ? 4 : 0)}%` }}
       />
     </div>

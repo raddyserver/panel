@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   api,
@@ -52,6 +52,8 @@ export default function App() {
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [files, setFiles] = useState<ManagedFileRow[]>([]);
   const [refreshing, setRefreshing] = useState(false);
+  const [liveTick, setLiveTick] = useState(0);
+  const liveInFlightRef = useRef(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const notify = useCallback((kind: 'ok' | 'err', text: string) => {
@@ -116,6 +118,7 @@ export default function App() {
         setNodes(n);
         setTemplates(t);
         setFiles(f);
+        setLiveTick((v) => v + 1);
       } catch (e) {
         notify('err', (e as Error).message);
       } finally {
@@ -125,6 +128,21 @@ export default function App() {
     [notify],
   );
 
+  const refreshLive = useCallback(async () => {
+    if (liveInFlightRef.current || document.hidden) return;
+    liveInFlightRef.current = true;
+    try {
+      const [d, n] = await Promise.all([api.dashboard(), api.listNodes()]);
+      setDashboard(d);
+      setNodes(n);
+      setLiveTick((v) => v + 1);
+    } catch {
+      // ignore transient background poll errors
+    } finally {
+      liveInFlightRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
     void refreshAuth();
   }, [refreshAuth]);
@@ -132,10 +150,17 @@ export default function App() {
   useEffect(() => {
     if (auth?.authenticated) {
       void refreshAll(true);
-      const id = setInterval(() => void refreshAll(true), 10000);
-      return () => clearInterval(id);
+      const id = setInterval(() => void refreshLive(), 2000);
+      const onVisibility = () => {
+        if (!document.hidden) void refreshLive();
+      };
+      document.addEventListener('visibilitychange', onVisibility);
+      return () => {
+        clearInterval(id);
+        document.removeEventListener('visibilitychange', onVisibility);
+      };
     }
-  }, [auth?.authenticated, refreshAll]);
+  }, [auth?.authenticated, refreshAll, refreshLive]);
 
   const openNodeById = useCallback(
     (nodeId: string) => {
@@ -187,6 +212,7 @@ export default function App() {
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
         refreshing={refreshing}
+        liveTick={liveTick}
         onRefresh={() => void refreshAll(false)}
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={async () => {
@@ -214,6 +240,7 @@ export default function App() {
             nodes={nodes}
             templates={templates}
             files={files}
+            liveTick={liveTick}
             externalOpenNodeId={pendingOpenNodeId}
             externalOpenCreate={pendingCreateNode}
             onClearExternalNode={() => setPendingOpenNodeId(null)}

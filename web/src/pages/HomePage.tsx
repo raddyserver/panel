@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Plus } from 'lucide-react';
 import {
   api,
@@ -10,6 +10,7 @@ import {
 } from '../api';
 import type { NavRoute } from '../components/TopNav';
 import {
+  AnimatedNumber,
   AreaChart,
   MetricTile,
   PageHeader,
@@ -40,6 +41,13 @@ export function HomePage({
   const { fleet } = data;
   const [seriesPrimary, setSeriesPrimary] = useState<number[]>([]);
   const [seriesSecondary, setSeriesSecondary] = useState<number[]>([]);
+  const hydratedSigRef = useRef('');
+  const lastLiveStampRef = useRef('');
+
+  const nodeIdsSig = nodes
+    .slice(0, 6)
+    .map((n) => n.id)
+    .join(',');
 
   useEffect(() => {
     let cancelled = false;
@@ -47,8 +55,11 @@ export function HomePage({
     if (sampleNodes.length === 0) {
       setSeriesPrimary([]);
       setSeriesSecondary([]);
+      hydratedSigRef.current = '';
       return;
     }
+    if (hydratedSigRef.current === nodeIdsSig) return;
+    hydratedSigRef.current = nodeIdsSig;
 
     void Promise.allSettled(sampleNodes.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
       if (cancelled) return;
@@ -69,6 +80,7 @@ export function HomePage({
           cpuBuckets[b] += p?.host?.cpu_usage_percent ?? 0;
           streamBuckets[b] +=
             (p?.raddy?.pool?.active_streams ?? 0) +
+            (p?.raddy?.active_connections?.http ?? 0) +
             (p?.raddy?.active_connections?.https ?? 0) +
             (p?.raddy?.active_connections?.stream ?? 0);
           counts[b] += 1;
@@ -85,7 +97,31 @@ export function HomePage({
     return () => {
       cancelled = true;
     };
-  }, [nodes]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [nodeIdsSig]);
+
+  // Append live 2-second readings to the cluster chart smoothly
+  const liveStamp = nodes.map((n) => n.last_seen_at ?? '').join('|');
+  useEffect(() => {
+    if (!liveStamp || liveStamp === lastLiveStampRef.current || nodes.length === 0) return;
+    lastLiveStampRef.current = liveStamp;
+    const onlineNodes = nodes.filter((n) => n.status === 'online');
+    if (onlineNodes.length === 0) return;
+
+    const avgCpu =
+      Math.round(
+        (onlineNodes.reduce((sum, n) => sum + (n.last_metrics?.host?.cpu_usage_percent ?? 0), 0) /
+          onlineNodes.length) *
+          10,
+      ) / 10;
+    const totalStreams = fleet.pool_active_streams || fleet.active_connections;
+
+    setSeriesSecondary((prev) => (prev.length >= 2 ? [...prev.slice(-15), avgCpu] : [avgCpu, avgCpu]));
+    setSeriesPrimary((prev) => {
+      const pt = totalStreams > 0 ? totalStreams : avgCpu;
+      return prev.length >= 2 ? [...prev.slice(-15), pt] : [pt, pt];
+    });
+  }, [liveStamp, nodes, fleet.pool_active_streams, fleet.active_connections]);
 
   return (
     <div className="animate-page-enter space-y-5">
@@ -115,14 +151,24 @@ export function HomePage({
         />
         <MetricTile
           label={t('home.streams')}
-          value={(fleet.pool_active_streams || fleet.active_connections).toLocaleString()}
+          value={<AnimatedNumber value={fleet.pool_active_streams || fleet.active_connections} />}
           hint={t('home.connectionsCount', { count: fleet.active_connections })}
           onClick={() => onNavigate('nodes')}
         />
         <MetricTile
           label={t('home.traffic')}
-          value={formatSpeed((fleet.stream_bps_in ?? 0) + (fleet.stream_bps_out ?? 0))}
-          hint={`↓ ${formatSpeed(fleet.stream_bps_in ?? 0)} · ↑ ${formatSpeed(fleet.stream_bps_out ?? 0)}`}
+          value={
+            <AnimatedNumber
+              value={(fleet.stream_bps_in ?? 0) + (fleet.stream_bps_out ?? 0)}
+              format={formatSpeed}
+            />
+          }
+          hint={
+            <>
+              ↓ <AnimatedNumber value={fleet.stream_bps_in ?? 0} format={formatSpeed} /> · ↑{' '}
+              <AnimatedNumber value={fleet.stream_bps_out ?? 0} format={formatSpeed} />
+            </>
+          }
           onClick={() => onNavigate('nodes')}
         />
         <MetricTile
@@ -187,10 +233,23 @@ export function HomePage({
                     </div>
                     <div className="flex shrink-0 items-center gap-3 text-[#8b93a7] tabular-nums">
                       <span>
-                        {h?.cpu_usage_percent != null ? `${Math.round(h.cpu_usage_percent)}%` : '—'}
+                        {h?.cpu_usage_percent != null ? (
+                          <AnimatedNumber
+                            value={Math.round(h.cpu_usage_percent)}
+                            format={(v) => `${Math.round(v)}%`}
+                          />
+                        ) : (
+                          '—'
+                        )}
                       </span>
                       <span className="text-[#5c6378]">·</span>
-                      <span>{memPct != null ? `${memPct}%` : '—'}</span>
+                      <span>
+                        {memPct != null ? (
+                          <AnimatedNumber value={memPct} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}
+                      </span>
                     </div>
                   </button>
                 );

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutGrid,
   MoreHorizontal,
@@ -25,6 +25,7 @@ import {
 import { CreateNodeModal } from '../components/modals/CreateNodeModal';
 import { EditNodeModal, type NodeDrawerTab } from '../components/modals/EditNodeModal';
 import {
+  AnimatedNumber,
   EmptyState,
   PageHeader,
   ProgressBar,
@@ -56,6 +57,7 @@ export function NodesPage({
   nodes,
   templates,
   files,
+  liveTick = 0,
   externalOpenNodeId,
   externalOpenCreate,
   onClearExternalNode,
@@ -69,6 +71,7 @@ export function NodesPage({
   nodes: NodeRow[];
   templates: TemplateRow[];
   files: ManagedFileRow[];
+  liveTick?: number;
   externalOpenNodeId: string | null;
   externalOpenCreate?: boolean;
   onClearExternalNode: () => void;
@@ -87,6 +90,8 @@ export function NodesPage({
   const [rowMenuId, setRowMenuId] = useState<string | null>(null);
   const [reloadingAll, setReloadingAll] = useState(false);
   const [sparksByNode, setSparksByNode] = useState<Record<string, number[]>>({});
+  const fetchedSparkIdsRef = useRef<Set<string>>(new Set());
+  const lastSeenByNodeRef = useRef<Record<string, string>>({});
 
   const changeView = (next: NodesView) => {
     setView(next);
@@ -112,33 +117,65 @@ export function NodesPage({
     }
   }, [externalOpenCreate, onClearExternalCreate]);
 
-  // Fetch compact real sparkline series per node
+  // Fetch initial 1h sparkline history once per node, then append live 2s readings smoothly
   useEffect(() => {
     let cancelled = false;
-    if (nodes.length === 0) return;
-
-    void Promise.allSettled(nodes.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
-      if (cancelled) return;
-      const next: Record<string, number[]> = {};
-      nodes.forEach((n, idx) => {
-        const res = results[idx];
-        if (res.status === 'fulfilled' && res.value.length >= 2) {
-          const pts = res.value;
-          const step = Math.max(1, Math.floor(pts.length / 12));
-          const sampled: number[] = [];
-          for (let i = 0; i < pts.length; i += step) {
-            const p = pts[i]?.payload;
-            const loadVal =
-              (p?.raddy?.pool?.active_streams ?? 0) +
-              (p?.raddy?.active_connections?.https ?? 0) +
-              (p?.host?.cpu_usage_percent ?? 0);
-            sampled.push(Math.round(loadVal * 10) / 10);
+    const missing = nodes.filter((n) => !fetchedSparkIdsRef.current.has(n.id));
+    if (missing.length > 0) {
+      missing.forEach((n) => fetchedSparkIdsRef.current.add(n.id));
+      void Promise.allSettled(missing.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
+        if (cancelled) return;
+        const updates: Record<string, number[]> = {};
+        missing.forEach((n, idx) => {
+          const res = results[idx];
+          if (res.status === 'fulfilled' && res.value.length >= 2) {
+            const pts = res.value;
+            const step = Math.max(1, Math.floor(pts.length / 14));
+            const sampled: number[] = [];
+            for (let i = 0; i < pts.length; i += step) {
+              const p = pts[i]?.payload;
+              const loadVal =
+                (p?.raddy?.pool?.active_streams ?? 0) +
+                (p?.raddy?.active_connections?.http ?? 0) +
+                (p?.raddy?.active_connections?.https ?? 0) +
+                (p?.raddy?.active_connections?.stream ?? 0) +
+                (p?.host?.cpu_usage_percent ?? 0);
+              sampled.push(Math.round(loadVal * 10) / 10);
+            }
+            updates[n.id] = sampled.slice(-14);
           }
-          next[n.id] = sampled.slice(-12);
+        });
+        if (Object.keys(updates).length > 0) {
+          setSparksByNode((prev) => ({ ...prev, ...updates }));
         }
       });
-      setSparksByNode(next);
-    });
+    }
+
+    // Append fresh 2-second readings whenever a node's last_seen_at advances
+    const fresh: Record<string, number> = {};
+    for (const n of nodes) {
+      const seen = n.last_seen_at ?? '';
+      if (!seen || lastSeenByNodeRef.current[n.id] === seen) continue;
+      lastSeenByNodeRef.current[n.id] = seen;
+      const p = n.last_metrics;
+      const loadVal =
+        (p?.raddy?.pool?.active_streams ?? 0) +
+        (p?.raddy?.active_connections?.http ?? 0) +
+        (p?.raddy?.active_connections?.https ?? 0) +
+        (p?.raddy?.active_connections?.stream ?? 0) +
+        (p?.host?.cpu_usage_percent ?? 0);
+      fresh[n.id] = Math.round(loadVal * 10) / 10;
+    }
+    if (Object.keys(fresh).length > 0) {
+      setSparksByNode((prev) => {
+        const next = { ...prev };
+        for (const [id, val] of Object.entries(fresh)) {
+          const existing = next[id];
+          next[id] = existing && existing.length >= 2 ? [...existing.slice(-13), val] : [val, val];
+        }
+        return next;
+      });
+    }
 
     return () => {
       cancelled = true;
@@ -359,20 +396,33 @@ export function NodesPage({
       {fleet && (
         <div className="mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-5 gap-y-1.5 rounded-2xl border border-white/[0.06] bg-[#161922]/85 px-5 py-2.5 text-xs text-[#98a0b4] tabular-nums">
           <span className="flex items-center gap-2 font-medium text-[#f3f4f6]">
-            <StatusDot status={fleet.online > 0 ? 'online' : 'unknown'} glow={fleet.online > 0} />
+            <StatusDot
+              status={fleet.online > 0 ? 'online' : 'unknown'}
+              glow={fleet.online > 0}
+              pulseKey={liveTick}
+            />
             {t('nodes.summaryOnline', { online: fleet.online, total: fleet.total })}
           </span>
           <span>
-            <span className="font-medium text-[#f3f4f6]">
-              {(fleet.pool_active_streams || fleet.active_connections).toLocaleString()}
-            </span>{' '}
+            <AnimatedNumber
+              value={fleet.pool_active_streams || fleet.active_connections}
+              className="font-medium text-[#f3f4f6]"
+            />{' '}
             {t('nodes.summaryStreams')}
           </span>
           <span className="flex items-center gap-1.5">
             <span className="text-emerald-400">↓</span>
-            <span className="text-[#f3f4f6]">{formatSpeed(fleet.stream_bps_in ?? 0)}</span>
+            <AnimatedNumber
+              value={fleet.stream_bps_in ?? 0}
+              format={formatSpeed}
+              className="text-[#f3f4f6]"
+            />
             <span className="ml-1 text-indigo-400">↑</span>
-            <span className="text-[#f3f4f6]">{formatSpeed(fleet.stream_bps_out ?? 0)}</span>
+            <AnimatedNumber
+              value={fleet.stream_bps_out ?? 0}
+              format={formatSpeed}
+              className="text-[#f3f4f6]"
+            />
           </span>
         </div>
       )}
@@ -453,9 +503,10 @@ export function NodesPage({
                     <div>
                       <div className="text-[11px] text-[#697084]">{t('nodes.streamsPool')}</div>
                       <div className="mt-0.5 flex items-baseline gap-1.5">
-                        <span className="text-base font-medium text-[#f3f4f6]">
-                          {m.streams.toLocaleString()}
-                        </span>
+                        <AnimatedNumber
+                          value={m.streams}
+                          className="text-base font-medium text-[#f3f4f6]"
+                        />
                         {(m.poolWaiters > 0 || m.poolConns > 0) && (
                           <span
                             className={`text-[11px] ${
@@ -471,9 +522,10 @@ export function NodesPage({
                       <div className="text-[11px] text-[#697084]">{t('nodes.trafficDir')}</div>
                       <div className="mt-0.5 text-[13px] text-[#dce0ea]">
                         <span className="text-emerald-400/90">↓</span>
-                        {formatSpeed(m.bpsIn)} <span className="text-[#5c6378]">/</span>{' '}
+                        <AnimatedNumber value={m.bpsIn} format={formatSpeed} />{' '}
+                        <span className="text-[#5c6378]">/</span>{' '}
                         <span className="text-indigo-400/90">↑</span>
-                        {formatSpeed(m.bpsOut)}
+                        <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
                       </div>
                     </div>
                   </div>
@@ -492,13 +544,21 @@ export function NodesPage({
                     <span>
                       CPU{' '}
                       <span className="text-[#dce0ea]">
-                        {m.cpu != null ? `${m.cpu}%` : '—'}
+                        {m.cpu != null ? (
+                          <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}
                       </span>
                     </span>
                     <span>
                       RAM{' '}
                       <span className="text-[#dce0ea]">
-                        {m.memPct != null ? `${m.memPct}%` : '—'}
+                        {m.memPct != null ? (
+                          <AnimatedNumber value={m.memPct} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}
                       </span>
                     </span>
                   </div>
@@ -551,9 +611,10 @@ export function NodesPage({
                       <span className="block text-[10px] text-[#697084]">
                         {t('nodes.streamsPool')}
                       </span>
-                      <span className="font-medium text-[#f3f4f6]">
-                        {m.streams.toLocaleString()}
-                      </span>
+                      <AnimatedNumber
+                        value={m.streams}
+                        className="font-medium text-[#f3f4f6]"
+                      />
                       {(m.poolWaiters > 0 || m.poolConns > 0) && (
                         <span
                           className={`ml-1.5 text-[10.5px] ${
@@ -571,17 +632,27 @@ export function NodesPage({
                       </span>
                       <span className="text-[#dce0ea]">
                         <span className="text-emerald-400/90">↓</span>
-                        {formatSpeed(m.bpsIn)} <span className="text-[#5c6378]">/</span>{' '}
+                        <AnimatedNumber value={m.bpsIn} format={formatSpeed} />{' '}
+                        <span className="text-[#5c6378]">/</span>{' '}
                         <span className="text-indigo-400/90">↑</span>
-                        {formatSpeed(m.bpsOut)}
+                        <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
                       </span>
                     </div>
 
                     <div className="min-w-[92px]">
                       <span className="block text-[10px] text-[#697084]">CPU · RAM</span>
                       <span className="text-[#d1d5db]">
-                        {m.cpu != null ? `${m.cpu}%` : '—'} ·{' '}
-                        {m.memPct != null ? `${m.memPct}%` : '—'}
+                        {m.cpu != null ? (
+                          <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}{' '}
+                        ·{' '}
+                        {m.memPct != null ? (
+                          <AnimatedNumber value={m.memPct} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}
                       </span>
                     </div>
 
@@ -656,7 +727,9 @@ export function NodesPage({
                       </div>
                     </td>
                     <td className="px-4 py-3.5 text-right">
-                      <div className="font-medium text-[#f3f4f6]">{m.streams.toLocaleString()}</div>
+                      <div className="font-medium text-[#f3f4f6]">
+                        <AnimatedNumber value={m.streams} />
+                      </div>
                       {(m.poolWaiters > 0 || m.poolConns > 0) && (
                         <div
                           className={`mt-0.5 text-[11px] ${
@@ -669,14 +742,24 @@ export function NodesPage({
                     </td>
                     <td className="px-4 py-3.5 text-right text-xs text-[#dce0ea]">
                       <span className="text-emerald-400/90">↓</span>
-                      {formatSpeed(m.bpsIn)} <span className="text-[#5c6378]">/</span>{' '}
+                      <AnimatedNumber value={m.bpsIn} format={formatSpeed} />{' '}
+                      <span className="text-[#5c6378]">/</span>{' '}
                       <span className="text-indigo-400/90">↑</span>
-                      {formatSpeed(m.bpsOut)}
+                      <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
                     </td>
                     <td className="px-4 py-3.5 text-right">
                       <div className="text-xs text-[#d1d5db]">
-                        {m.cpu != null ? `${m.cpu}%` : '—'} ·{' '}
-                        {m.memPct != null ? `${m.memPct}%` : '—'}
+                        {m.cpu != null ? (
+                          <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}{' '}
+                        ·{' '}
+                        {m.memPct != null ? (
+                          <AnimatedNumber value={m.memPct} format={(v) => `${Math.round(v)}%`} />
+                        ) : (
+                          '—'
+                        )}
                       </div>
                       <div className="mt-1 ml-auto w-16">
                         <ProgressBar value={m.memPct ?? 0} color="emerald" />

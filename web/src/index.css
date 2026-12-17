@@ -116,6 +116,35 @@
   pointer-events: none;
 }
 
+@keyframes liveRingSweep {
+  from {
+    stroke-dashoffset: 65.973;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes liveRipple {
+  0% {
+    opacity: 0.65;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(2.8);
+  }
+}
+
+.animate-live-ring {
+  animation: liveRingSweep 2000ms linear forwards;
+}
+
+.animate-live-ripple {
+  animation: liveRipple 950ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: opacity, transform;
+}
+
 /* CodeMirror Mist Glass theme (the only monospace surface in the app) */
 .cm-editor {
   background-color: #11141b !important;
