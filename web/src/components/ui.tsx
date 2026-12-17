@@ -604,6 +604,7 @@ export function Drawer({
   onClose,
   title,
   subtitle,
+  subtitleNode,
   headerExtra,
   headerActions,
   headerBottom,
@@ -616,6 +617,7 @@ export function Drawer({
   onClose: () => void;
   title: string;
   subtitle?: string;
+  subtitleNode?: ReactNode;
   headerExtra?: ReactNode;
   headerActions?: ReactNode;
   headerBottom?: ReactNode;
@@ -624,7 +626,7 @@ export function Drawer({
   footer?: ReactNode;
   children: ReactNode;
 }) {
-  const { rendered, visible } = usePresence(open, 210);
+  const { rendered, visible } = usePresence(open, 240);
   useBodyScrollLock(rendered);
 
   useEffect(() => {
@@ -640,27 +642,33 @@ export function Drawer({
 
   return createPortal(
     <div
-      className={`fixed inset-0 ${zIndexClass} flex justify-end transition-colors duration-200 ease-out ${
-        visible ? 'bg-[#090b10]/50 backdrop-blur-[1px]' : 'bg-[#090b10]/0'
+      className={`fixed inset-0 ${zIndexClass} flex justify-end p-0 transition-colors duration-200 ease-out sm:p-3 ${
+        visible ? 'bg-[#080a0f]/55 backdrop-blur-[2px]' : 'bg-[#080a0f]/0'
       }`}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
       <div
-        className={`flex h-full w-full ${widthClass} flex-col border-l border-white/[0.09] bg-[#171a21] shadow-2xl shadow-black/80 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] ${
-          visible ? 'translate-x-0' : 'translate-x-full'
+        className={`flex h-full w-full ${widthClass} flex-col overflow-hidden border-l border-white/[0.09] bg-[#161922]/95 shadow-[-20px_0_60px_rgba(0,0,0,0.65)] backdrop-blur-2xl transition-transform duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] sm:rounded-2xl sm:border ${
+          visible ? 'translate-x-0' : 'translate-x-[104%]'
         }`}
       >
-        <div className="shrink-0 border-b border-white/[0.06] bg-[#151820]">
-          <div className="flex items-center justify-between gap-3 px-6 py-4">
-            <div className="min-w-0">
+        <div className="shrink-0 border-b border-white/[0.06] bg-white/[0.015]">
+          <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4">
+            <div className="min-w-0 flex-1">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-[15px] font-medium text-white">{title}</h2>
+                <h2 className="truncate text-[16px] font-medium tracking-tight text-white">
+                  {title}
+                </h2>
                 {headerExtra}
               </div>
-              {subtitle && (
-                <p className="mt-0.5 truncate text-xs text-[#7e8599] tabular-nums">{subtitle}</p>
+              {subtitleNode ? (
+                <div className="mt-1.5">{subtitleNode}</div>
+              ) : (
+                subtitle && (
+                  <p className="mt-1 truncate text-xs text-[#7e8599] tabular-nums">{subtitle}</p>
+                )
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
@@ -669,19 +677,19 @@ export function Drawer({
                 type="button"
                 onClick={onClose}
                 aria-label="Закрыть"
-                className="rounded-xl bg-white/[0.04] p-2 text-[#9ca3b5] transition-colors hover:bg-white/[0.09] hover:text-white"
+                className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
           </div>
-          {headerBottom && <div className="px-6">{headerBottom}</div>}
+          {headerBottom && <div className="px-6 pb-3.5">{headerBottom}</div>}
         </div>
 
         <div className="flex-1 overflow-y-auto px-6 py-5">{children}</div>
 
         {footer && (
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.06] bg-[#13161d] px-6 py-3.5">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-white/[0.06] bg-[#12151d]/90 px-6 py-3.5">
             {footer}
           </div>
         )}

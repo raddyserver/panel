@@ -1,16 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  ChevronDown,
   Copy,
   ExternalLink,
+  FileCode2,
   KeyRound,
   Loader2,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
   RotateCw,
   Save,
+  Server,
+  Sliders,
   Trash2,
   Upload,
   X,
@@ -28,16 +31,21 @@ import {
   CopyBox,
   Drawer,
   ProgressBar,
+  Sparkline,
   StatusBadge,
   btnGhostCls,
   btnPrimaryCls,
   formatUptime,
-  inputCls,
   regionFlag,
+  useLiquidPill,
   type ConfirmOptions,
 } from '../ui';
 
 export type NodeDrawerTab = 'overview' | 'config';
+type CodeViewMode = 'rendered' | 'override';
+
+const fieldCls =
+  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 export function EditNodeModal({
   node,
@@ -65,6 +73,8 @@ export function EditNodeModal({
   const activeNode = node ?? lastNodeRef.current;
 
   const [tab, setTab] = useState<NodeDrawerTab>(initialTab);
+  const [codeMode, setCodeMode] = useState<CodeViewMode>('rendered');
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
 
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
@@ -72,7 +82,6 @@ export function EditNodeModal({
   const [region, setRegion] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [overrideBody, setOverrideBody] = useState('');
-  const [showOverride, setShowOverride] = useState(false);
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [baselineSig, setBaselineSig] = useState('');
@@ -82,10 +91,13 @@ export function EditNodeModal({
     unresolved_vars: string[];
     sha256: string;
   } | null>(null);
+  const [cpuSeries, setCpuSeries] = useState<number[]>([]);
+  const [memSeries, setMemSeries] = useState<number[]>([]);
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
   const [rotatedEnv, setRotatedEnv] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [copiedAddr, setCopiedAddr] = useState(false);
   const [copiedPreview, setCopiedPreview] = useState(false);
 
   const makeSig = (
@@ -127,7 +139,6 @@ export function EditNodeModal({
     setRegion(src.region ?? '');
     setTemplateId(src.template_id ?? '');
     setOverrideBody(src.override_body ?? '');
-    setShowOverride(Boolean(src.override_body?.trim()));
     setVarsList(vars);
     setAttachedFiles(fids);
     setBaselineSig(
@@ -145,9 +156,10 @@ export function EditNodeModal({
   }, []);
 
   const fetchSecondaryData = useCallback(async (nodeId: string, updateFilesBaseline: boolean) => {
-    const [detailRes, previewRes] = await Promise.allSettled([
+    const [detailRes, previewRes, metricsRes] = await Promise.allSettled([
       api.getNode(nodeId),
       api.renderNode(nodeId),
+      api.nodeMetrics(nodeId, 60),
     ]);
     if (detailRes.status === 'fulfilled' && updateFilesBaseline) {
       const fids = detailRes.value.file_ids ?? [];
@@ -167,6 +179,24 @@ export function EditNodeModal({
     } else {
       setPreview(null);
     }
+    if (metricsRes.status === 'fulfilled' && metricsRes.value.length >= 2) {
+      const pts = metricsRes.value;
+      const step = Math.max(1, Math.floor(pts.length / 14));
+      const c: number[] = [];
+      const m: number[] = [];
+      for (let i = 0; i < pts.length; i += step) {
+        const h = pts[i]?.payload?.host;
+        c.push(Math.round((h?.cpu_usage_percent ?? 0) * 10) / 10);
+        const tot = h?.memory_total_bytes ?? 0;
+        const pct = tot > 0 ? Math.round(((h?.memory_used_bytes ?? 0) / tot) * 100) : 0;
+        m.push(pct);
+      }
+      setCpuSeries(c.slice(-14));
+      setMemSeries(m.slice(-14));
+    } else {
+      setCpuSeries([]);
+      setMemSeries([]);
+    }
   }, []);
 
   const openedNodeId = node?.id ?? null;
@@ -174,6 +204,8 @@ export function EditNodeModal({
   useEffect(() => {
     if (!node) return;
     setTab(initialTab);
+    setCodeMode('rendered');
+    setHeaderMenuOpen(false);
     setActionResult(null);
     setRotatedEnv(null);
     hydrateFromNode(node);
@@ -284,6 +316,7 @@ export function EditNodeModal({
     try {
       await api.pollNode(activeNode.id);
       await onRefresh();
+      await fetchSecondaryData(activeNode.id, false);
       notify('ok', 'Статус обновлён');
     } catch (e) {
       notify('err', (e as Error).message);
@@ -293,23 +326,25 @@ export function EditNodeModal({
   };
 
   const handleRotateCert = () => {
+    setHeaderMenuOpen(false);
     if (!activeNode) return;
     onConfirm({
-      title: `Перевыпустить сертификат для «${activeNode.name}»?`,
+      title: `Перевыпустить ключ агента для «${activeNode.name}»?`,
       description:
-        'Будет выпущен новый mTLS-сертификат агента. Его потребуется обновить в /etc/raddy/agent.env на сервере.',
+        'Будет выпущен новый mTLS-сертификат. Его потребуется обновить в /etc/raddy/agent.env на сервере.',
       confirmLabel: 'Перевыпустить',
       danger: true,
       onConfirm: async () => {
         const res = await api.rotateCert(activeNode.id);
         setRotatedEnv(res.agent_env_snippet);
         setTab('overview');
-        notify('ok', 'Выпущен новый сертификат агента');
+        notify('ok', 'Выпущен новый ключ агента');
       },
     });
   };
 
   const handleDelete = () => {
+    setHeaderMenuOpen(false);
     if (!activeNode) return;
     onConfirm({
       title: `Удалить ноду «${activeNode.name}»?`,
@@ -354,9 +389,12 @@ export function EditNodeModal({
     (r?.active_connections?.https ?? 0) +
     (r?.active_connections?.stream ?? 0) +
     (r?.active_connections?.websocket ?? 0);
+  const streams = r?.pool?.active_streams || conns;
   const activeProfile = templates.find((t) => t.id === templateId);
   const busy = busyAction !== null;
   const flag = regionFlag(activeNode?.region);
+  const shortVersion = activeNode?.raddy_version?.replace(/^raddy\s+/i, 'v') ?? null;
+  const varsCount = varsList.filter((v) => v.key.trim()).length;
 
   return (
     <Drawer
@@ -364,69 +402,116 @@ export function EditNodeModal({
       onClose={requestClose}
       widthClass="max-w-[560px]"
       title={activeNode ? `${flag ? `${flag} ` : ''}${activeNode.name}` : ''}
-      subtitle={
-        activeNode
-          ? `${activeNode.host}:${activeNode.agent_port}${activeNode.region ? ` · ${activeNode.region}` : ''}`
-          : ''
-      }
       headerExtra={
         activeNode && (
           <div className="flex items-center gap-2">
             <StatusBadge status={activeNode.status} />
             {isDirty && (
-              <span className="rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200">
+              <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200">
                 Изменено
               </span>
             )}
           </div>
         )
       }
-      headerActions={
-        <button
-          type="button"
-          onClick={handleDelete}
-          title="Удалить ноду"
-          className="rounded-xl p-2 text-[#7e8599] transition-colors hover:bg-rose-500/12 hover:text-rose-300"
-        >
-          <Trash2 className="h-4 w-4" />
-        </button>
-      }
-      headerBottom={
-        <div className="flex items-center gap-6">
-          {(
-            [
-              ['overview', 'Нода'],
-              ['config', 'Конфигурация'],
-            ] as const
-          ).map(([id, label]) => (
+      subtitleNode={
+        activeNode && (
+          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
             <button
-              key={id}
               type="button"
-              onClick={() => setTab(id)}
-              className={`border-b-2 py-3 text-xs font-medium transition-colors ${
-                tab === id
-                  ? 'border-indigo-400 text-white'
-                  : 'border-transparent text-[#7e8599] hover:text-[#d1d5db]'
-              }`}
+              onClick={() => {
+                void navigator.clipboard.writeText(`${activeNode.host}:${activeNode.agent_port}`);
+                setCopiedAddr(true);
+                setTimeout(() => setCopiedAddr(false), 1500);
+              }}
+              title="Скопировать адрес"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#98a0b4] transition-colors hover:bg-white/[0.08] hover:text-white"
             >
-              {label}
+              <span>
+                {activeNode.host}:{activeNode.agent_port}
+              </span>
+              {copiedAddr ? (
+                <Check className="h-3 w-3 text-emerald-400" />
+              ) : (
+                <Copy className="h-3 w-3 opacity-60" />
+              )}
             </button>
-          ))}
+            {shortVersion && (
+              <span className="rounded-lg bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#838a9c]">
+                {shortVersion}
+              </span>
+            )}
+            <span className="text-[11px] text-[#697084]">
+              up {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
+            </span>
+          </div>
+        )
+      }
+      headerActions={
+        <div className="relative flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => void handlePoll()}
+            title="Обновить метрики"
+            className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+          >
+            <RefreshCw className={`h-4 w-4 ${busyAction === 'poll' ? 'animate-spin' : ''}`} />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHeaderMenuOpen((v) => !v)}
+            title="Дополнительно"
+            className={`rounded-xl p-2 transition-colors ${
+              headerMenuOpen
+                ? 'bg-white/[0.1] text-white'
+                : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
+            }`}
+          >
+            <MoreHorizontal className="h-4 w-4" />
+          </button>
+
+          {headerMenuOpen && (
+            <>
+              <div className="fixed inset-0 z-30" onClick={() => setHeaderMenuOpen(false)} />
+              <div className="animate-toast-enter absolute right-0 top-full z-40 mt-2 w-52 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
+                <button
+                  type="button"
+                  onClick={handleRotateCert}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.06] hover:text-white"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-[#7e8599]" />
+                  Перевыпустить ключ
+                </button>
+                <div className="my-1 border-t border-white/[0.06]" />
+                <button
+                  type="button"
+                  onClick={handleDelete}
+                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                  Удалить ноду
+                </button>
+              </div>
+            </>
+          )}
         </div>
       }
+      headerBottom={<DrawerTabs tab={tab} varsCount={varsCount} onChange={setTab} />}
       footer={
         <>
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1.5">
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleValidate()}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.05] px-3 py-1.5 text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#d1d5db] transition-colors hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:opacity-45"
             >
               {busyAction === 'validate' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
               ) : (
-                <Play className="h-3.5 w-3.5" />
+                <Play className="h-3.5 w-3.5 text-indigo-300" />
               )}
               Validate
             </button>
@@ -435,28 +520,10 @@ export function EditNodeModal({
               disabled={busy}
               onClick={() => void handleReload()}
               title="Reload без обрыва туннелей (SIGUSR1)"
-              className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.05] px-2.5 py-1.5 text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#d1d5db] transition-colors hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:opacity-45"
             >
               <RotateCw className={`h-3.5 w-3.5 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />
-              <span className="hidden sm:inline">Reload</span>
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handlePoll()}
-              title="Опросить агента сейчас"
-              className="rounded-xl bg-white/[0.05] p-2 text-[#9ca3b5] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
-            >
-              <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'poll' ? 'animate-spin' : ''}`} />
-            </button>
-            <button
-              type="button"
-              disabled={busy}
-              onClick={handleRotateCert}
-              title="Перевыпустить mTLS-ключ агента"
-              className="rounded-xl bg-white/[0.05] p-2 text-[#9ca3b5] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
-            >
-              <KeyRound className="h-3.5 w-3.5" />
+              Reload
             </button>
           </div>
 
@@ -465,7 +532,7 @@ export function EditNodeModal({
               type="button"
               disabled={busy || !isDirty}
               onClick={() => void handleSave(false)}
-              className={btnGhostCls}
+              className={`${btnGhostCls} ${isDirty ? 'border-indigo-400/35 bg-indigo-500/12 text-indigo-200 hover:bg-indigo-500/20' : ''}`}
             >
               {busyAction === 'save' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -491,6 +558,7 @@ export function EditNodeModal({
         </>
       }
     >
+      {/* Validate / Deploy Feedback */}
       {actionResult && (
         <div
           className={`mb-4 rounded-2xl border p-3.5 text-xs ${
@@ -537,69 +605,117 @@ export function EditNodeModal({
       )}
 
       {tab === 'overview' && activeNode && (
-        <div className="animate-page-enter space-y-4 text-xs">
-          {/* Connection */}
-          <div className="space-y-3 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-              Подключение
-            </div>
+        <div className="animate-page-enter space-y-5 text-xs">
+          {/* 1. Live Health Hero (visual priority #1) */}
+          <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="mb-1 block text-[11px] text-[#838a9c]">Имя</label>
-                <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+              {/* CPU Tile */}
+              <div className="flex flex-col justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#7e8599]">CPU</span>
+                  {cpuSeries.length >= 2 && (
+                    <Sparkline data={cpuSeries} color="#818CF8" width={62} height={18} />
+                  )}
+                </div>
+                <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                  <span className="text-2xl font-medium tracking-tight text-white">
+                    {h?.cpu_usage_percent != null ? `${Math.round(cpu)}%` : '—'}
+                  </span>
+                  {h?.load_avg_1m != null && (
+                    <span className="text-[11px] text-[#697084]">
+                      load {h.load_avg_1m.toFixed(2)}
+                    </span>
+                  )}
+                </div>
+                <ProgressBar value={cpu} color="indigo" />
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-[#838a9c]">Регион</label>
-                <input
-                  value={region}
-                  onChange={(e) => setRegion(e.target.value)}
-                  placeholder="DE"
-                  className={inputCls}
-                />
+
+              {/* RAM Tile */}
+              <div className="flex flex-col justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[#7e8599]">Память</span>
+                  {memSeries.length >= 2 && (
+                    <Sparkline data={memSeries} color="#34D399" width={62} height={18} />
+                  )}
+                </div>
+                <div className="flex items-baseline justify-between gap-2 tabular-nums">
+                  <span className="text-2xl font-medium tracking-tight text-white">
+                    {memTotal > 0 ? `${memPct}%` : '—'}
+                  </span>
+                  {memTotal > 0 && (
+                    <span className="truncate text-[11px] text-[#697084]">
+                      {formatBytes(memUsed)} / {formatBytes(memTotal)}
+                    </span>
+                  )}
+                </div>
+                <ProgressBar value={memPct} color="emerald" />
               </div>
             </div>
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
-                <label className="mb-1 block text-[11px] text-[#838a9c]">Адрес</label>
-                <input
-                  value={host}
-                  onChange={(e) => setHost(e.target.value)}
-                  className={`${inputCls} tabular-nums`}
-                />
+
+            {/* Unified 3-column live metrics bar */}
+            <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-3 tabular-nums">
+              <div className="px-4">
+                <div className="text-[11px] text-[#697084]">Потоки</div>
+                <div className="mt-1 text-sm font-medium text-white">
+                  {streams.toLocaleString()}
+                </div>
+                <div className="mt-0.5 text-[10.5px] text-[#7e8599]">
+                  {r?.pool?.active_conns ?? 0} conns
+                </div>
               </div>
-              <div>
-                <label className="mb-1 block text-[11px] text-[#838a9c]">Порт</label>
-                <input
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(Number(e.target.value))}
-                  className={`${inputCls} tabular-nums`}
-                />
+              <div className="px-4">
+                <div className="text-[11px] text-[#697084]">Трафик ↓ / ↑</div>
+                <div className="mt-1 text-sm font-medium text-white">
+                  {formatBytes((r?.stream?.bytes_in ?? 0) + (r?.stream?.bytes_out ?? 0))}
+                </div>
+                <div className="mt-0.5 truncate text-[10.5px] text-[#7e8599]">
+                  <span className="text-emerald-400">↓</span>
+                  {formatBytes(r?.stream?.bytes_in ?? 0)}{' '}
+                  <span className="text-indigo-400">↑</span>
+                  {formatBytes(r?.stream?.bytes_out ?? 0)}
+                </div>
+              </div>
+              <div className="px-4">
+                <div className="text-[11px] text-[#697084]">Агент</div>
+                <div className="mt-1 text-sm font-medium text-white">
+                  {activeNode.agent_version ? `v${activeNode.agent_version}` : '—'}
+                </div>
+                <div className="mt-0.5 text-[10.5px] text-[#7e8599]">
+                  up {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
+                </div>
               </div>
             </div>
+
+            {activeNode.last_error && (
+              <div className="rounded-2xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-3 text-xs text-rose-200">
+                {activeNode.last_error}
+              </div>
+            )}
           </div>
 
-          {/* Profile */}
-          <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                Профиль конфига
-              </span>
+          {/* 2. Profile Assignment */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+                <FileCode2 className="h-3.5 w-3.5 text-indigo-300" />
+                <span>Профиль конфига</span>
+              </div>
               {activeProfile && (
                 <button
                   type="button"
                   onClick={() => onOpenProfileEditor(activeProfile.id)}
-                  className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
+                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11px] text-indigo-300 transition-colors hover:bg-indigo-500/15 hover:text-indigo-200"
                 >
-                  Открыть в редакторе
+                  В редактор
                   <ExternalLink className="h-3 w-3" />
                 </button>
               )}
             </div>
+
             <select
               value={templateId}
               onChange={(e) => setTemplateId(e.target.value)}
-              className={inputCls}
+              className={fieldCls}
             >
               <option value="">Без профиля (свой конфиг)</option>
               {templates.map((t) => (
@@ -608,100 +724,97 @@ export function EditNodeModal({
                 </option>
               ))}
             </select>
-            <div className="flex items-center justify-end pt-0.5 text-[11px]">
+
+            <div className="flex items-center justify-between pt-0.5 text-[11px] text-[#7e8599]">
+              <span>
+                {overrideBody.trim()
+                  ? 'Активно переопределение конфига'
+                  : activeProfile
+                    ? `Формат: ${activeProfile.format === 'json' ? 'raddy.json' : 'Raddyfile'}`
+                    : 'Профиль не выбран'}
+              </span>
               <button
                 type="button"
                 onClick={() => setTab('config')}
-                className="text-indigo-300 hover:text-indigo-200"
+                className="inline-flex items-center gap-1 text-indigo-300 transition-colors hover:text-indigo-200"
               >
-                Переменные ({varsList.filter((v) => v.key.trim()).length}) →
+                <Sliders className="h-3 w-3" />
+                Переменные ({varsCount})
               </button>
             </div>
           </div>
 
-          {/* Basic System & Proxy Metrics */}
-          <div className="space-y-4 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                Состояние
-              </span>
-              <span className="text-[11px] text-[#7e8599] tabular-nums">
-                up {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
-              </span>
+          {/* 3. Connection Details */}
+          <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+              <Server className="h-3.5 w-3.5 text-[#7e8599]" />
+              <span>Подключение</span>
             </div>
 
-            <div className="space-y-3 tabular-nums">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <div className="mb-1 flex justify-between text-[11px]">
-                  <span className="text-[#838a9c]">Память</span>
-                  <span className="text-[#eceef2]">
-                    {memTotal > 0 ? `${memPct}%` : '—'}{' '}
-                    {memTotal > 0 && (
-                      <span className="text-[#697084]">
-                        ({formatBytes(memUsed)} / {formatBytes(memTotal)})
-                      </span>
-                    )}
-                  </span>
-                </div>
-                <ProgressBar value={memPct} color="emerald" />
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Имя ноды</label>
+                <input value={name} onChange={(e) => setName(e.target.value)} className={fieldCls} />
               </div>
-
               <div>
-                <div className="mb-1 flex justify-between text-[11px]">
-                  <span className="text-[#838a9c]">CPU</span>
-                  <span className="text-[#eceef2]">
-                    {h?.cpu_usage_percent != null ? `${cpu.toFixed(1)}%` : '—'}
-                  </span>
-                </div>
-                <ProgressBar value={cpu} color="indigo" />
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Регион</label>
+                <input
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  placeholder="DE"
+                  className={fieldCls}
+                />
               </div>
             </div>
 
-            <div className="divide-y divide-white/[0.05] text-xs tabular-nums">
-              <StatRow
-                label="Версия Raddy / Агент"
-                value={`${activeNode.raddy_version ?? '—'} · ${activeNode.agent_version ?? '—'}`}
-              />
-              <StatRow
-                label="Потоки / Пул"
-                value={`${r?.pool?.active_streams || conns} · ${r?.pool?.active_conns ?? 0} conns`}
-              />
-              <StatRow
-                label="Трафик (↓ / ↑)"
-                value={`${formatBytes(r?.stream?.bytes_in ?? 0)} / ${formatBytes(r?.stream?.bytes_out ?? 0)}`}
-              />
-            </div>
-
-            {activeNode.last_error && (
-              <div className="rounded-xl border border-rose-400/25 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
-                {activeNode.last_error}
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Адрес хоста</label>
+                <input
+                  value={host}
+                  onChange={(e) => setHost(e.target.value)}
+                  className={`${fieldCls} tabular-nums`}
+                />
               </div>
-            )}
+              <div>
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Порт агента</label>
+                <input
+                  type="number"
+                  value={port}
+                  onChange={(e) => setPort(Number(e.target.value))}
+                  className={`${fieldCls} tabular-nums`}
+                />
+              </div>
+            </div>
           </div>
         </div>
       )}
 
       {tab === 'config' && activeNode && (
-        <div className="animate-page-enter space-y-4 text-xs">
-          {/* Node Variables */}
-          <div className="space-y-3 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+        <div className="animate-page-enter space-y-5 text-xs">
+          {/* 1. Node Variables */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                Переменные ноды ({varsList.filter((v) => v.key.trim()).length})
+              <span className="text-xs font-medium text-[#eceef2]">
+                Переменные ноды{' '}
+                <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
+                  {varsCount}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
-                className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
               >
                 <Plus className="h-3 w-3" />
                 Добавить
               </button>
             </div>
+
             {varsList.length === 0 ? (
-              <p className="text-[11px] text-[#697084]">
-                Переопределений нет — используются значения по умолчанию из профиля.
-              </p>
+              <div className="rounded-xl border border-dashed border-white/[0.07] px-4 py-4 text-center text-[11px] text-[#697084]">
+                Переопределений нет — применяются значения по умолчанию из профиля.
+              </div>
             ) : (
               <div className="space-y-2">
                 {varsList.map((row, idx) => (
@@ -714,7 +827,7 @@ export function EditNodeModal({
                           prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
                         )
                       }
-                      className={`${inputCls} w-2/5 text-indigo-200`}
+                      className={`${fieldCls} w-[42%] text-indigo-200`}
                     />
                     <input
                       placeholder="значение"
@@ -724,12 +837,12 @@ export function EditNodeModal({
                           prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
                         )
                       }
-                      className={`${inputCls} flex-1`}
+                      className={`${fieldCls} flex-1`}
                     />
                     <button
                       type="button"
                       onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
-                      className="rounded-lg p-1.5 text-[#6f7688] hover:text-rose-300"
+                      className="rounded-xl p-2 text-[#697084] transition-colors hover:bg-rose-500/10 hover:text-rose-300"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -739,11 +852,14 @@ export function EditNodeModal({
             )}
           </div>
 
-          {/* Attached Files */}
+          {/* 2. Attached Files (only if any exist in panel) */}
           {files.length > 0 && (
-            <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                Файлы ({attachedFiles.length})
+            <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+              <div className="text-xs font-medium text-[#eceef2]">
+                Файлы{' '}
+                <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
+                  {attachedFiles.length} / {files.length}
+                </span>
               </div>
               <div className="space-y-1.5">
                 {files.map((f) => {
@@ -751,13 +867,13 @@ export function EditNodeModal({
                   return (
                     <label
                       key={f.id}
-                      className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 transition-colors ${
+                      className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2.5 transition-all ${
                         checked
-                          ? 'border-indigo-400/30 bg-indigo-500/[0.08] text-white'
-                          : 'border-white/[0.05] bg-[#171a21] text-[#98a0b4] hover:border-white/[0.1]'
+                          ? 'border-indigo-400/30 bg-indigo-500/[0.09] text-white'
+                          : 'border-white/[0.05] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.1]'
                       }`}
                     >
-                      <span className="flex items-center gap-2.5 truncate">
+                      <span className="flex min-w-0 items-center gap-2.5">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -770,7 +886,7 @@ export function EditNodeModal({
                         />
                         <span className="truncate font-medium">{f.name}</span>
                       </span>
-                      <span className="shrink-0 text-[11px] text-[#697084]">
+                      <span className="ml-2 shrink-0 text-[11px] text-[#697084]">
                         managed/{f.rel_path}
                       </span>
                     </label>
@@ -780,39 +896,16 @@ export function EditNodeModal({
             </div>
           )}
 
-          {/* Optional Custom Override */}
-          <div className="rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
-            <button
-              type="button"
-              onClick={() => setShowOverride((v) => !v)}
-              className="flex w-full items-center justify-between text-left"
-            >
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                Переопределение конфига {overrideBody.trim() ? '(активно)' : ''}
-              </span>
-              <ChevronDown
-                className={`h-3.5 w-3.5 text-[#7e8599] transition-transform ${showOverride ? 'rotate-180' : ''}`}
+          {/* 3. Unified Config Code Card (Rendered Preview / Custom Override) */}
+          <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#11141c]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3">
+              <CodeModeSwitcher
+                mode={codeMode}
+                hasOverride={Boolean(overrideBody.trim())}
+                onChange={setCodeMode}
               />
-            </button>
-            {showOverride && (
-              <div className="mt-3 overflow-hidden rounded-xl border border-white/[0.06]">
-                <CodeEditor
-                  value={overrideBody}
-                  onChange={setOverrideBody}
-                  format={activeNode.format}
-                  height="200px"
-                />
-              </div>
-            )}
-          </div>
 
-          {/* Rendered Config Preview */}
-          <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                Итоговый конфиг
-              </span>
-              {preview?.rendered && (
+              {codeMode === 'rendered' && preview?.rendered && (
                 <button
                   type="button"
                   onClick={() => {
@@ -820,7 +913,7 @@ export function EditNodeModal({
                     setCopiedPreview(true);
                     setTimeout(() => setCopiedPreview(false), 1600);
                   }}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[11px] text-[#d1d5db] hover:bg-white/[0.09]"
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] px-2.5 py-1 text-[11px] text-[#d1d5db] transition-colors hover:bg-white/[0.1] hover:text-white"
                 >
                   {copiedPreview ? (
                     <Check className="h-3 w-3 text-emerald-400" />
@@ -832,25 +925,38 @@ export function EditNodeModal({
               )}
             </div>
 
-            {preview?.unresolved_vars && preview.unresolved_vars.length > 0 && (
-              <div className="rounded-xl border border-amber-400/25 bg-amber-500/[0.08] px-3 py-2 text-[11px] text-amber-200">
-                Незаданные переменные: {preview.unresolved_vars.join(', ')}
-              </div>
-            )}
-
-            {preview ? (
-              <div className="overflow-hidden rounded-xl border border-white/[0.05]">
-                <CodeEditor
-                  value={preview.rendered}
-                  format={activeNode.format}
-                  readOnly
-                  height="260px"
-                />
+            {codeMode === 'rendered' ? (
+              <div>
+                {preview?.unresolved_vars && preview.unresolved_vars.length > 0 && (
+                  <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 text-[11px] text-amber-200">
+                    Незаданные переменные: {preview.unresolved_vars.join(', ')}
+                  </div>
+                )}
+                {preview ? (
+                  <CodeEditor
+                    value={preview.rendered}
+                    format={activeNode.format}
+                    readOnly
+                    height="300px"
+                  />
+                ) : (
+                  <div className="px-4 py-10 text-center text-xs text-[#697084]">
+                    Назначьте профиль или задайте свой конфиг во вкладке «Свой конфиг».
+                  </div>
+                )}
               </div>
             ) : (
-              <p className="text-[11px] text-[#697084]">
-                Назначьте профиль или добавьте свой конфиг, чтобы увидеть итоговый рендер.
-              </p>
+              <div>
+                <div className="border-b border-white/[0.05] bg-white/[0.015] px-4 py-2 text-[11px] text-[#7e8599]">
+                  Если поле заполнено, оно полностью заменяет шаблон выбранного профиля для этой ноды.
+                </div>
+                <CodeEditor
+                  value={overrideBody}
+                  onChange={setOverrideBody}
+                  format={activeNode.format}
+                  height="300px"
+                />
+              </div>
             )}
           </div>
         </div>
@@ -859,11 +965,91 @@ export function EditNodeModal({
   );
 }
 
-function StatRow({ label, value }: { label: string; value: string }) {
+function DrawerTabs({
+  tab,
+  varsCount,
+  onChange,
+}: {
+  tab: NodeDrawerTab;
+  varsCount: number;
+  onChange: (next: NodeDrawerTab) => void;
+}) {
+  const { containerRef, pillRef, registerItem } = useLiquidPill<NodeDrawerTab>(tab);
+
   return (
-    <div className="flex items-center justify-between gap-3 py-2">
-      <span className="text-[#7e8599]">{label}</span>
-      <span className="text-[#eceef2]">{value}</span>
+    <div
+      ref={containerRef}
+      className="relative grid grid-cols-2 rounded-full border border-white/[0.06] bg-[#10131a] p-1"
+    >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
+      />
+      {(
+        [
+          ['overview', 'Нода'],
+          ['config', varsCount > 0 ? `Конфигурация (${varsCount})` : 'Конфигурация'],
+        ] as const
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          ref={registerItem(id)}
+          type="button"
+          onClick={() => onChange(id)}
+          className={`relative z-10 rounded-full py-1.5 text-center text-xs font-medium transition-colors duration-200 ${
+            tab === id ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function CodeModeSwitcher({
+  mode,
+  hasOverride,
+  onChange,
+}: {
+  mode: CodeViewMode;
+  hasOverride: boolean;
+  onChange: (next: CodeViewMode) => void;
+}) {
+  const { containerRef, pillRef, registerItem } = useLiquidPill<CodeViewMode>(mode);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#0c0f15] p-0.5"
+    >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-lg bg-white/[0.1] opacity-0 will-change-transform"
+      />
+      <button
+        ref={registerItem('rendered')}
+        type="button"
+        onClick={() => onChange('rendered')}
+        className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+          mode === 'rendered' ? 'text-white' : 'text-[#7e8599] hover:text-[#d1d5db]'
+        }`}
+      >
+        Итоговый конфиг
+      </button>
+      <button
+        ref={registerItem('override')}
+        type="button"
+        onClick={() => onChange('override')}
+        className={`relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+          mode === 'override' ? 'text-white' : 'text-[#7e8599] hover:text-[#d1d5db]'
+        }`}
+      >
+        <span>Свой конфиг</span>
+        {hasOverride && <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />}
+      </button>
     </div>
   );
 }
