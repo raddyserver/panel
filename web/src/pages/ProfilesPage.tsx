@@ -115,9 +115,15 @@ export function ProfilesPage({
     kind: 'ok',
     text: t('profiles.readyToEdit'),
   }));
+  const hydratedProfileIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!activeProfile) return;
+    if (!activeProfile) {
+      hydratedProfileIdRef.current = null;
+      return;
+    }
+    if (hydratedProfileIdRef.current === activeProfile.id) return;
+    hydratedProfileIdRef.current = activeProfile.id;
     setName(activeProfile.name);
     setFormat(activeProfile.format);
     setBody(activeProfile.body);
@@ -187,6 +193,10 @@ export function ProfilesPage({
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!activeProfile) return false;
+    if (!name.trim()) {
+      notify('err', t('profiles.fieldNameReq'));
+      return false;
+    }
     if (format === 'json') {
       try {
         JSON.parse(body);
@@ -206,7 +216,7 @@ export function ProfilesPage({
       }
       await api.updateTemplate(activeProfile.id, {
         name: name.trim(),
-        description: '',
+        description: activeProfile.description ?? '',
         format,
         body,
         default_vars,
@@ -497,7 +507,7 @@ export function ProfilesPage({
                   </button>
                   <button
                     type="button"
-                    disabled={busy !== null || !isDirty}
+                    disabled={busy !== null || !isDirty || !name.trim()}
                     onClick={() => void handleSave()}
                     className={`${btnPrimaryCls} !px-3.5 !py-1.5`}
                   >

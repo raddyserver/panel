@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ArrowLeft,
   CheckCircle2,
@@ -50,28 +50,36 @@ export function CreateNodeModal({
 
   const [createdNode, setCreatedNode] = useState<NodeRow | null>(null);
   const [issuedEnv, setIssuedEnv] = useState<string>('');
+  const prevOpenRef = useRef(false);
+
+  const resetForm = () => {
+    setStep(1);
+    setName('');
+    setRegion('');
+    setHost('');
+    setPort(2222);
+    const firstTpl = templates[0];
+    setTemplateId(firstTpl?.id ?? '');
+    setVarsList(
+      firstTpl
+        ? Object.entries(firstTpl.default_vars ?? {}).map(([key, v]) => ({
+            key,
+            value: typeof v === 'string' ? v : JSON.stringify(v),
+          }))
+        : [],
+    );
+    setCreatedNode(null);
+    setIssuedEnv('');
+  };
 
   useEffect(() => {
-    if (open) {
-      setStep(1);
-      setName('');
-      setRegion('');
-      setHost('');
-      setPort(2222);
-      const firstTpl = templates[0];
-      setTemplateId(firstTpl?.id ?? '');
-      setVarsList(
-        firstTpl
-          ? Object.entries(firstTpl.default_vars ?? {}).map(([key, v]) => ({
-              key,
-              value: typeof v === 'string' ? v : JSON.stringify(v),
-            }))
-          : [],
-      );
-      setCreatedNode(null);
-      setIssuedEnv('');
+    const justOpened = open && !prevOpenRef.current;
+    prevOpenRef.current = open;
+    if (justOpened) {
+      resetForm();
     }
-  }, [open, templates]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
 
   const checkNow = async (nodeId: string) => {
     setChecking(true);
@@ -182,7 +190,7 @@ export function CreateNodeModal({
                 {t('createNode.checkNow')}
               </button>
             ) : (
-              <button type="button" onClick={() => setStep(1)} className={btnGhostCls}>
+              <button type="button" onClick={resetForm} className={btnGhostCls}>
                 <ArrowLeft className="h-3.5 w-3.5" />
                 {t('common.back')}
               </button>

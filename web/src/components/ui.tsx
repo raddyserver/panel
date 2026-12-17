@@ -23,10 +23,14 @@ function usePresence(open: boolean, durationMs = 200) {
   useEffect(() => {
     if (open) {
       setRendered(true);
-      const raf = requestAnimationFrame(() => {
-        requestAnimationFrame(() => setVisible(true));
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true));
       });
-      return () => cancelAnimationFrame(raf);
+      return () => {
+        cancelAnimationFrame(raf1);
+        if (raf2) cancelAnimationFrame(raf2);
+      };
     } else {
       setVisible(false);
       const timer = setTimeout(() => setRendered(false), durationMs);
@@ -37,15 +41,60 @@ function usePresence(open: boolean, durationMs = 200) {
   return { rendered, visible };
 }
 
-function useBodyScrollLock(locked: boolean) {
+let bodyScrollLockCount = 0;
+let savedBodyOverflow = '';
+
+export function useBodyScrollLock(locked: boolean) {
   useEffect(() => {
     if (!locked) return;
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
+    if (bodyScrollLockCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    bodyScrollLockCount += 1;
     return () => {
-      document.body.style.overflow = prev;
+      bodyScrollLockCount = Math.max(0, bodyScrollLockCount - 1);
+      if (bodyScrollLockCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
     };
   }, [locked]);
+}
+
+const escapeLayerStack: Array<() => void> = [];
+let escapeListenerAttached = false;
+
+function handleGlobalEscape(e: KeyboardEvent) {
+  if (e.key !== 'Escape') return;
+  const top = escapeLayerStack[escapeLayerStack.length - 1];
+  if (top) {
+    e.preventDefault();
+    top();
+  }
+}
+
+/** Ensures Escape only closes the topmost open overlay (Modal / Drawer / Palette). */
+export function useEscapeLayer(active: boolean, onClose: () => void) {
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useEffect(() => {
+    if (!active) return;
+    const entry = () => onCloseRef.current();
+    escapeLayerStack.push(entry);
+    if (!escapeListenerAttached) {
+      window.addEventListener('keydown', handleGlobalEscape);
+      escapeListenerAttached = true;
+    }
+    return () => {
+      const idx = escapeLayerStack.lastIndexOf(entry);
+      if (idx !== -1) escapeLayerStack.splice(idx, 1);
+      if (escapeLayerStack.length === 0 && escapeListenerAttached) {
+        window.removeEventListener('keydown', handleGlobalEscape);
+        escapeListenerAttached = false;
+      }
+    };
+  }, [active]);
 }
 
 /** Liquid stretch sliding pill indicator (A2) — direct DOM ref for silky 60fps in WebKit/Chrome. */
@@ -783,17 +832,10 @@ export function Modal({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  const titleId = useId();
   const { rendered, visible } = usePresence(open, 170);
   useBodyScrollLock(rendered);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useEscapeLayer(open, onClose);
 
   if (!rendered) return null;
 
@@ -815,6 +857,9 @@ export function Modal({
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className={`flex max-h-[88vh] w-full flex-col overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171a21] shadow-2xl shadow-black/75 transition-all duration-150 ease-out ${
           widths[size]
         } ${visible ? 'translate-y-0 scale-100 opacity-100' : 'translate-y-2 scale-[0.98] opacity-0'}`}
@@ -823,7 +868,7 @@ export function Modal({
           <div className="flex items-center justify-between gap-4 px-6 py-4">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-[15px] font-medium text-white">{title}</h2>
+                <h2 id={titleId} className="truncate text-[15px] font-medium text-white">{title}</h2>
                 {headerExtra}
               </div>
               {subtitle && (
@@ -883,17 +928,10 @@ export function Drawer({
   children: ReactNode;
 }) {
   const { t } = useI18n();
+  const titleId = useId();
   const { rendered, visible } = usePresence(open, 240);
   useBodyScrollLock(rendered);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [open, onClose]);
+  useEscapeLayer(open, onClose);
 
   if (!rendered) return null;
 
@@ -907,6 +945,9 @@ export function Drawer({
       }}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
         className={`flex h-full w-full ${widthClass} flex-col overflow-hidden border-l border-white/[0.09] bg-[#161922]/95 shadow-[-20px_0_60px_rgba(0,0,0,0.65)] backdrop-blur-2xl transition-transform duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] sm:rounded-2xl sm:border ${
           visible ? 'translate-x-0' : 'translate-x-[104%]'
         }`}
@@ -917,7 +958,7 @@ export function Drawer({
               {headerLeading}
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="truncate text-[16px] font-medium tracking-tight text-white">
+                  <h2 id={titleId} className="truncate text-[16px] font-medium tracking-tight text-white">
                     {title}
                   </h2>
                   {headerExtra}
@@ -970,9 +1011,11 @@ export interface ConfirmOptions {
 export function ConfirmDialog({
   options,
   onClose,
+  onError,
 }: {
   options: ConfirmOptions | null;
   onClose: () => void;
+  onError?: (err: Error) => void;
 }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
@@ -986,6 +1029,8 @@ export function ConfirmDialog({
     try {
       await active.onConfirm();
       onClose();
+    } catch (err) {
+      onError?.(err instanceof Error ? err : new Error(String(err)));
     } finally {
       setBusy(false);
     }
@@ -1485,6 +1530,7 @@ export function VarsEditor({
 }) {
   const { t } = useI18n();
   const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const [drag, setDrag] = useState<{
     fromIdx: number;
     overIdx: number;
@@ -1492,9 +1538,17 @@ export function VarsEditor({
     rowHeight: number;
   } | null>(null);
 
+  useEffect(() => {
+    return () => {
+      dragCleanupRef.current?.();
+      dragCleanupRef.current = null;
+    };
+  }, []);
+
   const startDrag = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
     if (rows.length <= 1 || e.button !== 0) return;
     e.preventDefault();
+    dragCleanupRef.current?.();
     const rowEl = rowRefs.current[idx];
     const rowHeight = rowEl ? rowEl.getBoundingClientRect().height : 36;
     const startY = e.clientY;
@@ -1517,12 +1571,17 @@ export function VarsEditor({
       setDrag({ fromIdx: idx, overIdx: nextOver, offsetY: dy, rowHeight });
     };
 
-    const finish = () => {
+    const cleanupListeners = () => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
       document.body.style.userSelect = prevUserSelect;
       document.body.style.cursor = prevCursor;
+      dragCleanupRef.current = null;
+    };
+
+    const finish = () => {
+      cleanupListeners();
 
       if (latestOver !== idx) {
         const next = [...rows];
@@ -1539,6 +1598,7 @@ export function VarsEditor({
       setDrag(null);
     };
 
+    dragCleanupRef.current = cleanupListeners;
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);

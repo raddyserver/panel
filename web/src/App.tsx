@@ -331,7 +331,11 @@ export default function App() {
         onOpenCert={openCertById}
       />
 
-      <ConfirmDialog options={confirmOpts} onClose={() => setConfirmOpts(null)} />
+      <ConfirmDialog
+        options={confirmOpts}
+        onClose={() => setConfirmOpts(null)}
+        onError={(err) => notify('err', err.message)}
+      />
 
       {toast && <Toast toast={toast} onClose={() => setToast(null)} />}
     </div>
