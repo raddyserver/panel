@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, ChevronDown, Copy, Globe, Loader2, Search, X } from 'lucide-react';
+import {
+  Braces,
+  Check,
+  ChevronDown,
+  Copy,
+  FileCode2,
+  FilePenLine,
+  Globe,
+  Loader2,
+  Search,
+  X,
+} from 'lucide-react';
 
 /** Keeps an overlay mounted briefly while playing its close animation. */
 function usePresence(open: boolean, durationMs = 200) {
@@ -1090,6 +1101,43 @@ export function RegionSelect({
           document.body,
         )}
     </>
+  );
+}
+
+export function ProfileIcon({
+  format,
+  size = 'sm',
+}: {
+  format: 'caddyfile' | 'json' | 'none';
+  size?: 'sm' | 'md';
+}) {
+  const box = size === 'md' ? 'h-8 w-8 rounded-xl' : 'h-7 w-7 rounded-lg';
+  const ic = size === 'md' ? 'h-4 w-4' : 'h-3.5 w-3.5';
+
+  if (format === 'json') {
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center border border-sky-400/20 bg-sky-500/12 text-sky-300 ${box}`}
+      >
+        <Braces className={ic} />
+      </span>
+    );
+  }
+  if (format === 'none') {
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center border border-white/[0.08] bg-white/[0.04] text-[#7e8599] ${box}`}
+      >
+        <FilePenLine className={ic} />
+      </span>
+    );
+  }
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center justify-center border border-indigo-400/20 bg-indigo-500/14 text-indigo-300 ${box}`}
+    >
+      <FileCode2 className={ic} />
+    </span>
   );
 }
 

@@ -30,6 +30,7 @@ import { CodeEditor } from '../CodeEditor';
 import {
   CopyBox,
   Drawer,
+  ProfileIcon,
   ProgressBar,
   RegionSelect,
   Sparkline,
@@ -1000,13 +1001,14 @@ function ProfileDropdown({
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-all duration-150 ${
+        className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-all duration-150 ${
           open
             ? 'border-indigo-400/50 bg-[#0d1017] ring-2 ring-indigo-500/15'
             : 'border-white/[0.08] bg-[#0e1118] hover:border-white/[0.14] hover:bg-[#10141d]'
         }`}
       >
         <div className="flex min-w-0 items-center gap-2.5">
+          <ProfileIcon format={selected ? selected.format : 'none'} />
           <span
             className={`truncate text-[13px] font-medium ${
               selected ? 'text-[#f3f4f6]' : 'text-[#7e8599]'
@@ -1041,24 +1043,27 @@ function ProfileDropdown({
                     onChange(t.id);
                     setOpen(false);
                   }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2.5 text-left transition-colors ${
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left transition-colors ${
                     active
                       ? 'bg-indigo-500/15 text-white'
                       : 'text-[#d1d5db] hover:bg-white/[0.06] hover:text-white'
                   }`}
                 >
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-xs font-medium">{t.name}</span>
-                      <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#8b93a7]">
-                        {t.format === 'json' ? 'JSON' : 'Raddyfile'}
-                      </span>
-                    </div>
-                    {t.description && (
-                      <div className="mt-0.5 truncate text-[11px] text-[#6f7688]">
-                        {t.description}
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <ProfileIcon format={t.format} />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-xs font-medium">{t.name}</span>
+                        <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10px] text-[#8b93a7]">
+                          {t.format === 'json' ? 'JSON' : 'Raddyfile'}
+                        </span>
                       </div>
-                    )}
+                      {t.description && (
+                        <div className="mt-0.5 truncate text-[11px] text-[#6f7688]">
+                          {t.description}
+                        </div>
+                      )}
+                    </div>
                   </div>
                   {active && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-300" />}
                 </button>
@@ -1073,13 +1078,16 @@ function ProfileDropdown({
                 onChange('');
                 setOpen(false);
               }}
-              className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+              className={`flex w-full items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
                 value === ''
                   ? 'bg-indigo-500/15 font-medium text-white'
                   : 'text-[#8b93a7] hover:bg-white/[0.06] hover:text-white'
               }`}
             >
-              <span>Без профиля (свой конфиг)</span>
+              <span className="flex items-center gap-2.5">
+                <ProfileIcon format="none" />
+                <span>Без профиля (свой конфиг)</span>
+              </span>
               {value === '' && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-300" />}
             </button>
           </div>

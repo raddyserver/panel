@@ -22,6 +22,7 @@ import {
   EmptyState,
   IconBtn,
   PageHeader,
+  ProfileIcon,
   StatusDot,
   btnGhostCls,
   btnPrimaryCls,
@@ -387,27 +388,30 @@ export function ProfilesPage({
                     key={tpl.id}
                     type="button"
                     onClick={() => requestSwitchProfile(tpl.id)}
-                    className={`w-full rounded-2xl border p-3.5 text-left transition-all ${
+                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
                       active
                         ? 'border-indigo-400/40 bg-[#1a1e29]'
                         : 'border-white/[0.06] bg-[#171a21] hover:border-white/[0.12] hover:bg-[#191d26]'
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-2">
-                      <span
-                        className={`truncate text-[13px] font-medium ${
-                          active ? 'text-white' : 'text-[#d1d5db]'
-                        }`}
-                      >
-                        {tpl.name}
-                      </span>
-                      {active && isDirty && (
-                        <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
-                      )}
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
-                      <span>{count} нод</span>
-                      <span>{formatRelativeTime(tpl.updated_at)}</span>
+                    <ProfileIcon format={tpl.format} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`truncate text-[13px] font-medium ${
+                            active ? 'text-white' : 'text-[#d1d5db]'
+                          }`}
+                        >
+                          {tpl.name}
+                        </span>
+                        {active && isDirty && (
+                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+                        )}
+                      </div>
+                      <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
+                        <span>{count} нод</span>
+                        <span>{formatRelativeTime(tpl.updated_at)}</span>
+                      </div>
                     </div>
                   </button>
                 );
@@ -422,27 +426,30 @@ export function ProfilesPage({
               <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21]">
                 {/* Editor Top Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2">
-                      <span className="truncate text-sm font-medium text-white">
-                        {name || activeProfile.name}
-                      </span>
-                      <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
-                        {format === 'json' ? 'JSON' : 'Raddyfile'}
-                      </span>
-                      <span
-                        aria-hidden={!isDirty}
-                        className={`inline-flex items-center overflow-hidden whitespace-nowrap rounded-full border text-[10.5px] font-medium text-indigo-200 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                          isDirty
-                            ? 'max-w-[120px] scale-100 border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 opacity-100'
-                            : 'pointer-events-none max-w-0 scale-90 border-transparent bg-transparent px-0 py-0.5 opacity-0'
-                        }`}
-                      >
-                        Не сохранено
-                      </span>
-                    </div>
-                    <div className="mt-0.5 truncate text-[11px] text-[#7e8599]">
-                      {desc || `${attachedNodes.length} нод · обновлён ${formatRelativeTime(activeProfile.updated_at)}`}
+                  <div className="flex min-w-0 items-center gap-3">
+                    <ProfileIcon format={format} size="md" />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-white">
+                          {name || activeProfile.name}
+                        </span>
+                        <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
+                          {format === 'json' ? 'JSON' : 'Raddyfile'}
+                        </span>
+                        <span
+                          aria-hidden={!isDirty}
+                          className={`inline-flex items-center overflow-hidden whitespace-nowrap rounded-full border text-[10.5px] font-medium text-indigo-200 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            isDirty
+                              ? 'max-w-[120px] scale-100 border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 opacity-100'
+                              : 'pointer-events-none max-w-0 scale-90 border-transparent bg-transparent px-0 py-0.5 opacity-0'
+                          }`}
+                        >
+                          Не сохранено
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[11px] text-[#7e8599]">
+                        {desc || `${attachedNodes.length} нод · обновлён ${formatRelativeTime(activeProfile.updated_at)}`}
+                      </div>
                     </div>
                   </div>
 
