@@ -406,11 +406,16 @@ export function EditNodeModal({
         activeNode && (
           <div className="flex items-center gap-2">
             <StatusBadge status={activeNode.status} />
-            {isDirty && (
-              <span className="rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200">
-                Изменено
-              </span>
-            )}
+            <span
+              aria-hidden={!isDirty}
+              className={`inline-flex items-center overflow-hidden whitespace-nowrap rounded-full border text-[10.5px] font-medium text-indigo-200 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                isDirty
+                  ? 'max-w-[110px] scale-100 border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 opacity-100'
+                  : 'pointer-events-none max-w-0 scale-90 border-transparent bg-transparent px-0 py-0.5 opacity-0'
+              }`}
+            >
+              Изменено
+            </span>
           </div>
         )
       }
@@ -748,21 +753,25 @@ export function EditNodeModal({
         <div className="animate-page-enter space-y-5 text-xs">
           {/* 1. Custom Mist Glass Profile Selector */}
           <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex min-h-[28px] items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
                 <FileCode2 className="h-3.5 w-3.5 text-indigo-300" />
                 <span>Профиль конфига</span>
               </div>
-              {activeProfile && (
-                <button
-                  type="button"
-                  onClick={() => onOpenProfileEditor(activeProfile.id)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/15 hover:text-indigo-200"
-                >
-                  В редактор
-                  <ExternalLink className="h-3 w-3" />
-                </button>
-              )}
+              <button
+                type="button"
+                disabled={!activeProfile}
+                tabIndex={activeProfile ? 0 : -1}
+                onClick={() => activeProfile && onOpenProfileEditor(activeProfile.id)}
+                className={`inline-flex items-center gap-1 rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-indigo-500/15 hover:text-indigo-200 ${
+                  activeProfile
+                    ? 'scale-100 opacity-100'
+                    : 'pointer-events-none scale-95 opacity-0'
+                }`}
+              >
+                В редактор
+                <ExternalLink className="h-3 w-3" />
+              </button>
             </div>
 
             <ProfileDropdown

@@ -430,11 +430,16 @@ export function ProfilesPage({
                       <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
                         {format === 'json' ? 'JSON' : 'Raddyfile'}
                       </span>
-                      {isDirty && (
-                        <span className="rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200">
-                          Не сохранено
-                        </span>
-                      )}
+                      <span
+                        aria-hidden={!isDirty}
+                        className={`inline-flex items-center overflow-hidden whitespace-nowrap rounded-full border text-[10.5px] font-medium text-indigo-200 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          isDirty
+                            ? 'max-w-[120px] scale-100 border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 opacity-100'
+                            : 'pointer-events-none max-w-0 scale-90 border-transparent bg-transparent px-0 py-0.5 opacity-0'
+                        }`}
+                      >
+                        Не сохранено
+                      </span>
                     </div>
                     <div className="mt-0.5 truncate text-[11px] text-[#7e8599]">
                       {desc || `${attachedNodes.length} нод · обновлён ${formatRelativeTime(activeProfile.updated_at)}`}
