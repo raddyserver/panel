@@ -91,10 +91,10 @@ export function TopNav({
           type="button"
           onClick={onOpenSearch}
           title={t('nav.quickJump')}
-          className="hidden items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-xs text-[#838a9c] transition-colors hover:border-white/[0.12] hover:text-white sm:inline-flex"
+          className="hidden h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs text-[#838a9c] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white sm:inline-flex"
         >
           <Search className="h-3.5 w-3.5" />
-          <span className="text-[11px] text-[#6f7688]">⌘K</span>
+          <span className="text-[11px] leading-none text-[#6f7688]">⌘K</span>
         </button>
 
         <IconBtn
@@ -108,15 +108,12 @@ export function TopNav({
 
         <span className="hidden text-xs text-[#6f7688] tabular-nums lg:inline">v{version}</span>
 
-        <button
-          type="button"
-          onClick={onLogout}
+        <IconBtn
+          size="sm"
           title={t('nav.logout', { username })}
-          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs text-[#98a0b4] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white"
-        >
-          <span className="hidden max-w-[80px] truncate md:inline">{username}</span>
-          <LogOut className="h-3.5 w-3.5" />
-        </button>
+          onClick={onLogout}
+          icon={<LogOut className="h-3.5 w-3.5" />}
+        />
       </div>
     </header>
   );
