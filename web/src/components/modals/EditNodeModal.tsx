@@ -737,26 +737,26 @@ export function EditNodeModal({
             </div>
 
             {/* Unified 3-column live metrics bar (V1 inline pairs) */}
-            <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-4 tabular-nums">
-              <div className="px-4">
+            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.85fr)_minmax(0,1.05fr)] divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-4 tabular-nums">
+              <div className="min-w-0 px-4">
                 <div className="text-xs text-[#7e8599]">{t('editNode.streams')}</div>
                 <div className="mt-2 flex items-baseline gap-1.5 whitespace-nowrap">
                   <span className="text-base font-medium tracking-tight text-white">
                     {streams.toLocaleString()}
                   </span>
-                  <span className="text-xs text-[#697084]">
+                  <span className="truncate text-xs text-[#697084]">
                     / {r?.pool?.active_conns ?? 0}c
                   </span>
                 </div>
               </div>
-              <div className="px-4">
+              <div className="min-w-0 px-4">
                 <div className="text-xs text-[#7e8599]">{t('editNode.traffic')}</div>
-                <div className="mt-2 flex items-baseline gap-2.5 whitespace-nowrap text-[15px] font-medium tracking-tight text-white">
-                  <span>
+                <div className="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[14.5px] font-medium tracking-tight text-white">
+                  <span className="whitespace-nowrap">
                     <span className="font-normal text-emerald-400/90">↓</span>
                     {formatBytes(r?.stream?.bytes_in ?? 0)}
                   </span>
-                  <span>
+                  <span className="whitespace-nowrap">
                     <span className="font-normal text-indigo-400/90">↑</span>
                     {formatBytes(r?.stream?.bytes_out ?? 0)}
                   </span>
