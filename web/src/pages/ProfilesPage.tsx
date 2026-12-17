@@ -9,9 +9,11 @@ import {
   Play,
   Plus,
   Save,
+  Search,
   SlidersHorizontal,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { api, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
@@ -95,6 +97,7 @@ export function ProfilesPage({
 
   const [newName, setNewName] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
+  const [listQuery, setListQuery] = useState('');
 
   const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>(() => ({
     kind: 'ok',
@@ -352,7 +355,13 @@ export function ProfilesPage({
     });
   };
 
-  const editorHeight = fullscreen ? 'calc(100vh - 200px)' : '500px';
+  const filteredTemplates = useMemo(() => {
+    const q = listQuery.trim().toLowerCase();
+    if (!q) return templates;
+    return templates.filter((tpl) => tpl.name.toLowerCase().includes(q));
+  }, [templates, listQuery]);
+
+  const editorHeight = fullscreen ? '100%' : '100%';
 
   return (
     <div
@@ -394,55 +403,96 @@ export function ProfilesPage({
           }
         />
       ) : (
-        /* P1: Slim Profile List Left + Wide Code Editor Center + M2: Variables & Nodes Right */
-        <div className={`flex flex-col items-stretch gap-4 md:flex-row ${fullscreen ? 'flex-1 min-h-0' : ''}`}>
-          {/* P1 Left Sidebar: Profile List */}
+        /* P1: Sticky Scrollable Profile List Left + Full-Height Editor Center + M2 Right */
+        <div
+          className={`flex flex-col items-start gap-4 md:flex-row ${fullscreen ? 'min-h-0 flex-1 items-stretch' : ''}`}
+        >
+          {/* P1 Left Sidebar: Fixed-viewport sticky Mist Glass card with internal scroll */}
           {!fullscreen && (
-            <aside className="w-full shrink-0 space-y-2 md:w-[224px]">
-              {templates.map((tpl) => {
-                const active = tpl.id === activeProfile?.id;
-                const count = nodes.filter((n) => n.template_id === tpl.id).length;
-                return (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => requestSwitchProfile(tpl.id)}
-                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
-                      active
-                        ? 'border-indigo-400/40 bg-[#1a1e29]'
-                        : 'border-white/[0.06] bg-[#171a21] hover:border-white/[0.12] hover:bg-[#191d26]'
-                    }`}
-                  >
-                    <ProfileIcon format={tpl.format} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`truncate text-[13px] font-medium ${
-                            active ? 'text-white' : 'text-[#d1d5db]'
-                          }`}
-                        >
-                          {tpl.name}
-                        </span>
-                        {active && isDirty && (
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
-                        <span>{t('profiles.nodesCount', { count })}</span>
-                        <span>{formatRelativeTime(tpl.updated_at, locale)}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
+            <aside className="flex max-h-[320px] w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21] md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[460px] md:w-[236px]">
+              {templates.length > 5 && (
+                <div className="flex shrink-0 items-center gap-2 border-b border-white/[0.05] px-3 py-2.5">
+                  <Search className="h-3.5 w-3.5 shrink-0 text-[#697084]" />
+                  <input
+                    value={listQuery}
+                    onChange={(e) => setListQuery(e.target.value)}
+                    placeholder={t('profiles.searchPlaceholder')}
+                    spellCheck={false}
+                    autoCorrect="off"
+                    autoCapitalize="off"
+                    autoComplete="off"
+                    className="w-full min-w-0 bg-transparent text-xs text-[#eceef2] placeholder:text-[#62697d] focus:outline-none"
+                  />
+                  {listQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setListQuery('')}
+                      className="shrink-0 text-[#697084] transition-colors hover:text-white"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
+                {filteredTemplates.length === 0 ? (
+                  <div className="px-3 py-8 text-center text-xs text-[#697084]">
+                    {t('common.notFound')}
+                  </div>
+                ) : (
+                  filteredTemplates.map((tpl) => {
+                    const active = tpl.id === activeProfile?.id;
+                    const count = nodes.filter((n) => n.template_id === tpl.id).length;
+                    return (
+                      <button
+                        key={tpl.id}
+                        type="button"
+                        onClick={() => requestSwitchProfile(tpl.id)}
+                        className={`flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all ${
+                          active
+                            ? 'border-indigo-400/35 bg-indigo-500/[0.12]'
+                            : 'border-transparent hover:bg-white/[0.04]'
+                        }`}
+                      >
+                        <ProfileIcon format={tpl.format} />
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span
+                              className={`truncate text-[12.5px] font-medium ${
+                                active ? 'text-white' : 'text-[#d1d5db]'
+                              }`}
+                            >
+                              {tpl.name}
+                            </span>
+                            {active && isDirty && (
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+                            )}
+                          </div>
+                          <div className="mt-0.5 flex items-center justify-between text-[10.5px] text-[#7e8599] tabular-nums">
+                            <span>{t('profiles.nodesCount', { count })}</span>
+                            <span>{formatRelativeTime(tpl.updated_at, locale)}</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                )}
+              </div>
             </aside>
           )}
 
           {/* Center + M2 Right Column */}
           {activeProfile && (
-            <div className="flex min-w-0 flex-1 flex-col gap-4 xl:flex-row">
+            <div className={`flex min-w-0 flex-1 flex-col gap-4 xl:flex-row ${fullscreen ? 'min-h-0 h-full' : 'w-full'}`}>
               {/* Editor Surface */}
-              <div className="flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21]">
+              <div
+                className={`flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21] ${
+                  fullscreen
+                    ? 'min-h-0 h-full'
+                    : 'h-[540px] md:h-[calc(100vh-176px)] md:min-h-[460px]'
+                }`}
+              >
                 {/* Editor Top Bar */}
                 <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
                   <div className="flex min-w-0 items-center gap-3">
@@ -484,7 +534,7 @@ export function ProfilesPage({
                 </div>
 
                 {/* CodeMirror (Monospace strictly here!) */}
-                <div className="flex-1 bg-[#11141b]">
+                <div className="min-h-0 flex-1 overflow-hidden bg-[#11141b] [&>.cm-theme]:h-full">
                   <CodeEditor
                     value={body}
                     onChange={setBody}

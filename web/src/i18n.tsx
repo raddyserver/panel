@@ -228,6 +228,7 @@ const ru = {
   // ProfilesPage
   'profiles.title': 'Профили конфигов',
   'profiles.newProfile': 'Новый профиль',
+  'profiles.searchPlaceholder': 'Поиск профиля...',
   'profiles.emptyTitle': 'Профилей пока нет',
   'profiles.emptyDesc': 'Создайте первый шаблон Raddyfile или JSON и назначьте его нодам.',
   'profiles.readyToEdit': 'Готов к редактированию',
@@ -566,6 +567,7 @@ const en: Record<TranslationKey, string> = {
   // ProfilesPage
   'profiles.title': 'Config profiles',
   'profiles.newProfile': 'New profile',
+  'profiles.searchPlaceholder': 'Filter profiles...',
   'profiles.emptyTitle': 'No profiles yet',
   'profiles.emptyDesc': 'Create your first Raddyfile or JSON template and assign it to nodes.',
   'profiles.readyToEdit': 'Ready to edit',
