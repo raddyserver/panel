@@ -395,23 +395,26 @@ export function HomePage({
 
                     <div
                       title="CPU · RAM"
-                      className="w-[82px] shrink-0 text-right tabular-nums"
+                      className="grid w-[92px] shrink-0 grid-cols-2 gap-2 tabular-nums"
                     >
-                      <div className="text-[11.5px] text-[#c8cdd8]">
-                        {cpu != null ? (
-                          <AnimatedNumber value={cpu} format={(v) => `${Math.round(v)}%`} />
-                        ) : (
-                          '—'
-                        )}{' '}
-                        <span className="text-[#4b5263]">·</span>{' '}
-                        {memPct != null ? (
-                          <AnimatedNumber value={memPct} format={(v) => `${Math.round(v)}%`} />
-                        ) : (
-                          '—'
-                        )}
-                      </div>
-                      <div className="mt-1.5 grid grid-cols-2 gap-1">
+                      <div className="flex flex-col items-center gap-1.5">
+                        <span className="text-[11.5px] leading-none text-[#c8cdd8]">
+                          {cpu != null ? (
+                            <AnimatedNumber value={cpu} format={(v) => `${Math.round(v)}%`} />
+                          ) : (
+                            '—'
+                          )}
+                        </span>
                         <ProgressBar value={cpu ?? 0} color="indigo" />
+                      </div>
+                      <div className="flex flex-col items-center gap-1.5">
+                        <span className="text-[11.5px] leading-none text-[#c8cdd8]">
+                          {memPct != null ? (
+                            <AnimatedNumber value={memPct} format={(v) => `${Math.round(v)}%`} />
+                          ) : (
+                            '—'
+                          )}
+                        </span>
                         <ProgressBar value={memPct ?? 0} color="emerald" />
                       </div>
                     </div>
