@@ -2064,7 +2064,8 @@ pub(crate) async fn push_certificate_to_nodes(
                             .and_then(|v| v.as_bool())
                             .unwrap_or(false);
                         let err_msg = deploy_val
-                            .get("error")
+                            .pointer("/result/error")
+                            .or_else(|| deploy_val.get("error"))
                             .and_then(|v| v.as_str())
                             .map(ToOwned::to_owned);
                         if ok {

@@ -1250,50 +1250,56 @@ function CertificateDrawer({
                 const state = nodeStateMap.get(node.id);
                 const flag = regionFlag(node.region);
                 return (
-                  <button
-                    key={node.id}
-                    type="button"
-                    onClick={() => toggleNode(node.id)}
-                    className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-colors ${
-                      checked
-                        ? 'border-indigo-400/30 bg-indigo-500/[0.08]'
-                        : 'border-white/[0.05] bg-white/[0.015] hover:border-white/[0.1] hover:bg-white/[0.03]'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                          checked
-                            ? 'border-indigo-400 bg-indigo-500 text-white'
-                            : 'border-white/15 bg-transparent'
-                        }`}
-                      >
-                        {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                      </span>
-                      <StatusDot status={node.status} />
-                      {flag && <span className="text-sm leading-none">{flag}</span>}
-                      <span className="truncate text-xs font-medium text-white">{node.name}</span>
-                    </div>
+                  <div key={node.id} className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => toggleNode(node.id)}
+                      className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-colors ${
+                        checked
+                          ? 'border-indigo-400/30 bg-indigo-500/[0.08]'
+                          : 'border-white/[0.05] bg-white/[0.015] hover:border-white/[0.1] hover:bg-white/[0.03]'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                            checked
+                              ? 'border-indigo-400 bg-indigo-500 text-white'
+                              : 'border-white/15 bg-transparent'
+                          }`}
+                        >
+                          {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                        </span>
+                        <StatusDot status={node.status} />
+                        {flag && <span className="text-sm leading-none">{flag}</span>}
+                        <span className="truncate text-xs font-medium text-white">{node.name}</span>
+                      </div>
 
-                    {checked && cert?.has_cert && (
-                      <span
-                        title={state?.last_push_error ?? undefined}
-                        className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
-                          state?.last_push_error
-                            ? 'bg-rose-500/15 text-rose-300'
+                      {checked && cert?.has_cert && (
+                        <span
+                          title={state?.last_push_error ?? undefined}
+                          className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
+                            state?.last_push_error
+                              ? 'bg-rose-500/15 text-rose-300'
+                              : state?.synced
+                                ? 'bg-emerald-500/12 text-emerald-300'
+                                : 'bg-amber-500/12 text-amber-300'
+                          }`}
+                        >
+                          {state?.last_push_error
+                            ? t('certs.pushFailedLabel')
                             : state?.synced
-                              ? 'bg-emerald-500/12 text-emerald-300'
-                              : 'bg-amber-500/12 text-amber-300'
-                        }`}
-                      >
-                        {state?.last_push_error
-                          ? t('certs.pushFailedLabel')
-                          : state?.synced
-                            ? t('certs.syncedLabel')
-                            : t('certs.pendingPushLabel')}
-                      </span>
+                              ? t('certs.syncedLabel')
+                              : t('certs.pendingPushLabel')}
+                        </span>
+                      )}
+                    </button>
+                    {checked && state?.last_push_error && (
+                      <div className="rounded-lg border border-rose-500/20 bg-rose-500/[0.06] px-3 py-1.5 text-[11px] text-rose-200/90 break-words">
+                        {state.last_push_error}
+                      </div>
                     )}
-                  </button>
+                  </div>
                 );
               })}
             </div>
