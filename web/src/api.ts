@@ -1,3 +1,7 @@
+import { createDemoApi } from './demoApi';
+
+export const IS_DEMO_MODE = import.meta.env.VITE_DEMO_MODE === 'true';
+
 export interface AuthStatus {
   needs_setup: boolean;
   authenticated: boolean;
@@ -237,7 +241,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-export const api = {
+const realApi = {
   authStatus: () => request<AuthStatus>('/api/v1/auth/status'),
   setup: (username: string, password: string) =>
     request<{ ok: boolean; username: string }>('/api/v1/auth/setup', {
@@ -422,6 +426,10 @@ export const api = {
       results: Array<{ node_id: string; node_name: string; ok: boolean; error: string | null }>;
     }>(`/api/v1/certificates/${id}/push`, { method: 'POST' }),
 };
+
+export type ApiClient = typeof realApi;
+
+export const api: ApiClient = IS_DEMO_MODE ? createDemoApi() : realApi;
 
 export function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return '0 B';

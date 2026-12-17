@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
+  IS_DEMO_MODE,
   api,
   type AcmeProviderRow,
   type AuthStatus,
@@ -25,10 +26,11 @@ function parseHash(): { route: NavRoute; profileId: string | null } {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [seg, id] = raw.split('/');
   if (seg === 'home') return { route: 'home', profileId: null };
+  if (seg === 'nodes') return { route: 'nodes', profileId: null };
   if (seg === 'profiles') return { route: 'profiles', profileId: id || null };
   if (seg === 'files') return { route: 'files', profileId: null };
   if (seg === 'certs') return { route: 'certs', profileId: null };
-  return { route: 'nodes', profileId: null };
+  return { route: IS_DEMO_MODE ? 'home' : 'nodes', profileId: null };
 }
 
 function buildHash(route: NavRoute, profileId: string | null): string {
@@ -233,6 +235,10 @@ export default function App() {
         username={auth.username ?? 'admin'}
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={async () => {
+          if (IS_DEMO_MODE) {
+            notify('ok', 'Demo preview — changes stay in your browser and reset on reload');
+            return;
+          }
           await api.logout();
           await refreshAuth();
         }}
