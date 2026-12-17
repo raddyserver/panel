@@ -515,10 +515,10 @@ export function EditNodeModal({
                 <Copy className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-75" />
               )}
             </button>
-            {shortVersion && (
+            {activeNode.agent_version && (
               <>
                 <span className="text-[#4b5263]">·</span>
-                <span>{shortVersion}</span>
+                <span>{t('editNode.agentVersion', { version: activeNode.agent_version })}</span>
               </>
             )}
             <span className="text-[#4b5263]">·</span>
@@ -762,14 +762,14 @@ export function EditNodeModal({
                   </span>
                 </div>
               </div>
-              <div className="px-4">
-                <div className="text-xs text-[#7e8599]">{t('editNode.agent')}</div>
-                <div className="mt-2 flex items-baseline gap-1.5 whitespace-nowrap">
-                  <span className="text-base font-medium tracking-tight text-white">
-                    {activeNode.agent_version ? `v${activeNode.agent_version}` : '—'}
-                  </span>
-                  <span className="text-xs text-[#697084]">
-                    · {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale)}
+              <div className="min-w-0 px-4">
+                <div className="text-xs text-[#7e8599]">Raddy</div>
+                <div className="mt-2 flex items-baseline whitespace-nowrap">
+                  <span
+                    title={shortVersion ?? undefined}
+                    className="truncate text-[15px] font-medium tracking-tight text-white"
+                  >
+                    {shortVersion ?? '—'}
                   </span>
                 </div>
               </div>
