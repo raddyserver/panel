@@ -32,7 +32,6 @@ import {
   StatusDot,
   btnGhostCls,
   btnPrimaryCls,
-  formatRelativeTime,
   formatUptime,
   regionFlag,
   type ConfirmOptions,
@@ -160,12 +159,6 @@ export function NodesPage({
 
   const editingNode = nodes.find((n) => n.id === editingNodeId) ?? null;
   const fleet = dashboard?.fleet;
-  const latestSeen = useMemo(() => {
-    const times = nodes.map((n) => n.last_seen_at).filter(Boolean) as string[];
-    if (times.length === 0) return null;
-    times.sort();
-    return times[times.length - 1];
-  }, [nodes]);
 
   const openNode = (id: string, tab: NodeDrawerTab = 'overview') => {
     setRowMenuId(null);
@@ -356,29 +349,24 @@ export function NodesPage({
         }
       />
 
-      {/* Locked Summary A: Calm single line */}
+      {/* Locked Summary A: Adaptive centered pill */}
       {fleet && (
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#161922]/85 px-4 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[#98a0b4] tabular-nums">
-            <span className="flex items-center gap-2 font-medium text-[#f3f4f6]">
-              <StatusDot status={fleet.online > 0 ? 'online' : 'unknown'} glow={fleet.online > 0} />
-              {fleet.online} / {fleet.total} нод онлайн
-            </span>
-            <span>
-              <span className="font-medium text-[#f3f4f6]">
-                {(fleet.pool_active_streams || fleet.active_connections).toLocaleString()}
-              </span>{' '}
-              потоков
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="text-emerald-400">↓</span>
-              <span className="text-[#f3f4f6]">{formatBytes(fleet.stream_bytes_in)}</span>
-              <span className="ml-1 text-indigo-400">↑</span>
-              <span className="text-[#f3f4f6]">{formatBytes(fleet.stream_bytes_out)}</span>
-            </span>
-          </div>
-          <span className="text-[11px] text-[#697084] tabular-nums">
-            обновлено {formatRelativeTime(latestSeen)}
+        <div className="mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-5 gap-y-1.5 rounded-2xl border border-white/[0.06] bg-[#161922]/85 px-5 py-2.5 text-xs text-[#98a0b4] tabular-nums">
+          <span className="flex items-center gap-2 font-medium text-[#f3f4f6]">
+            <StatusDot status={fleet.online > 0 ? 'online' : 'unknown'} glow={fleet.online > 0} />
+            {fleet.online} / {fleet.total} нод онлайн
+          </span>
+          <span>
+            <span className="font-medium text-[#f3f4f6]">
+              {(fleet.pool_active_streams || fleet.active_connections).toLocaleString()}
+            </span>{' '}
+            потоков
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="text-emerald-400">↓</span>
+            <span className="text-[#f3f4f6]">{formatBytes(fleet.stream_bytes_in)}</span>
+            <span className="ml-1 text-indigo-400">↑</span>
+            <span className="text-[#f3f4f6]">{formatBytes(fleet.stream_bytes_out)}</span>
           </span>
         </div>
       )}
