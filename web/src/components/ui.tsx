@@ -5,11 +5,11 @@ import {
   Check,
   ChevronDown,
   Copy,
-  FileCode2,
-  FilePenLine,
+  File,
   Globe,
   Loader2,
   Search,
+  Sparkle,
   X,
 } from 'lucide-react';
 
@@ -1128,7 +1128,7 @@ export function ProfileIcon({
       <span
         className={`inline-flex shrink-0 items-center justify-center border border-white/[0.08] bg-white/[0.04] text-[#7e8599] ${box}`}
       >
-        <FilePenLine className={ic} />
+        <File className={ic} />
       </span>
     );
   }
@@ -1136,7 +1136,7 @@ export function ProfileIcon({
     <span
       className={`inline-flex shrink-0 items-center justify-center border border-indigo-400/20 bg-indigo-500/14 text-indigo-300 ${box}`}
     >
-      <FileCode2 className={ic} />
+      <Sparkle className={ic} />
     </span>
   );
 }
