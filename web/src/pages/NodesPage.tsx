@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutGrid,
   MoreHorizontal,
@@ -393,29 +393,7 @@ export function NodesPage({
             )}
           </div>
 
-          <div className="inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#171a21] p-1">
-            {(
-              [
-                ['cards', LayoutGrid, 'Карточки'],
-                ['rows', Rows3, 'Строки'],
-                ['table', Table2, 'Таблица'],
-              ] as const
-            ).map(([id, Icon, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => changeView(id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-all ${
-                  view === id
-                    ? 'bg-white/[0.09] font-medium text-white'
-                    : 'text-[#7e8599] hover:text-[#d1d5db]'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">{label}</span>
-              </button>
-            ))}
-          </div>
+          <ViewSwitcher view={view} onChange={changeView} />
         </div>
       )}
 
@@ -729,6 +707,95 @@ export function NodesPage({
         onConfirm={onConfirm}
         notify={notify}
       />
+    </div>
+  );
+}
+
+function ViewSwitcher({
+  view,
+  onChange,
+}: {
+  view: NodesView;
+  onChange: (next: NodesView) => void;
+}) {
+  const wrapRef = useRef<HTMLDivElement | null>(null);
+  const btnRefs = useRef<Partial<Record<NodesView, HTMLButtonElement | null>>>({});
+  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
+    left: 0,
+    width: 0,
+    ready: false,
+  });
+  const [animate, setAnimate] = useState(false);
+
+  const measure = useCallback(() => {
+    const el = btnRefs.current[view];
+    if (!el) return;
+    setPill((prev) => {
+      if (prev.ready && prev.left === el.offsetLeft && prev.width === el.offsetWidth) return prev;
+      return { left: el.offsetLeft, width: el.offsetWidth, ready: true };
+    });
+  }, [view]);
+
+  useLayoutEffect(() => {
+    measure();
+    if (!animate) {
+      const raf = requestAnimationFrame(() => setAnimate(true));
+      return () => cancelAnimationFrame(raf);
+    }
+  }, [measure, animate]);
+
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    if (!wrap) return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(wrap);
+    window.addEventListener('resize', measure);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [measure]);
+
+  return (
+    <div
+      ref={wrapRef}
+      className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#171a21] p-1"
+    >
+      {pill.ready && (
+        <span
+          aria-hidden="true"
+          style={{
+            width: `${pill.width}px`,
+            transform: `translate3d(${pill.left}px, 0, 0)`,
+            transition: animate
+              ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1)'
+              : 'none',
+          }}
+          className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg bg-white/[0.09] will-change-transform"
+        />
+      )}
+      {(
+        [
+          ['cards', LayoutGrid, 'Карточки'],
+          ['rows', Rows3, 'Строки'],
+          ['table', Table2, 'Таблица'],
+        ] as const
+      ).map(([id, Icon, label]) => (
+        <button
+          key={id}
+          ref={(el) => {
+            btnRefs.current[id] = el;
+          }}
+          type="button"
+          onClick={() => onChange(id)}
+          className={`relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors duration-200 ${
+            view === id ? 'font-medium text-white' : 'text-[#7e8599] hover:text-[#d1d5db]'
+          }`}
+        >
+          <Icon className="h-3.5 w-3.5" />
+          <span className="hidden sm:inline">{label}</span>
+        </button>
+      ))}
     </div>
   );
 }
