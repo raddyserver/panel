@@ -626,7 +626,7 @@ export function NodesPage({
                       )}
                     </div>
 
-                    <div className="min-w-[164px]">
+                    <div className="min-w-[180px]">
                       <span className="block text-[10px] text-[#697084]">
                         {t('nodes.trafficDir')}
                       </span>

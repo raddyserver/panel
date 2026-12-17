@@ -286,8 +286,10 @@ export function formatBytes(bytes: number): string {
 }
 
 export function formatSpeed(bytesPerSec: number): string {
-  if (!bytesPerSec || bytesPerSec <= 0) return '0 B/s';
-  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
-  const i = Math.min(Math.floor(Math.log(bytesPerSec) / Math.log(1024)), units.length - 1);
-  return `${(bytesPerSec / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+  if (!bytesPerSec || bytesPerSec <= 0) return '0 bps';
+  const bits = bytesPerSec * 8;
+  if (bits < 1000) return `${Math.round(bits)} bps`;
+  const units = ['bps', 'Kbps', 'Mbps', 'Gbps', 'Tbps'];
+  const i = Math.max(0, Math.min(Math.floor(Math.log10(bits) / 3), units.length - 1));
+  return `${(bits / 1000 ** i).toFixed(1)} ${units[i]}`;
 }
