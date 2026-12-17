@@ -652,27 +652,41 @@ export function EditNodeModal({
               </div>
             </div>
 
-            {/* Unified 3-column live metrics bar */}
+            {/* Unified 3-column live metrics bar (V1 inline pairs) */}
             <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-3.5 tabular-nums">
-              <div className="px-4" title={`${r?.pool?.active_conns ?? 0} conns`}>
+              <div className="px-4">
                 <div className="text-[11px] text-[#697084]">Потоки</div>
-                <div className="mt-1 text-sm font-medium text-white">
-                  {streams.toLocaleString()}
+                <div className="mt-1 flex items-baseline gap-1.5 whitespace-nowrap">
+                  <span className="text-sm font-medium text-white">
+                    {streams.toLocaleString()}
+                  </span>
+                  <span className="text-[11px] text-[#697084]">
+                    / {r?.pool?.active_conns ?? 0}c
+                  </span>
                 </div>
               </div>
-              <div
-                className="px-4"
-                title={`↓ ${formatBytes(r?.stream?.bytes_in ?? 0)} · ↑ ${formatBytes(r?.stream?.bytes_out ?? 0)}`}
-              >
+              <div className="px-4">
                 <div className="text-[11px] text-[#697084]">Трафик</div>
-                <div className="mt-1 text-sm font-medium text-white">
-                  {formatBytes((r?.stream?.bytes_in ?? 0) + (r?.stream?.bytes_out ?? 0))}
+                <div className="mt-1 flex items-baseline gap-2 whitespace-nowrap text-[13px] font-medium text-white">
+                  <span>
+                    <span className="font-normal text-emerald-400/90">↓</span>
+                    {formatBytes(r?.stream?.bytes_in ?? 0)}
+                  </span>
+                  <span>
+                    <span className="font-normal text-indigo-400/90">↑</span>
+                    {formatBytes(r?.stream?.bytes_out ?? 0)}
+                  </span>
                 </div>
               </div>
               <div className="px-4">
                 <div className="text-[11px] text-[#697084]">Агент</div>
-                <div className="mt-1 text-sm font-medium text-white">
-                  {activeNode.agent_version ? `v${activeNode.agent_version}` : '—'}
+                <div className="mt-1 flex items-baseline gap-1.5 whitespace-nowrap">
+                  <span className="text-sm font-medium text-white">
+                    {activeNode.agent_version ? `v${activeNode.agent_version}` : '—'}
+                  </span>
+                  <span className="text-[11px] text-[#697084]">
+                    · {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
+                  </span>
                 </div>
               </div>
             </div>
