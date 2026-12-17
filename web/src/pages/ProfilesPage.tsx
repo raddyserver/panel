@@ -161,10 +161,6 @@ export function ProfilesPage({
     () => (activeProfile ? nodes.filter((n) => n.template_id === activeProfile.id) : []),
     [nodes, activeProfile],
   );
-  const onlineAttachedNode = useMemo(
-    () => attachedNodes.find((n) => n.status === 'online') ?? null,
-    [attachedNodes],
-  );
 
   const orderedVarEntries = useMemo(() => {
     const map = new Map<string, string | null>();
@@ -243,34 +239,30 @@ export function ProfilesPage({
     return () => window.removeEventListener('keydown', onKey);
   }, [activeProfile, busy, handleSave]);
 
-  const handleValidateOnNode = async () => {
-    if (!onlineAttachedNode) {
-      notify('err', t('profiles.attachOnlineToValidate'));
-      return;
-    }
-    if (isDirty) {
-      const saved = await handleSave();
-      if (!saved) return;
-    }
+  const handleValidateLocal = async () => {
     setBusy('validate');
     try {
-      const res = await api.validateNode(onlineAttachedNode.id);
-      if (res.result.ok) {
-        const msg = res.result.stdout.trim() || t('profiles.validDefaultMsg');
-        setStatusLine({
-          kind: 'ok',
-          text: `${new Date().toLocaleTimeString()} · [${onlineAttachedNode.name}] ${msg}`,
-        });
-        notify('ok', t('profiles.validateOkToast', { name: onlineAttachedNode.name }));
+      const default_vars: Record<string, string> = {};
+      for (const row of varsList) {
+        if (row.key.trim()) default_vars[row.key.trim()] = row.value;
+      }
+      const res = await api.validateTemplate({ format, body, default_vars });
+      const time = new Date().toLocaleTimeString();
+      const unresolvedSuffix =
+        res.unresolved_vars.length > 0
+          ? ` (${t('profiles.validateUnresolved', { vars: res.unresolved_vars.join(', ') })})`
+          : '';
+
+      if (res.ok) {
+        const msg = (res.stdout || t('profiles.validDefaultMsg')) + unresolvedSuffix;
+        setStatusLine({ kind: 'ok', text: `${time} · ${msg}` });
+        notify('ok', t('profiles.validateLocalOk'));
       } else {
         const msg =
-          [res.result.stderr, res.result.error].filter(Boolean).join(' ').trim() ||
-          t('editNode.invalidToast');
-        setStatusLine({
-          kind: 'err',
-          text: `${new Date().toLocaleTimeString()} · [${onlineAttachedNode.name}] ${msg}`,
-        });
-        notify('err', t('profiles.validateErrToast', { name: onlineAttachedNode.name }));
+          ([res.error, res.stderr].filter(Boolean)[0] || t('editNode.invalidToast')) +
+          unresolvedSuffix;
+        setStatusLine({ kind: 'err', text: `${time} · ${msg}` });
+        notify('err', t('profiles.validateLocalErr'));
       }
     } catch (e) {
       const errMsg = (e as Error).message;
@@ -491,13 +483,9 @@ export function ProfilesPage({
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
-                    disabled={busy !== null || !onlineAttachedNode}
-                    onClick={() => void handleValidateOnNode()}
-                    title={
-                      onlineAttachedNode
-                        ? t('profiles.validateOnNodeTitle', { name: onlineAttachedNode.name })
-                        : t('profiles.attachOnlineToValidate')
-                    }
+                    disabled={busy !== null}
+                    onClick={() => void handleValidateLocal()}
+                    title={t('profiles.validateLocalTitle')}
                     className={`${btnGhostCls} !px-3 !py-1.5`}
                   >
                     {busy === 'validate' ? (

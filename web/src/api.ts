@@ -318,6 +318,21 @@ export const api = {
     }),
   deleteTemplate: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/templates/${id}`, { method: 'DELETE' }),
+  validateTemplate: (payload: {
+    format: 'caddyfile' | 'json';
+    body: string;
+    default_vars: Record<string, string>;
+  }) =>
+    request<{
+      ok: boolean;
+      unresolved_vars: string[];
+      stdout: string;
+      stderr: string;
+      error: string | null;
+    }>('/api/v1/templates/validate', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   deployTemplate: (id: string) =>
     request<{
       deployed: number;

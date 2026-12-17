@@ -24,7 +24,8 @@ use crate::{
         AcmeProviderRow, AuditRow, CertificateRow, CreateAcmeProviderReq, CreateCertificateReq,
         CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeCertificateRow,
         NodeRow, RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq,
-        UpdateNodeReq, UpsertFileReq, UpsertTemplateReq, VerifyCloudflareTokenReq,
+        UpdateNodeReq, UpsertFileReq, UpsertTemplateReq, ValidateTemplateReq,
+        VerifyCloudflareTokenReq,
     },
     poller::poll_one_node,
     template::{render_config, sha256_str},
@@ -100,6 +101,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/templates",
             get(list_templates).post(create_template),
         )
+        .route("/api/v1/templates/validate", post(validate_template_local))
         .route(
             "/api/v1/templates/{id}",
             get(get_template)
@@ -1248,6 +1250,165 @@ async fn delete_template(
     )
     .await;
     Ok(Json(json!({ "ok": true })))
+}
+
+/// Validates a profile draft locally on the panel using the local `raddy validate` binary,
+/// staging managed files & issued certificates into a temporary directory so paths resolve cleanly.
+async fn validate_template_local(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Json(req): Json<ValidateTemplateReq>,
+) -> ApiResult<Json<Value>> {
+    let rendered = render_config(
+        &req.body,
+        "preview-node",
+        "127.0.0.1",
+        "eu",
+        Some(&req.default_vars),
+        &json!({}),
+    );
+
+    if req.format == "json"
+        && let Err(err) = serde_json::from_str::<Value>(&rendered.rendered)
+    {
+        return Ok(Json(json!({
+            "ok": false,
+            "unresolved_vars": rendered.unresolved,
+            "stdout": "",
+            "stderr": format!("invalid JSON: {err}"),
+            "error": format!("invalid JSON: {err}"),
+        })));
+    }
+
+    let tmp_dir = std::env::temp_dir().join(format!("raddy-panel-validate-{}", Uuid::new_v4()));
+    let managed_dir = tmp_dir.join("managed");
+    if let Err(err) = tokio::fs::create_dir_all(&managed_dir).await {
+        return Err(ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not create validation temp dir: {err}"),
+        ));
+    }
+
+    let result = async {
+        // Stage managed files so directives like `remote_ip_file managed/...` validate accurately.
+        let files: Vec<ManagedFileRow> = sqlx::query_as("SELECT * FROM managed_files")
+            .fetch_all(&state.db)
+            .await?;
+        for f in files {
+            if validate_rel_path(&f.rel_path).is_err() {
+                continue;
+            }
+            let target = managed_dir.join(&f.rel_path);
+            if let Some(parent) = target.parent() {
+                let _ = tokio::fs::create_dir_all(parent).await;
+            }
+            let _ = tokio::fs::write(&target, f.content.as_bytes()).await;
+        }
+
+        // Stage issued certificates so directives like `tls managed/certs/X.crt managed/certs/X.key` validate.
+        let certs: Vec<CertificateRow> = sqlx::query_as(
+            "SELECT * FROM certificates WHERE cert_pem IS NOT NULL AND key_pem_enc IS NOT NULL",
+        )
+        .fetch_all(&state.db)
+        .await?;
+        if !certs.is_empty() {
+            let certs_dir = managed_dir.join("certs");
+            let _ = tokio::fs::create_dir_all(&certs_dir).await;
+            for c in certs {
+                if let (Some(cert_pem), Some(key_enc)) = (c.cert_pem, c.key_pem_enc)
+                    && let Ok(key_pem) = state.cipher.decrypt(&key_enc)
+                {
+                    let _ = tokio::fs::write(certs_dir.join(format!("{}.crt", c.name)), cert_pem).await;
+                    let key_path = certs_dir.join(format!("{}.key", c.name));
+                    let _ = tokio::fs::write(&key_path, key_pem).await;
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _ = tokio::fs::set_permissions(
+                            &key_path,
+                            std::fs::Permissions::from_mode(0o600),
+                        )
+                        .await;
+                    }
+                }
+            }
+        }
+
+        let filename = if req.format == "json" {
+            "raddy.json"
+        } else {
+            "Raddyfile"
+        };
+        let cfg_path = tmp_dir.join(filename);
+        tokio::fs::write(&cfg_path, rendered.rendered.as_bytes())
+            .await
+            .map_err(|e| {
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not write temporary config: {e}"),
+                )
+            })?;
+
+        let bin = resolve_raddy_bin(&state.config.raddy_bin);
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            tokio::process::Command::new(&bin)
+                .args(["validate", "--config"])
+                .arg(&cfg_path)
+                .current_dir(&tmp_dir)
+                .output(),
+        )
+        .await
+        .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "raddy validate timed out".into()))?
+        .map_err(|e| {
+            ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("could not execute local raddy binary ({bin}): {e}"),
+            )
+        })?;
+
+        let tmp_prefix = format!("{}/", tmp_dir.display());
+        let clean = |bytes: &[u8]| {
+            String::from_utf8_lossy(bytes)
+                .replace(&tmp_prefix, "")
+                .trim()
+                .to_owned()
+        };
+        let stdout = clean(&output.stdout);
+        let stderr = clean(&output.stderr);
+        let ok = output.status.success();
+        let error = (!ok).then(|| {
+            if !stderr.is_empty() {
+                stderr.clone()
+            } else if !stdout.is_empty() {
+                stdout.clone()
+            } else {
+                format!("raddy validate exited with {}", output.status)
+            }
+        });
+
+        Ok::<Value, ApiError>(json!({
+            "ok": ok,
+            "unresolved_vars": rendered.unresolved,
+            "stdout": stdout,
+            "stderr": stderr,
+            "error": error,
+        }))
+    }
+    .await;
+
+    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+    Ok(Json(result?))
+}
+
+fn resolve_raddy_bin(configured: &str) -> String {
+    if configured.contains('/') {
+        return configured.to_owned();
+    }
+    if std::path::Path::new("/usr/local/bin/raddy").exists() && configured == "raddy" {
+        return "/usr/local/bin/raddy".to_owned();
+    }
+    configured.to_owned()
 }
 
 /// Rolling sequential deploy across all enabled nodes using a given template.

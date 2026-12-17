@@ -143,6 +143,15 @@ pub struct UpsertTemplateReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ValidateTemplateReq {
+    #[serde(default = "default_format")]
+    pub format: String,
+    pub body: String,
+    #[serde(default = "default_empty_obj")]
+    pub default_vars: Value,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct UpsertFileReq {
     pub name: String,
     pub rel_path: String,

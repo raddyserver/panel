@@ -40,4 +40,8 @@ pub struct PanelConfig {
     /// Historical node_metrics retention window in days.
     #[arg(long, env = "METRICS_RETENTION_DAYS", default_value_t = 14)]
     pub metrics_retention_days: i64,
+
+    /// Path to local `raddy` binary used to validate config profiles directly on the panel.
+    #[arg(long, env = "RADDY_BIN", default_value = "raddy")]
+    pub raddy_bin: String,
 }
