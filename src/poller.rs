@@ -1,6 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
+use chrono::{DateTime, Utc};
 use futures_util::stream::{self, StreamExt};
+use serde_json::Value;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
@@ -55,6 +57,14 @@ pub fn spawn_poller(state: Arc<AppState>) {
 }
 
 pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i32) {
+    let prev: Option<(Option<DateTime<Utc>>, Option<Value>)> =
+        sqlx::query_as("SELECT last_seen_at, last_metrics FROM nodes WHERE id = $1")
+            .bind(node_id)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten();
+
     match state.agent.metrics(host, port).await {
         Ok(metrics) => {
             let status = if metrics.raddy_healthy {
@@ -62,7 +72,10 @@ pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i3
             } else {
                 "degraded"
             };
-            let payload = serde_json::to_value(&metrics).unwrap_or_default();
+            let now = Utc::now();
+            let mut payload = serde_json::to_value(&metrics).unwrap_or_default();
+            inject_stream_rates(&mut payload, prev, now);
+
             let res = sqlx::query(
                 "UPDATE nodes
                  SET status = $2,
@@ -71,7 +84,7 @@ pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i3
                      agent_version = $5,
                      active_config_sha256 = $6,
                      last_error = NULL,
-                     last_seen_at = NOW(),
+                     last_seen_at = $8,
                      last_metrics = $7,
                      updated_at = NOW()
                  WHERE id = $1",
@@ -83,6 +96,7 @@ pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i3
             .bind(&metrics.agent_version)
             .bind(&metrics.active_config_sha256)
             .bind(&payload)
+            .bind(now)
             .execute(&state.db)
             .await;
 
@@ -117,4 +131,55 @@ pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i3
             .await;
         }
     }
+}
+
+/// Computes live ingress/egress bytes/sec from consecutive cumulative Raddy stream counters.
+fn inject_stream_rates(
+    payload: &mut Value,
+    prev: Option<(Option<DateTime<Utc>>, Option<Value>)>,
+    now: DateTime<Utc>,
+) {
+    let Some(cur_stream) = payload
+        .get_mut("raddy")
+        .and_then(Value::as_object_mut)
+        .and_then(|r| r.get_mut("stream"))
+        .and_then(Value::as_object_mut)
+    else {
+        return;
+    };
+
+    let cur_in = cur_stream.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
+    let cur_out = cur_stream.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
+
+    let mut bps_in = 0u64;
+    let mut bps_out = 0u64;
+
+    if let Some((Some(prev_ts), Some(prev_metrics))) = prev
+        && let Some(prev_stream) = prev_metrics.get("raddy").and_then(|r| r.get("stream"))
+    {
+        let elapsed_secs = (now - prev_ts).num_milliseconds() as f64 / 1000.0;
+        if elapsed_secs >= 0.5 && elapsed_secs <= 300.0 {
+            let prev_in = prev_stream.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
+            let prev_out = prev_stream.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
+            if cur_in >= prev_in {
+                bps_in = ((cur_in - prev_in) as f64 / elapsed_secs).round() as u64;
+            }
+            if cur_out >= prev_out {
+                bps_out = ((cur_out - prev_out) as f64 / elapsed_secs).round() as u64;
+            }
+        } else if elapsed_secs < 0.5 {
+            // Preserve previous rate on rapid manual refresh clicks
+            bps_in = prev_stream
+                .get("bytes_in_per_sec")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            bps_out = prev_stream
+                .get("bytes_out_per_sec")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+        }
+    }
+
+    cur_stream.insert("bytes_in_per_sec".into(), Value::from(bps_in));
+    cur_stream.insert("bytes_out_per_sec".into(), Value::from(bps_out));
 }

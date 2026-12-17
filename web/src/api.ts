@@ -62,6 +62,8 @@ export interface NodeRow {
         connections: number;
         bytes_in: number;
         bytes_out: number;
+        bytes_in_per_sec?: number;
+        bytes_out_per_sec?: number;
       };
       reloads?: { ok: number; error: number };
       waf_blocked_total?: number;
@@ -137,6 +139,8 @@ export interface DashboardData {
     pool_waiters: number;
     stream_bytes_in: number;
     stream_bytes_out: number;
+    stream_bps_in?: number;
+    stream_bps_out?: number;
   };
   expiring_certs: Array<{
     node_id: string;
@@ -279,4 +283,11 @@ export function formatBytes(bytes: number): string {
   const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB'];
   const i = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1);
   return `${(bytes / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
+}
+
+export function formatSpeed(bytesPerSec: number): string {
+  if (!bytesPerSec || bytesPerSec <= 0) return '0 B/s';
+  const units = ['B/s', 'KB/s', 'MB/s', 'GB/s'];
+  const i = Math.min(Math.floor(Math.log(bytesPerSec) / Math.log(1024)), units.length - 1);
+  return `${(bytesPerSec / 1024 ** i).toFixed(i === 0 ? 0 : 1)} ${units[i]}`;
 }

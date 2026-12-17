@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowRight, Plus } from 'lucide-react';
 import {
   api,
-  formatBytes,
+  formatSpeed,
   type DashboardData,
   type ManagedFileRow,
   type NodeRow,
@@ -121,8 +121,8 @@ export function HomePage({
         />
         <MetricTile
           label={t('home.traffic')}
-          value={formatBytes(fleet.stream_bytes_in + fleet.stream_bytes_out)}
-          hint={`↓ ${formatBytes(fleet.stream_bytes_in)} · ↑ ${formatBytes(fleet.stream_bytes_out)}`}
+          value={formatSpeed((fleet.stream_bps_in ?? 0) + (fleet.stream_bps_out ?? 0))}
+          hint={`↓ ${formatSpeed(fleet.stream_bps_in ?? 0)} · ↑ ${formatSpeed(fleet.stream_bps_out ?? 0)}`}
           onClick={() => onNavigate('nodes')}
         />
         <MetricTile

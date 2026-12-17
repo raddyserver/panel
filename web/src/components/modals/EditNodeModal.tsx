@@ -21,6 +21,7 @@ import {
 import {
   api,
   formatBytes,
+  formatSpeed,
   type DeployResult,
   type ManagedFileRow,
   type NodeRow,
@@ -737,16 +738,24 @@ export function EditNodeModal({
             </div>
 
             {/* Unified 3-column live metrics bar (V1 inline pairs) */}
-            <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1.85fr)_minmax(0,1.05fr)] divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-4 tabular-nums">
+            <div className="grid grid-cols-[minmax(0,0.9fr)_minmax(0,1.95fr)_minmax(0,1.05fr)] divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-4 tabular-nums">
               <div className="min-w-0 px-4">
                 <div className="text-xs text-[#7e8599]">{t('editNode.streams')}</div>
                 <div className="mt-2 flex items-baseline gap-1.5 whitespace-nowrap">
                   <span className="text-base font-medium tracking-tight text-white">
                     {streams.toLocaleString()}
                   </span>
-                  <span className="truncate text-xs text-[#697084]">
-                    / {r?.pool?.active_conns ?? 0}c
-                  </span>
+                  {((r?.pool?.waiters ?? 0) > 0 || (r?.pool?.active_conns ?? 0) > 0) && (
+                    <span
+                      className={`truncate text-xs ${
+                        (r?.pool?.waiters ?? 0) > 0 ? 'text-amber-300' : 'text-[#697084]'
+                      }`}
+                    >
+                      {(r?.pool?.waiters ?? 0) > 0
+                        ? `+${r?.pool?.waiters}w`
+                        : `/ ${r?.pool?.active_conns}c`}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="min-w-0 px-4">
@@ -754,11 +763,15 @@ export function EditNodeModal({
                 <div className="mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-0.5 text-[14.5px] font-medium tracking-tight text-white">
                   <span className="whitespace-nowrap">
                     <span className="font-normal text-emerald-400/90">↓</span>
-                    {formatBytes(r?.stream?.bytes_in ?? 0)}
+                    {formatSpeed(
+                      activeNode.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0,
+                    )}
                   </span>
                   <span className="whitespace-nowrap">
                     <span className="font-normal text-indigo-400/90">↑</span>
-                    {formatBytes(r?.stream?.bytes_out ?? 0)}
+                    {formatSpeed(
+                      activeNode.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0,
+                    )}
                   </span>
                 </div>
               </div>

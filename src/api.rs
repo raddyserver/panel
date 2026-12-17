@@ -261,6 +261,8 @@ async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiRe
     let mut total_pool_waiters = 0i64;
     let mut total_stream_bytes_in = 0u64;
     let mut total_stream_bytes_out = 0u64;
+    let mut total_stream_bps_in = 0u64;
+    let mut total_stream_bps_out = 0u64;
     let mut expiring_certs = Vec::new();
 
     for n in &nodes {
@@ -292,6 +294,12 @@ async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiRe
             if let Some(st) = raddy.get("stream") {
                 total_stream_bytes_in += st.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
                 total_stream_bytes_out += st.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
+                if n.status == "online" {
+                    total_stream_bps_in +=
+                        st.get("bytes_in_per_sec").and_then(Value::as_u64).unwrap_or(0);
+                    total_stream_bps_out +=
+                        st.get("bytes_out_per_sec").and_then(Value::as_u64).unwrap_or(0);
+                }
             }
             if let Some(certs) = raddy.get("cert_expiry_seconds").and_then(Value::as_object) {
                 for (host, secs) in certs {
@@ -322,6 +330,8 @@ async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiRe
             "pool_waiters": total_pool_waiters,
             "stream_bytes_in": total_stream_bytes_in,
             "stream_bytes_out": total_stream_bytes_out,
+            "stream_bps_in": total_stream_bps_in,
+            "stream_bps_out": total_stream_bps_out,
         },
         "expiring_certs": expiring_certs,
         "recent_audit": recent_audit,

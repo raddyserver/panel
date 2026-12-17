@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import {
   api,
-  formatBytes,
+  formatSpeed,
   type DashboardData,
   type ManagedFileRow,
   type NodeRow,
@@ -212,8 +212,8 @@ export function NodesPage({
       (r?.active_connections?.websocket ?? 0);
     const poolConns = r?.pool?.active_conns ?? 0;
     const poolWaiters = r?.pool?.waiters ?? 0;
-    const bytesIn = r?.stream?.bytes_in ?? 0;
-    const bytesOut = r?.stream?.bytes_out ?? 0;
+    const bpsIn = node.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0;
+    const bpsOut = node.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0;
     const profileName = node.template_id
       ? (tplById.get(node.template_id) ?? '—')
       : t('nodes.customProfile');
@@ -227,8 +227,8 @@ export function NodesPage({
       streams: streams || conns,
       poolConns,
       poolWaiters,
-      bytesIn,
-      bytesOut,
+      bpsIn,
+      bpsOut,
       profileName,
       version,
       uptime,
@@ -370,9 +370,9 @@ export function NodesPage({
           </span>
           <span className="flex items-center gap-1.5">
             <span className="text-emerald-400">↓</span>
-            <span className="text-[#f3f4f6]">{formatBytes(fleet.stream_bytes_in)}</span>
+            <span className="text-[#f3f4f6]">{formatSpeed(fleet.stream_bps_in ?? 0)}</span>
             <span className="ml-1 text-indigo-400">↑</span>
-            <span className="text-[#f3f4f6]">{formatBytes(fleet.stream_bytes_out)}</span>
+            <span className="text-[#f3f4f6]">{formatSpeed(fleet.stream_bps_out ?? 0)}</span>
           </span>
         </div>
       )}
@@ -456,22 +456,24 @@ export function NodesPage({
                         <span className="text-base font-medium text-[#f3f4f6]">
                           {m.streams.toLocaleString()}
                         </span>
-                        <span
-                          className={`text-[11px] ${
-                            m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
-                          }`}
-                        >
-                          {m.poolWaiters > 0 ? `${m.poolWaiters} wait` : `${m.poolConns} conns`}
-                        </span>
+                        {(m.poolWaiters > 0 || m.poolConns > 0) && (
+                          <span
+                            className={`text-[11px] ${
+                              m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
+                            }`}
+                          >
+                            {m.poolWaiters > 0 ? `${m.poolWaiters} wait` : `${m.poolConns} conns`}
+                          </span>
+                        )}
                       </div>
                     </div>
                     <div>
                       <div className="text-[11px] text-[#697084]">{t('nodes.trafficDir')}</div>
                       <div className="mt-0.5 text-[13px] text-[#dce0ea]">
                         <span className="text-emerald-400/90">↓</span>
-                        {formatBytes(m.bytesIn)} <span className="text-[#5c6378]">/</span>{' '}
+                        {formatSpeed(m.bpsIn)} <span className="text-[#5c6378]">/</span>{' '}
                         <span className="text-indigo-400/90">↑</span>
-                        {formatBytes(m.bytesOut)}
+                        {formatSpeed(m.bpsOut)}
                       </div>
                     </div>
                   </div>
@@ -552,24 +554,26 @@ export function NodesPage({
                       <span className="font-medium text-[#f3f4f6]">
                         {m.streams.toLocaleString()}
                       </span>
-                      <span
-                        className={`ml-1.5 text-[10.5px] ${
-                          m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
-                        }`}
-                      >
-                        {m.poolWaiters > 0 ? `+${m.poolWaiters}w` : `${m.poolConns}c`}
-                      </span>
+                      {(m.poolWaiters > 0 || m.poolConns > 0) && (
+                        <span
+                          className={`ml-1.5 text-[10.5px] ${
+                            m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
+                          }`}
+                        >
+                          {m.poolWaiters > 0 ? `+${m.poolWaiters}w` : `${m.poolConns}c`}
+                        </span>
+                      )}
                     </div>
 
-                    <div className="min-w-[156px]">
+                    <div className="min-w-[164px]">
                       <span className="block text-[10px] text-[#697084]">
                         {t('nodes.trafficDir')}
                       </span>
                       <span className="text-[#dce0ea]">
                         <span className="text-emerald-400/90">↓</span>
-                        {formatBytes(m.bytesIn)} <span className="text-[#5c6378]">/</span>{' '}
+                        {formatSpeed(m.bpsIn)} <span className="text-[#5c6378]">/</span>{' '}
                         <span className="text-indigo-400/90">↑</span>
-                        {formatBytes(m.bytesOut)}
+                        {formatSpeed(m.bpsOut)}
                       </span>
                     </div>
 
@@ -653,19 +657,21 @@ export function NodesPage({
                     </td>
                     <td className="px-4 py-3.5 text-right">
                       <div className="font-medium text-[#f3f4f6]">{m.streams.toLocaleString()}</div>
-                      <div
-                        className={`mt-0.5 text-[11px] ${
-                          m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
-                        }`}
-                      >
-                        {m.poolWaiters > 0 ? `${m.poolWaiters} wait` : `${m.poolConns} conns`}
-                      </div>
+                      {(m.poolWaiters > 0 || m.poolConns > 0) && (
+                        <div
+                          className={`mt-0.5 text-[11px] ${
+                            m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
+                          }`}
+                        >
+                          {m.poolWaiters > 0 ? `${m.poolWaiters} wait` : `${m.poolConns} conns`}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3.5 text-right text-xs text-[#dce0ea]">
                       <span className="text-emerald-400/90">↓</span>
-                      {formatBytes(m.bytesIn)} <span className="text-[#5c6378]">/</span>{' '}
+                      {formatSpeed(m.bpsIn)} <span className="text-[#5c6378]">/</span>{' '}
                       <span className="text-indigo-400/90">↑</span>
-                      {formatBytes(m.bytesOut)}
+                      {formatSpeed(m.bpsOut)}
                     </td>
                     <td className="px-4 py-3.5 text-right">
                       <div className="text-xs text-[#d1d5db]">
