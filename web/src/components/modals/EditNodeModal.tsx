@@ -416,12 +416,12 @@ export function EditNodeModal({
           >
             {flag ? <span>{flag}</span> : <Server className="h-5 w-5 text-[#8b93a7]" />}
             <span
-              className={`absolute right-0 bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#161922] ${
+              className={`absolute right-0 bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[#161922] ${
                 activeNode.status === 'online'
-                  ? 'bg-emerald-500/80'
+                  ? 'bg-emerald-400/95'
                   : activeNode.status === 'offline'
-                    ? 'bg-rose-400/80'
-                    : 'bg-amber-400/80'
+                    ? 'bg-rose-400/95'
+                    : 'bg-amber-400/95'
               }`}
             />
           </div>
