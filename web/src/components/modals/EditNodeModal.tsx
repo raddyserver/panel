@@ -44,7 +44,53 @@ import {
 } from '../ui';
 
 export type NodeDrawerTab = 'overview' | 'config';
-type CodeViewMode = 'rendered' | 'override';
+
+function flattenVars(
+  obj: unknown,
+  prefix: string,
+  out: Map<string, string>,
+) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      flattenVars(v, key, out);
+    } else if (v !== undefined && v !== null) {
+      out.set(key, typeof v === 'string' ? v : JSON.stringify(v));
+    }
+  }
+}
+
+function renderTemplateLive(
+  raw: string,
+  nodeName: string,
+  nodeHost: string,
+  nodeRegion: string,
+  defaultVars: Record<string, unknown> | undefined,
+  nodeVars: Array<{ key: string; value: string }>,
+): { rendered: string; unresolved: string[] } {
+  const vars = new Map<string, string>();
+  vars.set('node.name', nodeName);
+  vars.set('node.host', nodeHost);
+  vars.set('node.region', nodeRegion);
+  if (defaultVars) flattenVars(defaultVars, '', vars);
+  for (const row of nodeVars) {
+    const k = row.key.trim();
+    if (k) vars.set(k, row.value);
+  }
+
+  const unresolvedSet = new Set<string>();
+  const rendered = raw.replace(/\{\{([\s\S]*?)\}\}/g, (full, expr: string) => {
+    const key = expr.trim();
+    if (!key) return full;
+    const val = vars.get(key);
+    if (val !== undefined) return val;
+    unresolvedSet.add(key);
+    return full;
+  });
+
+  return { rendered, unresolved: Array.from(unresolvedSet).sort() };
+}
 
 const fieldCls =
   'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
@@ -75,7 +121,6 @@ export function EditNodeModal({
   const activeNode = node ?? lastNodeRef.current;
 
   const [tab, setTab] = useState<NodeDrawerTab>(initialTab);
-  const [codeMode, setCodeMode] = useState<CodeViewMode>('rendered');
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
 
   const [name, setName] = useState('');
@@ -88,11 +133,6 @@ export function EditNodeModal({
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
   const [baselineSig, setBaselineSig] = useState('');
 
-  const [preview, setPreview] = useState<{
-    rendered: string;
-    unresolved_vars: string[];
-    sha256: string;
-  } | null>(null);
   const [cpuSeries, setCpuSeries] = useState<number[]>([]);
   const [memSeries, setMemSeries] = useState<number[]>([]);
 
@@ -100,7 +140,6 @@ export function EditNodeModal({
   const [rotatedEnv, setRotatedEnv] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedAddr, setCopiedAddr] = useState(false);
-  const [copiedPreview, setCopiedPreview] = useState(false);
 
   const makeSig = (
     n: string,
@@ -118,7 +157,7 @@ export function EditNodeModal({
       p: Number(p),
       r: r.trim(),
       t,
-      ov: ov.trim(),
+      ov: t ? '' : ov.trim(),
       v: v.filter((x) => x.key.trim()).map((x) => [x.key.trim(), x.value]),
       f: [...f].sort(),
     });
@@ -135,11 +174,13 @@ export function EditNodeModal({
       value: typeof value === 'string' ? value : JSON.stringify(value),
     }));
     const fids = src.file_ids ?? [];
+    const hasCustomOverride = Boolean(src.override_body?.trim());
+    const effectiveTemplateId = hasCustomOverride ? '' : (src.template_id ?? '');
     setName(src.name);
     setHost(src.host);
     setPort(src.agent_port);
     setRegion(src.region ?? '');
-    setTemplateId(src.template_id ?? '');
+    setTemplateId(effectiveTemplateId);
     setOverrideBody(src.override_body ?? '');
     setVarsList(vars);
     setAttachedFiles(fids);
@@ -149,7 +190,7 @@ export function EditNodeModal({
         src.host,
         src.agent_port,
         src.region ?? '',
-        src.template_id ?? '',
+        effectiveTemplateId,
         src.override_body ?? '',
         vars,
         fids,
@@ -158,9 +199,8 @@ export function EditNodeModal({
   }, []);
 
   const fetchSecondaryData = useCallback(async (nodeId: string, updateFilesBaseline: boolean) => {
-    const [detailRes, previewRes, metricsRes] = await Promise.allSettled([
+    const [detailRes, metricsRes] = await Promise.allSettled([
       api.getNode(nodeId),
-      api.renderNode(nodeId),
       api.nodeMetrics(nodeId, 60),
     ]);
     if (detailRes.status === 'fulfilled' && updateFilesBaseline) {
@@ -175,11 +215,6 @@ export function EditNodeModal({
           return prev;
         }
       });
-    }
-    if (previewRes.status === 'fulfilled') {
-      setPreview(previewRes.value);
-    } else {
-      setPreview(null);
     }
     if (metricsRes.status === 'fulfilled' && metricsRes.value.length >= 2) {
       const pts = metricsRes.value;
@@ -206,7 +241,6 @@ export function EditNodeModal({
   useEffect(() => {
     if (!node) return;
     setTab(initialTab);
-    setCodeMode('rendered');
     setHeaderMenuOpen(false);
     setActionResult(null);
     setRotatedEnv(null);
@@ -226,7 +260,7 @@ export function EditNodeModal({
       agent_port: Number(port),
       region: region.trim(),
       template_id: templateId || null,
-      override_body: overrideBody.trim() ? overrideBody : null,
+      override_body: templateId ? null : overrideBody.trim() ? overrideBody : null,
       vars,
       file_ids: attachedFiles,
     };
@@ -393,6 +427,20 @@ export function EditNodeModal({
     (r?.active_connections?.websocket ?? 0);
   const streams = r?.pool?.active_streams || conns;
   const activeProfile = templates.find((t) => t.id === templateId);
+  const livePreview = useMemo(
+    () =>
+      activeProfile
+        ? renderTemplateLive(
+            activeProfile.body,
+            name,
+            host,
+            region,
+            activeProfile.default_vars,
+            varsList,
+          )
+        : null,
+    [activeProfile, name, host, region, varsList],
+  );
   const busy = busyAction !== null;
   const flag = regionFlag(activeNode?.region);
   const shortVersion = activeNode?.raddy_version?.replace(/^raddy\s+/i, 'v') ?? null;
@@ -867,67 +915,29 @@ export function EditNodeModal({
             </div>
           )}
 
-          {/* 3. Unified Config Code Card (Rendered Preview / Custom Override) */}
+          {/* 3. Config Code Card (Read-only profile preview OR Editable custom config) */}
           <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#11141c]">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-3">
-              <CodeModeSwitcher
-                mode={codeMode}
-                hasOverride={Boolean(overrideBody.trim())}
-                onChange={setCodeMode}
-              />
-
-              {codeMode === 'rendered' && preview?.rendered && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(preview.rendered);
-                    setCopiedPreview(true);
-                    setTimeout(() => setCopiedPreview(false), 1600);
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] px-2.5 py-1 text-[11px] text-[#d1d5db] transition-colors hover:bg-white/[0.1] hover:text-white"
-                >
-                  {copiedPreview ? (
-                    <Check className="h-3 w-3 text-emerald-400" />
-                  ) : (
-                    <Copy className="h-3 w-3" />
-                  )}
-                  {copiedPreview ? 'Скопировано' : 'Копировать'}
-                </button>
-              )}
-            </div>
-
-            {codeMode === 'rendered' ? (
+            {activeProfile && livePreview ? (
               <div>
-                {preview?.unresolved_vars && preview.unresolved_vars.length > 0 && (
+                {livePreview.unresolved.length > 0 && (
                   <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 text-[11px] text-amber-200">
-                    Незаданные переменные: {preview.unresolved_vars.join(', ')}
+                    Незаданные переменные: {livePreview.unresolved.join(', ')}
                   </div>
                 )}
-                {preview ? (
-                  <CodeEditor
-                    value={preview.rendered}
-                    format={activeNode.format}
-                    readOnly
-                    height="300px"
-                  />
-                ) : (
-                  <div className="px-4 py-10 text-center text-xs text-[#697084]">
-                    Назначьте профиль или задайте свой конфиг во вкладке «Свой конфиг».
-                  </div>
-                )}
-              </div>
-            ) : (
-              <div>
-                <div className="border-b border-white/[0.05] bg-white/[0.015] px-4 py-2 text-[11px] text-[#7e8599]">
-                  Если поле заполнено, оно полностью заменяет шаблон выбранного профиля для этой ноды.
-                </div>
                 <CodeEditor
-                  value={overrideBody}
-                  onChange={setOverrideBody}
-                  format={activeNode.format}
+                  value={livePreview.rendered}
+                  format={activeProfile.format}
+                  readOnly
                   height="300px"
                 />
               </div>
+            ) : (
+              <CodeEditor
+                value={overrideBody}
+                onChange={setOverrideBody}
+                format={activeNode.format}
+                height="300px"
+              />
             )}
           </div>
         </div>
@@ -1098,52 +1108,6 @@ function DrawerTabs({
           {label}
         </button>
       ))}
-    </div>
-  );
-}
-
-function CodeModeSwitcher({
-  mode,
-  hasOverride,
-  onChange,
-}: {
-  mode: CodeViewMode;
-  hasOverride: boolean;
-  onChange: (next: CodeViewMode) => void;
-}) {
-  const { containerRef, pillRef, registerItem } = useLiquidPill<CodeViewMode>(mode);
-
-  return (
-    <div
-      ref={containerRef}
-      className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#0c0f15] p-0.5"
-    >
-      <span
-        ref={pillRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-lg bg-white/[0.1] opacity-0 will-change-transform"
-      />
-      <button
-        ref={registerItem('rendered')}
-        type="button"
-        onClick={() => onChange('rendered')}
-        className={`relative z-10 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
-          mode === 'rendered' ? 'text-white' : 'text-[#7e8599] hover:text-[#d1d5db]'
-        }`}
-      >
-        Итоговый конфиг
-      </button>
-      <button
-        ref={registerItem('override')}
-        type="button"
-        onClick={() => onChange('override')}
-        className={`relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
-          mode === 'override' ? 'text-white' : 'text-[#7e8599] hover:text-[#d1d5db]'
-        }`}
-      >
-        <span>Свой конфиг</span>
-        {hasOverride && <span className="h-1.5 w-1.5 rounded-full bg-indigo-400" />}
-      </button>
     </div>
   );
 }
