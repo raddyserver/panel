@@ -1,14 +1,15 @@
-import { FileCode2, FolderOpen, Home, LogOut, Search, Server } from 'lucide-react';
+import { FileCode2, FolderOpen, Home, LogOut, Search, Server, ShieldCheck } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../i18n';
 import { IconBtn, useLiquidPill } from './ui';
 
-export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files';
+export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files' | 'certs';
 
 const NAV_ITEMS: Array<{ id: NavRoute; labelKey: TranslationKey; icon: React.ReactNode }> = [
   { id: 'home', labelKey: 'nav.home', icon: <Home className="h-3.5 w-3.5" /> },
   { id: 'nodes', labelKey: 'nav.nodes', icon: <Server className="h-3.5 w-3.5" /> },
   { id: 'profiles', labelKey: 'nav.profiles', icon: <FileCode2 className="h-3.5 w-3.5" /> },
   { id: 'files', labelKey: 'nav.files', icon: <FolderOpen className="h-3.5 w-3.5" /> },
+  { id: 'certs', labelKey: 'nav.certs', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
 ];
 
 export function TopNav({

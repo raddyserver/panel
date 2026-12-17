@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server } from 'lucide-react';
-import type { ManagedFileRow, NodeRow, TemplateRow } from '../api';
+import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server, ShieldCheck } from 'lucide-react';
+import type { CertificateRow, ManagedFileRow, NodeRow, TemplateRow } from '../api';
 import { useI18n } from '../i18n';
 import type { NavRoute } from './TopNav';
 import { StatusDot, regionFlag } from './ui';
@@ -21,20 +21,24 @@ export function CommandPalette({
   nodes,
   templates,
   files,
+  certificates,
   onNavigate,
   onOpenNode,
   onOpenProfile,
   onOpenFile,
+  onOpenCert,
 }: {
   open: boolean;
   onClose: () => void;
   nodes: NodeRow[];
   templates: TemplateRow[];
   files: ManagedFileRow[];
+  certificates: CertificateRow[];
   onNavigate: (route: NavRoute) => void;
   onOpenNode: (nodeId: string) => void;
   onOpenProfile: (profileId: string) => void;
   onOpenFile: (fileId: string) => void;
+  onOpenCert: (certId: string) => void;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -74,6 +78,14 @@ export function CommandPalette({
         icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('files'),
       },
+      {
+        id: 'nav-certs',
+        group: t('palette.groupPages'),
+        label: t('nav.certs'),
+        sub: t('palette.certsSub', { count: certificates.length }),
+        icon: <ShieldCheck className="h-3.5 w-3.5 text-[#7e8599]" />,
+        run: () => onNavigate('certs'),
+      },
     ];
 
     const nodeItems: CommandItem[] = nodes.map((n) => {
@@ -106,7 +118,16 @@ export function CommandPalette({
       run: () => onOpenFile(f.id),
     }));
 
-    const all = [...pages, ...nodeItems, ...profileItems, ...fileItems];
+    const certItems: CommandItem[] = certificates.map((c) => ({
+      id: `cert-${c.id}`,
+      group: t('nav.certs'),
+      label: c.name,
+      sub: c.domains.join(', '),
+      icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-300/80" />,
+      run: () => onOpenCert(c.id),
+    }));
+
+    const all = [...pages, ...nodeItems, ...profileItems, ...fileItems, ...certItems];
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
@@ -115,7 +136,19 @@ export function CommandPalette({
         (item.sub?.toLowerCase().includes(q) ?? false) ||
         item.group.toLowerCase().includes(q),
     );
-  }, [nodes, templates, files, query, onNavigate, onOpenNode, onOpenProfile, onOpenFile, t]);
+  }, [
+    nodes,
+    templates,
+    files,
+    certificates,
+    query,
+    onNavigate,
+    onOpenNode,
+    onOpenProfile,
+    onOpenFile,
+    onOpenCert,
+    t,
+  ]);
 
   useEffect(() => {
     if (open) {

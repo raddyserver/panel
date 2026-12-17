@@ -152,6 +152,101 @@ pub struct UpsertFileReq {
     pub is_secret: bool,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct AcmeProviderRow {
+    pub id: Uuid,
+    pub name: String,
+    pub provider: String,
+    pub email: String,
+    pub token_hint: String,
+    #[serde(skip_serializing)]
+    pub api_token_enc: String,
+    #[serde(skip_serializing)]
+    pub account_prod_enc: Option<String>,
+    #[serde(skip_serializing)]
+    pub account_staging_enc: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct CertificateRow {
+    pub id: Uuid,
+    pub name: String,
+    pub domains: Vec<String>,
+    pub provider_id: Option<Uuid>,
+    pub environment: String,
+    pub auto_renew: bool,
+    pub renew_before_days: i32,
+    pub status: String,
+    #[serde(skip_serializing)]
+    pub cert_pem: Option<String>,
+    #[serde(skip_serializing)]
+    pub key_pem_enc: Option<String>,
+    pub sha256: Option<String>,
+    pub issuer: Option<String>,
+    pub serial: Option<String>,
+    pub not_before: Option<DateTime<Utc>>,
+    pub not_after: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub last_issued_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct NodeCertificateRow {
+    pub node_id: Uuid,
+    pub cert_id: Uuid,
+    pub last_pushed_sha256: Option<String>,
+    pub last_pushed_at: Option<DateTime<Utc>>,
+    pub last_push_error: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateAcmeProviderReq {
+    pub name: String,
+    #[serde(default = "default_acme_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub email: String,
+    pub api_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct VerifyCloudflareTokenReq {
+    pub api_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateCertificateReq {
+    pub name: String,
+    pub domains: Vec<String>,
+    pub provider_id: Option<Uuid>,
+    #[serde(default = "default_cert_env")]
+    pub environment: String,
+    #[serde(default = "default_true")]
+    pub auto_renew: bool,
+    #[serde(default = "default_renew_days")]
+    pub renew_before_days: i32,
+    #[serde(default)]
+    pub node_ids: Vec<Uuid>,
+    #[serde(default = "default_true")]
+    pub issue_now: bool,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateCertificateReq {
+    pub name: Option<String>,
+    pub domains: Option<Vec<String>>,
+    pub provider_id: Option<Option<Uuid>>,
+    pub environment: Option<String>,
+    pub auto_renew: Option<bool>,
+    pub renew_before_days: Option<i32>,
+    pub node_ids: Option<Vec<Uuid>>,
+}
+
 fn default_agent_port() -> i32 {
     2222
 }
@@ -162,6 +257,22 @@ fn default_format() -> String {
 
 fn default_file_kind() -> String {
     "cidr_list".to_owned()
+}
+
+fn default_acme_provider() -> String {
+    "cloudflare".to_owned()
+}
+
+fn default_cert_env() -> String {
+    "production".to_owned()
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_renew_days() -> i32 {
+    30
 }
 
 fn default_empty_obj() -> Value {

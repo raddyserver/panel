@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   api,
+  type AcmeProviderRow,
   type AuthStatus,
+  type CertificateRow,
   type DashboardData,
   type ManagedFileRow,
   type NodeRow,
@@ -13,6 +15,7 @@ import { TopNav, type NavRoute } from './components/TopNav';
 import { ConfirmDialog, type ConfirmOptions } from './components/ui';
 import { useI18n } from './i18n';
 import { AuthScreen } from './pages/AuthScreen';
+import { CertificatesPage } from './pages/CertificatesPage';
 import { FilesPage } from './pages/FilesPage';
 import { HomePage } from './pages/HomePage';
 import { NodesPage } from './pages/NodesPage';
@@ -24,6 +27,7 @@ function parseHash(): { route: NavRoute; profileId: string | null } {
   if (seg === 'home') return { route: 'home', profileId: null };
   if (seg === 'profiles') return { route: 'profiles', profileId: id || null };
   if (seg === 'files') return { route: 'files', profileId: null };
+  if (seg === 'certs') return { route: 'certs', profileId: null };
   return { route: 'nodes', profileId: null };
 }
 
@@ -31,6 +35,7 @@ function buildHash(route: NavRoute, profileId: string | null): string {
   if (route === 'home') return '#/home';
   if (route === 'profiles') return profileId ? `#/profiles/${profileId}` : '#/profiles';
   if (route === 'files') return '#/files';
+  if (route === 'certs') return '#/certs';
   return '#/nodes';
 }
 
@@ -44,6 +49,7 @@ export default function App() {
   const [pendingOpenNodeId, setPendingOpenNodeId] = useState<string | null>(null);
   const [pendingCreateNode, setPendingCreateNode] = useState(false);
   const [pendingOpenFileId, setPendingOpenFileId] = useState<string | null>(null);
+  const [pendingOpenCertId, setPendingOpenCertId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
 
@@ -51,6 +57,10 @@ export default function App() {
   const [nodes, setNodes] = useState<NodeRow[]>([]);
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [files, setFiles] = useState<ManagedFileRow[]>([]);
+  const [certificates, setCertificates] = useState<CertificateRow[]>([]);
+  const [acmeProviders, setAcmeProviders] = useState<AcmeProviderRow[]>([]);
+  const hasIssuingCertRef = useRef(false);
+  hasIssuingCertRef.current = certificates.some((c) => c.status === 'issuing');
   const [liveTick, setLiveTick] = useState(0);
   const liveInFlightRef = useRef(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -105,16 +115,20 @@ export default function App() {
 
   const refreshAll = useCallback(async () => {
     try {
-      const [d, n, t, f] = await Promise.all([
+      const [d, n, t, f, c, p] = await Promise.all([
         api.dashboard(),
         api.listNodes(),
         api.listTemplates(),
         api.listFiles(),
+        api.listCertificates(),
+        api.listAcmeProviders(),
       ]);
       setDashboard(d);
       setNodes(n);
       setTemplates(t);
       setFiles(f);
+      setCertificates(c);
+      setAcmeProviders(p);
       setLiveTick((v) => v + 1);
     } catch (e) {
       notify('err', (e as Error).message);
@@ -125,9 +139,14 @@ export default function App() {
     if (liveInFlightRef.current || document.hidden) return;
     liveInFlightRef.current = true;
     try {
-      const [d, n] = await Promise.all([api.dashboard(), api.listNodes()]);
+      const [d, n, c] = await Promise.all([
+        api.dashboard(),
+        api.listNodes(),
+        hasIssuingCertRef.current ? api.listCertificates() : Promise.resolve(null),
+      ]);
       setDashboard(d);
       setNodes(n);
+      if (c) setCertificates(c);
       setLiveTick((v) => v + 1);
     } catch {
       // ignore transient background poll errors
@@ -172,6 +191,14 @@ export default function App() {
     (fileId: string) => {
       navigate('files');
       setPendingOpenFileId(fileId);
+    },
+    [navigate],
+  );
+
+  const openCertById = useCallback(
+    (certId: string) => {
+      navigate('certs');
+      setPendingOpenCertId(certId);
     },
     [navigate],
   );
@@ -267,6 +294,19 @@ export default function App() {
             notify={notify}
           />
         )}
+
+        {route === 'certs' && (
+          <CertificatesPage
+            certificates={certificates}
+            providers={acmeProviders}
+            nodes={nodes}
+            externalOpenCertId={pendingOpenCertId}
+            onClearExternalCert={() => setPendingOpenCertId(null)}
+            onRefresh={() => refreshAll()}
+            onConfirm={setConfirmOpts}
+            notify={notify}
+          />
+        )}
       </main>
 
       <CommandPalette
@@ -275,10 +315,12 @@ export default function App() {
         nodes={nodes}
         templates={templates}
         files={files}
+        certificates={certificates}
         onNavigate={(r) => navigate(r)}
         onOpenNode={openNodeById}
         onOpenProfile={(pid) => navigate('profiles', pid)}
         onOpenFile={openFileById}
+        onOpenCert={openCertById}
       />
 
       <ConfirmDialog options={confirmOpts} onClose={() => setConfirmOpts(null)} />

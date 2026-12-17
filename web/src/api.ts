@@ -98,6 +98,61 @@ export interface ManagedFileRow {
   updated_at: string;
 }
 
+export interface AcmeProviderRow {
+  id: string;
+  name: string;
+  provider: 'cloudflare';
+  email: string;
+  token_hint: string;
+  cert_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface TokenVerifyResult {
+  ok: boolean;
+  status: string;
+  zones: string[];
+  zone_count: number;
+}
+
+export interface NodeCertificateState {
+  node_id: string;
+  synced: boolean;
+  last_pushed_sha256: string | null;
+  last_pushed_at: string | null;
+  last_push_error: string | null;
+}
+
+export type CertificateStatus = 'pending' | 'issuing' | 'valid' | 'expiring' | 'expired' | 'error';
+
+export interface CertificateRow {
+  id: string;
+  name: string;
+  domains: string[];
+  provider_id: string | null;
+  provider_name: string | null;
+  environment: 'production' | 'staging';
+  auto_renew: boolean;
+  renew_before_days: number;
+  status: CertificateStatus;
+  has_cert: boolean;
+  cert_path: string;
+  key_path: string;
+  sha256: string | null;
+  issuer: string | null;
+  serial: string | null;
+  not_before: string | null;
+  not_after: string | null;
+  last_error: string | null;
+  last_issued_at: string | null;
+  last_attempt_at: string | null;
+  node_ids: string[];
+  node_states: NodeCertificateState[];
+  created_at: string;
+  updated_at: string;
+}
+
 export interface RevisionRow {
   id: string;
   node_id: string;
@@ -276,6 +331,63 @@ export const api = {
     }),
   deleteFile: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/files/${id}`, { method: 'DELETE' }),
+
+  listAcmeProviders: () =>
+    request<{ providers: AcmeProviderRow[] }>('/api/v1/acme-providers').then((r) => r.providers),
+  verifyCloudflareToken: (api_token: string) =>
+    request<TokenVerifyResult>('/api/v1/acme-providers/verify', {
+      method: 'POST',
+      body: JSON.stringify({ api_token }),
+    }),
+  createAcmeProvider: (payload: { name: string; email: string; api_token: string }) =>
+    request<AcmeProviderRow>('/api/v1/acme-providers', {
+      method: 'POST',
+      body: JSON.stringify({ provider: 'cloudflare', ...payload }),
+    }),
+  deleteAcmeProvider: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/acme-providers/${id}`, { method: 'DELETE' }),
+
+  listCertificates: () =>
+    request<{ certificates: CertificateRow[] }>('/api/v1/certificates').then((r) => r.certificates),
+  createCertificate: (payload: {
+    name: string;
+    domains: string[];
+    provider_id: string | null;
+    environment: 'production' | 'staging';
+    auto_renew: boolean;
+    renew_before_days: number;
+    node_ids: string[];
+    issue_now: boolean;
+  }) =>
+    request<CertificateRow>('/api/v1/certificates', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateCertificate: (
+    id: string,
+    payload: Partial<{
+      name: string;
+      domains: string[];
+      provider_id: string | null;
+      environment: 'production' | 'staging';
+      auto_renew: boolean;
+      renew_before_days: number;
+      node_ids: string[];
+    }>,
+  ) =>
+    request<CertificateRow>(`/api/v1/certificates/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteCertificate: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/certificates/${id}`, { method: 'DELETE' }),
+  issueCertificate: (id: string) =>
+    request<{ ok: boolean; status: string }>(`/api/v1/certificates/${id}/issue`, { method: 'POST' }),
+  pushCertificate: (id: string) =>
+    request<{
+      ok: boolean;
+      results: Array<{ node_id: string; node_name: string; ok: boolean; error: string | null }>;
+    }>(`/api/v1/certificates/${id}/push`, { method: 'POST' }),
 };
 
 export function formatBytes(bytes: number): string {

@@ -1,7 +1,9 @@
+pub mod acme;
 pub mod agent_client;
 pub mod api;
 pub mod auth;
 pub mod config;
+pub mod crypto;
 pub mod models;
 pub mod pki;
 pub mod poller;
@@ -18,7 +20,7 @@ use tracing::info;
 
 use crate::{
     agent_client::AgentClient, auth::bootstrap_admin_if_configured, config::PanelConfig,
-    pki::PanelPki,
+    crypto::SecretCipher, pki::PanelPki,
 };
 
 pub struct AppState {
@@ -26,10 +28,13 @@ pub struct AppState {
     pub db: sqlx::PgPool,
     pub pki: PanelPki,
     pub agent: AgentClient,
+    pub cipher: SecretCipher,
     pub jwt_secret: String,
 }
 
 pub async fn run(config: PanelConfig) -> Result<()> {
+    let _ = crate::agent_client::ring_provider().install_default();
+
     let db = PgPoolOptions::new()
         .max_connections(16)
         .connect(&config.database_url)
@@ -49,6 +54,7 @@ pub async fn run(config: PanelConfig) -> Result<()> {
     .await?;
 
     let pki = PanelPki::load_or_create(&db).await?;
+    let cipher = SecretCipher::from_seed(&pki.ca_key_pem);
     let agent = AgentClient::from_pki(&pki)?;
     let jwt_secret = config.jwt_secret.clone().unwrap_or_else(|| {
         let mut bytes = [0u8; 32];
@@ -63,10 +69,12 @@ pub async fn run(config: PanelConfig) -> Result<()> {
         db,
         pki,
         agent,
+        cipher,
         jwt_secret,
     });
 
     poller::spawn_poller(state.clone());
+    acme::spawn_renewer(state.clone());
 
     let app = api::router(state)
         .fallback(ui::serve_spa)
@@ -186,5 +194,15 @@ https://{{domain}} {
         assert_eq!(user.id, id);
         assert_eq!(user.username, "admin");
         assert!(decode_jwt("other-secret-key", &token).is_err());
+    }
+
+    #[test]
+    fn secret_cipher_roundtrip_and_mask() {
+        let cipher = crate::crypto::SecretCipher::from_seed("test-ca-key-seed");
+        let enc = cipher.encrypt("cf_secret_token_123456").unwrap();
+        assert!(enc.starts_with("v1:"));
+        assert_ne!(enc, "cf_secret_token_123456");
+        assert_eq!(cipher.decrypt(&enc).unwrap(), "cf_secret_token_123456");
+        assert_eq!(crate::crypto::mask_token("cf_secret_token_123456"), "••••3456");
     }
 }

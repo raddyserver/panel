@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
@@ -14,13 +14,17 @@ use uuid::Uuid;
 
 use crate::{
     AppState,
+    acme::{compute_cert_status, run_certificate_issuance, verify_cloudflare_token},
     agent_client::{AgentDeployRequest, AgentManagedFile},
     auth::{
         AuthUser, clear_session_cookie, hash_password, issue_jwt, session_cookie, verify_password,
     },
+    crypto::mask_token,
     models::{
-        AuditRow, CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeRow,
-        RevisionRow, TemplateRow, UpdateNodeReq, UpsertFileReq, UpsertTemplateReq,
+        AcmeProviderRow, AuditRow, CertificateRow, CreateAcmeProviderReq, CreateCertificateReq,
+        CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeCertificateRow,
+        NodeRow, RevisionRow, TemplateRow, UpdateCertificateReq, UpdateNodeReq, UpsertFileReq,
+        UpsertTemplateReq, VerifyCloudflareTokenReq,
     },
     poller::poll_one_node,
     template::{render_config, sha256_str},
@@ -109,6 +113,25 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/files/{id}",
             get(get_file).patch(update_file).delete(delete_file),
         )
+        // ACME DNS providers & managed TLS certificates (built-in CertWarden)
+        .route(
+            "/api/v1/acme-providers",
+            get(list_acme_providers).post(create_acme_provider),
+        )
+        .route("/api/v1/acme-providers/verify", post(verify_acme_provider))
+        .route("/api/v1/acme-providers/{id}", delete(delete_acme_provider))
+        .route(
+            "/api/v1/certificates",
+            get(list_certificates).post(create_certificate),
+        )
+        .route(
+            "/api/v1/certificates/{id}",
+            get(get_certificate)
+                .patch(update_certificate)
+                .delete(delete_certificate),
+        )
+        .route("/api/v1/certificates/{id}/issue", post(issue_certificate))
+        .route("/api/v1/certificates/{id}/push", post(push_certificate))
         .with_state(state)
 }
 
@@ -698,7 +721,7 @@ async fn resolve_node_render(
     .fetch_all(&state.db)
     .await?;
 
-    let payload_files = files
+    let mut payload_files: Vec<AgentManagedFile> = files
         .into_iter()
         .map(|f| AgentManagedFile {
             rel_path: f.rel_path,
@@ -706,6 +729,41 @@ async fn resolve_node_render(
             is_secret: f.is_secret,
         })
         .collect();
+
+    // Also include any issued managed TLS certificates attached to this node.
+    let certs: Vec<CertificateRow> = sqlx::query_as(
+        "SELECT c.*
+         FROM certificates c
+         INNER JOIN node_certificates nc ON nc.cert_id = c.id
+         WHERE nc.node_id = $1
+           AND c.cert_pem IS NOT NULL
+           AND c.key_pem_enc IS NOT NULL
+         ORDER BY c.name ASC",
+    )
+    .bind(node.id)
+    .fetch_all(&state.db)
+    .await?;
+
+    for cert in certs {
+        if let (Some(cert_pem), Some(key_enc)) = (cert.cert_pem, cert.key_pem_enc) {
+            let key_pem = state.cipher.decrypt(&key_enc).map_err(|e| {
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("could not decrypt private key for certificate {}: {e}", cert.name),
+                )
+            })?;
+            payload_files.push(AgentManagedFile {
+                rel_path: format!("certs/{}.crt", cert.name),
+                content: cert_pem,
+                is_secret: false,
+            });
+            payload_files.push(AgentManagedFile {
+                rel_path: format!("certs/{}.key", cert.name),
+                content: key_pem,
+                is_secret: true,
+            });
+        }
+    }
 
     Ok((
         format,
@@ -855,6 +913,20 @@ async fn execute_node_deploy(
             .bind(&resp.active_config_sha256)
             .execute(&state.db)
             .await?;
+            // Sync certificate push status for every issued cert attached to this node.
+            let _ = sqlx::query(
+                "UPDATE node_certificates nc
+                 SET last_pushed_sha256 = c.sha256,
+                     last_pushed_at = NOW(),
+                     last_push_error = NULL
+                 FROM certificates c
+                 WHERE nc.cert_id = c.id
+                   AND nc.node_id = $1
+                   AND c.sha256 IS NOT NULL",
+            )
+            .bind(node.id)
+            .execute(&state.db)
+            .await;
             record_audit(
                 state,
                 actor,
@@ -1337,4 +1409,725 @@ fn validate_rel_path(rel: &str) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// ACME DNS Providers & Managed TLS Certificates (built-in CertWarden)
+// ---------------------------------------------------------------------------
+
+fn validate_cert_name(name: &str) -> Result<String, ApiError> {
+    let trimmed = name.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 64
+        || trimmed.starts_with('.')
+        || trimmed.contains("..")
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "certificate name must be 1–64 chars using letters, digits, '.', '-' or '_'".into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn normalize_and_validate_domains(domains: &[String]) -> Result<Vec<String>, ApiError> {
+    let mut out = Vec::new();
+    for raw in domains {
+        let d = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if d.is_empty() {
+            continue;
+        }
+        let body = d.strip_prefix("*.").unwrap_or(&d);
+        let valid = body.contains('.')
+            && !body.starts_with('.')
+            && !body.ends_with('.')
+            && !body.contains("..")
+            && body.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            });
+        if !valid {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("invalid domain name: {raw:?}"),
+            ));
+        }
+        if !out.contains(&d) {
+            out.push(d);
+        }
+    }
+    if out.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "at least one valid domain is required".into(),
+        ));
+    }
+    Ok(out)
+}
+
+async fn list_acme_providers(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let providers: Vec<AcmeProviderRow> =
+        sqlx::query_as("SELECT * FROM acme_providers ORDER BY created_at ASC")
+            .fetch_all(&state.db)
+            .await?;
+    let counts: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT provider_id, COUNT(*) FROM certificates WHERE provider_id IS NOT NULL GROUP BY provider_id",
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let items: Vec<Value> = providers
+        .into_iter()
+        .map(|p| {
+            let cert_count = counts
+                .iter()
+                .find(|(id, _)| *id == p.id)
+                .map(|(_, c)| *c)
+                .unwrap_or(0);
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "provider": p.provider,
+                "email": p.email,
+                "token_hint": p.token_hint,
+                "cert_count": cert_count,
+                "created_at": p.created_at,
+                "updated_at": p.updated_at,
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "providers": items })))
+}
+
+async fn verify_acme_provider(
+    _user: AuthUser,
+    Json(req): Json<VerifyCloudflareTokenReq>,
+) -> ApiResult<Json<Value>> {
+    let result = verify_cloudflare_token(&req.api_token)
+        .await
+        .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
+    Ok(Json(serde_json::to_value(result).unwrap_or_default()))
+}
+
+async fn create_acme_provider(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<CreateAcmeProviderReq>,
+) -> ApiResult<Json<Value>> {
+    let name = req.name.trim();
+    if name.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "provider name is required".into(),
+        ));
+    }
+    if req.provider != "cloudflare" {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "only cloudflare provider is supported".into(),
+        ));
+    }
+    let token = req.api_token.trim();
+    if token.is_empty() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "Cloudflare API token is required".into(),
+        ));
+    }
+
+    let token_enc = state
+        .cipher
+        .encrypt(token)
+        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+    let hint = mask_token(token);
+    let id = Uuid::new_v4();
+
+    let row: AcmeProviderRow = sqlx::query_as(
+        "INSERT INTO acme_providers (id, name, provider, email, token_hint, api_token_enc)
+         VALUES ($1, $2, 'cloudflare', $3, $4, $5)
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(req.email.trim())
+    .bind(&hint)
+    .bind(&token_enc)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "acme_provider.create",
+        "acme_provider",
+        &id.to_string(),
+        json!({ "name": row.name, "provider": row.provider }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "id": row.id,
+        "name": row.name,
+        "provider": row.provider,
+        "email": row.email,
+        "token_hint": row.token_hint,
+        "cert_count": 0,
+        "created_at": row.created_at,
+        "updated_at": row.updated_at,
+    })))
+}
+
+async fn delete_acme_provider(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let res = sqlx::query("DELETE FROM acme_providers WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "DNS provider not found".into(),
+        ));
+    }
+    record_audit(
+        &state,
+        &user.username,
+        "acme_provider.delete",
+        "acme_provider",
+        &id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn serialize_cert_with_nodes(
+    cert: &CertificateRow,
+    provider_name: Option<&str>,
+    links: &[NodeCertificateRow],
+) -> Value {
+    let effective_status = if cert.status == "issuing" || cert.status == "error" || cert.status == "pending" {
+        cert.status.as_str()
+    } else {
+        compute_cert_status(cert.not_after, cert.renew_before_days)
+    };
+    let node_states: Vec<Value> = links
+        .iter()
+        .map(|l| {
+            let synced = cert.sha256.is_some() && l.last_pushed_sha256 == cert.sha256 && l.last_push_error.is_none();
+            json!({
+                "node_id": l.node_id,
+                "synced": synced,
+                "last_pushed_sha256": l.last_pushed_sha256,
+                "last_pushed_at": l.last_pushed_at,
+                "last_push_error": l.last_push_error,
+            })
+        })
+        .collect();
+    let node_ids: Vec<Uuid> = links.iter().map(|l| l.node_id).collect();
+
+    json!({
+        "id": cert.id,
+        "name": cert.name,
+        "domains": cert.domains,
+        "provider_id": cert.provider_id,
+        "provider_name": provider_name,
+        "environment": cert.environment,
+        "auto_renew": cert.auto_renew,
+        "renew_before_days": cert.renew_before_days,
+        "status": effective_status,
+        "has_cert": cert.cert_pem.is_some(),
+        "cert_path": format!("managed/certs/{}.crt", cert.name),
+        "key_path": format!("managed/certs/{}.key", cert.name),
+        "sha256": cert.sha256,
+        "issuer": cert.issuer,
+        "serial": cert.serial,
+        "not_before": cert.not_before,
+        "not_after": cert.not_after,
+        "last_error": cert.last_error,
+        "last_issued_at": cert.last_issued_at,
+        "last_attempt_at": cert.last_attempt_at,
+        "node_ids": node_ids,
+        "node_states": node_states,
+        "created_at": cert.created_at,
+        "updated_at": cert.updated_at,
+    })
+}
+
+async fn list_certificates(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let certs: Vec<CertificateRow> =
+        sqlx::query_as("SELECT * FROM certificates ORDER BY created_at DESC")
+            .fetch_all(&state.db)
+            .await?;
+    let providers: Vec<AcmeProviderRow> = sqlx::query_as("SELECT * FROM acme_providers")
+        .fetch_all(&state.db)
+        .await?;
+    let links: Vec<NodeCertificateRow> = sqlx::query_as("SELECT * FROM node_certificates")
+        .fetch_all(&state.db)
+        .await?;
+
+    let items: Vec<Value> = certs
+        .iter()
+        .map(|c| {
+            let pname = c
+                .provider_id
+                .and_then(|pid| providers.iter().find(|p| p.id == pid))
+                .map(|p| p.name.as_str());
+            let cert_links: Vec<NodeCertificateRow> = links
+                .iter()
+                .filter(|l| l.cert_id == c.id)
+                .cloned()
+                .collect();
+            serialize_cert_with_nodes(c, pname, &cert_links)
+        })
+        .collect();
+
+    Ok(Json(json!({ "certificates": items })))
+}
+
+async fn get_certificate(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let cert: CertificateRow = sqlx::query_as("SELECT * FROM certificates WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let pname: Option<(String,)> = if let Some(pid) = cert.provider_id {
+        sqlx::query_as("SELECT name FROM acme_providers WHERE id = $1")
+            .bind(pid)
+            .fetch_optional(&state.db)
+            .await?
+    } else {
+        None
+    };
+    let links: Vec<NodeCertificateRow> =
+        sqlx::query_as("SELECT * FROM node_certificates WHERE cert_id = $1")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
+
+    Ok(Json(serialize_cert_with_nodes(
+        &cert,
+        pname.as_ref().map(|x| x.0.as_str()),
+        &links,
+    )))
+}
+
+async fn create_certificate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<CreateCertificateReq>,
+) -> ApiResult<Json<Value>> {
+    let name = validate_cert_name(&req.name)?;
+    let domains = normalize_and_validate_domains(&req.domains)?;
+    let env = match req.environment.as_str() {
+        "staging" => "staging",
+        "production" => "production",
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "environment must be 'production' or 'staging'".into(),
+            ));
+        }
+    };
+    let renew_days = req.renew_before_days.clamp(1, 60);
+    let initial_status = if req.issue_now && req.provider_id.is_some() {
+        "issuing"
+    } else {
+        "pending"
+    };
+
+    let id = Uuid::new_v4();
+    let cert: CertificateRow = sqlx::query_as(
+        "INSERT INTO certificates (id, name, domains, provider_id, environment, auto_renew, renew_before_days, status)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(&domains)
+    .bind(req.provider_id)
+    .bind(env)
+    .bind(req.auto_renew)
+    .bind(renew_days)
+    .bind(initial_status)
+    .fetch_one(&state.db)
+    .await?;
+
+    for node_id in &req.node_ids {
+        sqlx::query(
+            "INSERT INTO node_certificates (node_id, cert_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(node_id)
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    }
+
+    record_audit(
+        &state,
+        &user.username,
+        "certificate.create",
+        "certificate",
+        &id.to_string(),
+        json!({ "name": cert.name, "domains": cert.domains, "environment": cert.environment }),
+    )
+    .await;
+
+    if req.issue_now && req.provider_id.is_some() {
+        let state_bg = state.clone();
+        let actor = user.username.clone();
+        tokio::spawn(async move {
+            run_certificate_issuance(state_bg, id, actor).await;
+        });
+    }
+
+    let links: Vec<NodeCertificateRow> =
+        sqlx::query_as("SELECT * FROM node_certificates WHERE cert_id = $1")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
+    let pname: Option<(String,)> = if let Some(pid) = cert.provider_id {
+        sqlx::query_as("SELECT name FROM acme_providers WHERE id = $1")
+            .bind(pid)
+            .fetch_optional(&state.db)
+            .await?
+    } else {
+        None
+    };
+
+    Ok(Json(serialize_cert_with_nodes(
+        &cert,
+        pname.as_ref().map(|x| x.0.as_str()),
+        &links,
+    )))
+}
+
+async fn update_certificate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateCertificateReq>,
+) -> ApiResult<Json<Value>> {
+    let mut cert: CertificateRow = sqlx::query_as("SELECT * FROM certificates WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    if let Some(name) = req.name {
+        cert.name = validate_cert_name(&name)?;
+    }
+    if let Some(domains) = req.domains {
+        cert.domains = normalize_and_validate_domains(&domains)?;
+    }
+    if let Some(provider_id) = req.provider_id {
+        cert.provider_id = provider_id;
+    }
+    if let Some(env) = req.environment {
+        if env != "production" && env != "staging" {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "environment must be 'production' or 'staging'".into(),
+            ));
+        }
+        cert.environment = env;
+    }
+    if let Some(auto_renew) = req.auto_renew {
+        cert.auto_renew = auto_renew;
+    }
+    if let Some(days) = req.renew_before_days {
+        cert.renew_before_days = days.clamp(1, 60);
+    }
+
+    let updated: CertificateRow = sqlx::query_as(
+        "UPDATE certificates
+         SET name = $2, domains = $3, provider_id = $4, environment = $5,
+             auto_renew = $6, renew_before_days = $7, updated_at = NOW()
+         WHERE id = $1
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&cert.name)
+    .bind(&cert.domains)
+    .bind(cert.provider_id)
+    .bind(&cert.environment)
+    .bind(cert.auto_renew)
+    .bind(cert.renew_before_days)
+    .fetch_one(&state.db)
+    .await?;
+
+    if let Some(node_ids) = req.node_ids {
+        // Remove detached nodes while preserving push metadata on still-attached nodes.
+        sqlx::query(
+            "DELETE FROM node_certificates WHERE cert_id = $1 AND NOT (node_id = ANY($2))",
+        )
+        .bind(id)
+        .bind(&node_ids)
+        .execute(&state.db)
+        .await?;
+
+        for nid in &node_ids {
+            sqlx::query(
+                "INSERT INTO node_certificates (node_id, cert_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(nid)
+            .bind(id)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    record_audit(
+        &state,
+        &user.username,
+        "certificate.update",
+        "certificate",
+        &id.to_string(),
+        json!({ "name": updated.name, "domains": updated.domains }),
+    )
+    .await;
+
+    let links: Vec<NodeCertificateRow> =
+        sqlx::query_as("SELECT * FROM node_certificates WHERE cert_id = $1")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
+    let pname: Option<(String,)> = if let Some(pid) = updated.provider_id {
+        sqlx::query_as("SELECT name FROM acme_providers WHERE id = $1")
+            .bind(pid)
+            .fetch_optional(&state.db)
+            .await?
+    } else {
+        None
+    };
+
+    Ok(Json(serialize_cert_with_nodes(
+        &updated,
+        pname.as_ref().map(|x| x.0.as_str()),
+        &links,
+    )))
+}
+
+async fn delete_certificate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let res = sqlx::query("DELETE FROM certificates WHERE id = $1")
+        .bind(id)
+        .execute(&state.db)
+        .await?;
+    if res.rows_affected() == 0 {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "certificate not found".into(),
+        ));
+    }
+    record_audit(
+        &state,
+        &user.username,
+        "certificate.delete",
+        "certificate",
+        &id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn issue_certificate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let cert: CertificateRow = sqlx::query_as("SELECT * FROM certificates WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    if cert.provider_id.is_none() {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "assign a Cloudflare DNS provider before issuing".into(),
+        ));
+    }
+    if cert.status == "issuing" {
+        return Ok(Json(json!({ "ok": true, "status": "issuing" })));
+    }
+
+    sqlx::query(
+        "UPDATE certificates SET status = 'issuing', last_error = NULL, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .execute(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "certificate.issue",
+        "certificate",
+        &id.to_string(),
+        json!({ "name": cert.name, "domains": cert.domains }),
+    )
+    .await;
+
+    let state_bg = state.clone();
+    let actor = user.username.clone();
+    tokio::spawn(async move {
+        run_certificate_issuance(state_bg, id, actor).await;
+    });
+
+    Ok(Json(json!({ "ok": true, "status": "issuing" })))
+}
+
+/// Pushes an issued certificate to every attached node by running a validated config+files deploy
+/// (which atomically writes `managed/certs/<name>.crt` + `.key` and reloads Raddy).
+pub(crate) async fn push_certificate_to_nodes(
+    state: &AppState,
+    cert_id: Uuid,
+    actor: &str,
+) -> ApiResult<Vec<Value>> {
+    let cert: CertificateRow = sqlx::query_as("SELECT * FROM certificates WHERE id = $1")
+        .bind(cert_id)
+        .fetch_one(&state.db)
+        .await?;
+    let Some(cert_sha) = cert.sha256.clone() else {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "certificate has not been issued yet".into(),
+        ));
+    };
+
+    let nodes: Vec<NodeRow> = sqlx::query_as(
+        "SELECT n.*
+         FROM nodes n
+         INNER JOIN node_certificates nc ON nc.node_id = n.id
+         WHERE nc.cert_id = $1
+         ORDER BY n.name ASC",
+    )
+    .bind(cert_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut results = Vec::new();
+    for node in nodes {
+        match resolve_node_render(state, &node).await {
+            Ok((format, rendered, sha256, _, files)) => {
+                match execute_node_deploy(state, &node, actor, format, rendered, sha256, files)
+                    .await
+                {
+                    Ok(deploy_val) => {
+                        let ok = deploy_val
+                            .get("ok")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        let err_msg = deploy_val
+                            .get("error")
+                            .and_then(|v| v.as_str())
+                            .map(ToOwned::to_owned);
+                        if ok {
+                            let _ = sqlx::query(
+                                "UPDATE node_certificates
+                                 SET last_pushed_sha256 = $3, last_pushed_at = NOW(), last_push_error = NULL
+                                 WHERE node_id = $1 AND cert_id = $2",
+                            )
+                            .bind(node.id)
+                            .bind(cert_id)
+                            .bind(&cert_sha)
+                            .execute(&state.db)
+                            .await;
+                        } else {
+                            let _ = sqlx::query(
+                                "UPDATE node_certificates
+                                 SET last_push_error = $3
+                                 WHERE node_id = $1 AND cert_id = $2",
+                            )
+                            .bind(node.id)
+                            .bind(cert_id)
+                            .bind(err_msg.as_deref().unwrap_or("deploy rejected by agent"))
+                            .execute(&state.db)
+                            .await;
+                        }
+                        results.push(json!({
+                            "node_id": node.id,
+                            "node_name": node.name,
+                            "ok": ok,
+                            "error": err_msg,
+                        }));
+                    }
+                    Err(ApiError(_, msg)) => {
+                        let _ = sqlx::query(
+                            "UPDATE node_certificates SET last_push_error = $3 WHERE node_id = $1 AND cert_id = $2",
+                        )
+                        .bind(node.id)
+                        .bind(cert_id)
+                        .bind(&msg)
+                        .execute(&state.db)
+                        .await;
+                        results.push(json!({
+                            "node_id": node.id,
+                            "node_name": node.name,
+                            "ok": false,
+                            "error": msg,
+                        }));
+                    }
+                }
+            }
+            Err(ApiError(_, msg)) => {
+                let _ = sqlx::query(
+                    "UPDATE node_certificates SET last_push_error = $3 WHERE node_id = $1 AND cert_id = $2",
+                )
+                .bind(node.id)
+                .bind(cert_id)
+                .bind(&msg)
+                .execute(&state.db)
+                .await;
+                results.push(json!({
+                    "node_id": node.id,
+                    "node_name": node.name,
+                    "ok": false,
+                    "error": msg,
+                }));
+            }
+        }
+    }
+
+    Ok(results)
+}
+
+async fn push_certificate(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let results = push_certificate_to_nodes(&state, id, &user.username).await?;
+    record_audit(
+        &state,
+        &user.username,
+        "certificate.push",
+        "certificate",
+        &id.to_string(),
+        json!({ "nodes": results.len() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true, "results": results })))
 }
