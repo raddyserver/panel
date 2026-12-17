@@ -24,6 +24,7 @@ import {
   ProfileIcon,
   StatusDot,
   VarsEditor,
+  applySavedVarsOrder,
   btnGhostCls,
   btnPrimaryCls,
   formatRelativeTime,
@@ -106,10 +107,13 @@ export function ProfilesPage({
     setFormat(activeProfile.format);
     setBody(activeProfile.body);
     setVarsList(
-      Object.entries(activeProfile.default_vars ?? {}).map(([key, value]) => ({
-        key,
-        value: typeof value === 'string' ? value : JSON.stringify(value),
-      })),
+      applySavedVarsOrder(
+        Object.entries(activeProfile.default_vars ?? {}).map(([key, value]) => ({
+          key,
+          value: typeof value === 'string' ? value : JSON.stringify(value),
+        })),
+        `profile:${activeProfile.id}`,
+      ),
     );
     setStatusLine({
       kind: 'ok',
@@ -787,6 +791,7 @@ export function ProfilesPage({
             <VarsEditor
               rows={varsList}
               onChange={setVarsList}
+              orderKey={activeProfile ? `profile:${activeProfile.id}` : undefined}
               emptyText={t('profiles.defaultVarsEmpty')}
             />
 

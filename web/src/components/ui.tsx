@@ -7,6 +7,7 @@ import {
   Copy,
   File,
   Globe,
+  GripVertical,
   Loader2,
   Search,
   Sparkle,
@@ -1406,16 +1407,112 @@ export function ProfileIcon({
   );
 }
 
+const VARS_ORDER_PREFIX = 'raddy_vars_order:';
+
+export function saveVarsOrder(orderKey: string, keys: string[]) {
+  try {
+    localStorage.setItem(VARS_ORDER_PREFIX + orderKey, JSON.stringify(keys));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function applySavedVarsOrder(
+  rows: Array<{ key: string; value: string }>,
+  orderKey?: string,
+): Array<{ key: string; value: string }> {
+  if (!orderKey || rows.length <= 1) return rows;
+  try {
+    const raw = localStorage.getItem(VARS_ORDER_PREFIX + orderKey);
+    if (!raw) return rows;
+    const saved = JSON.parse(raw) as unknown;
+    if (!Array.isArray(saved)) return rows;
+    const rank = new Map<string, number>();
+    saved.forEach((k, i) => {
+      if (typeof k === 'string') rank.set(k, i);
+    });
+    return [...rows].sort((a, b) => {
+      const ra = rank.get(a.key) ?? Number.MAX_SAFE_INTEGER;
+      const rb = rank.get(b.key) ?? Number.MAX_SAFE_INTEGER;
+      return ra - rb;
+    });
+  } catch {
+    return rows;
+  }
+}
+
 export function VarsEditor({
   rows,
   onChange,
   emptyText,
+  orderKey,
 }: {
   rows: Array<{ key: string; value: string }>;
   onChange: (next: Array<{ key: string; value: string }>) => void;
   emptyText?: string;
+  orderKey?: string;
 }) {
   const { t } = useI18n();
+  const rowRefs = useRef<Array<HTMLDivElement | null>>([]);
+  const [drag, setDrag] = useState<{
+    fromIdx: number;
+    overIdx: number;
+    offsetY: number;
+    rowHeight: number;
+  } | null>(null);
+
+  const startDrag = (idx: number, e: React.PointerEvent<HTMLButtonElement>) => {
+    if (rows.length <= 1 || e.button !== 0) return;
+    e.preventDefault();
+    const rowEl = rowRefs.current[idx];
+    const rowHeight = rowEl ? rowEl.getBoundingClientRect().height : 36;
+    const startY = e.clientY;
+    const minDy = -idx * rowHeight - 6;
+    const maxDy = (rows.length - 1 - idx) * rowHeight + 6;
+    let latestOver = idx;
+
+    setDrag({ fromIdx: idx, overIdx: idx, offsetY: 0, rowHeight });
+    const prevUserSelect = document.body.style.userSelect;
+    const prevCursor = document.body.style.cursor;
+    document.body.style.userSelect = 'none';
+    document.body.style.cursor = 'grabbing';
+
+    const onMove = (ev: PointerEvent) => {
+      const rawDy = ev.clientY - startY;
+      const dy = Math.max(minDy, Math.min(maxDy, rawDy));
+      const deltaSlots = Math.round(dy / rowHeight);
+      const nextOver = Math.max(0, Math.min(rows.length - 1, idx + deltaSlots));
+      latestOver = nextOver;
+      setDrag({ fromIdx: idx, overIdx: nextOver, offsetY: dy, rowHeight });
+    };
+
+    const finish = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', finish);
+      window.removeEventListener('pointercancel', finish);
+      document.body.style.userSelect = prevUserSelect;
+      document.body.style.cursor = prevCursor;
+
+      if (latestOver !== idx) {
+        const next = [...rows];
+        const [moved] = next.splice(idx, 1);
+        next.splice(latestOver, 0, moved);
+        if (orderKey) {
+          saveVarsOrder(
+            orderKey,
+            next.map((r) => r.key.trim()).filter(Boolean),
+          );
+        }
+        onChange(next);
+      }
+      setDrag(null);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', finish);
+    window.addEventListener('pointercancel', finish);
+  };
+
   if (rows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-white/[0.07] px-4 py-4 text-center text-[11px] text-[#697084]">
@@ -1424,46 +1521,114 @@ export function VarsEditor({
     );
   }
 
+  const canDrag = rows.length > 1;
+
   return (
     <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#0e1118]">
-      <div className="grid grid-cols-[minmax(110px,38%)_1fr_34px] border-b border-white/[0.05] bg-white/[0.02] text-[10.5px] font-medium text-[#697084]">
-        <div className="border-r border-white/[0.05] px-3 py-1.5">{t('vars.keyHeader')}</div>
+      <div className="grid grid-cols-[26px_minmax(100px,38%)_1fr_34px] border-b border-white/[0.05] bg-white/[0.02] text-[10.5px] font-medium text-[#697084]">
+        <div />
+        <div className="border-r border-white/[0.05] px-2.5 py-1.5">{t('vars.keyHeader')}</div>
         <div className="px-3 py-1.5">{t('vars.valueHeader')}</div>
         <div />
       </div>
 
       <div className="divide-y divide-white/[0.05]">
-        {rows.map((row, idx) => (
-          <div
-            key={idx}
-            className="group grid grid-cols-[minmax(110px,38%)_1fr_34px] items-center transition-colors focus-within:bg-indigo-500/[0.04]"
-          >
-            <input
-              placeholder={t('vars.keyPlaceholder')}
-              value={row.key}
-              onChange={(e) =>
-                onChange(rows.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
-              }
-              className="w-full min-w-0 border-r border-white/[0.05] bg-transparent px-3 py-2 text-xs font-medium text-indigo-200 placeholder:text-[#4e5568] focus:outline-none"
-            />
-            <input
-              placeholder={t('vars.valuePlaceholder')}
-              value={row.value}
-              onChange={(e) =>
-                onChange(rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
-              }
-              className="w-full min-w-0 bg-transparent px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#4e5568] focus:outline-none"
-            />
-            <button
-              type="button"
-              title={t('vars.deleteTitle')}
-              onClick={() => onChange(rows.filter((_, i) => i !== idx))}
-              className="flex h-full items-center justify-center text-[#5c6378] opacity-60 transition-all hover:text-rose-300 group-hover:opacity-100"
+        {rows.map((row, idx) => {
+          const isDragging = drag?.fromIdx === idx;
+          let shiftY = 0;
+          if (drag && !isDragging) {
+            if (drag.fromIdx < drag.overIdx && idx > drag.fromIdx && idx <= drag.overIdx) {
+              shiftY = -drag.rowHeight;
+            } else if (drag.fromIdx > drag.overIdx && idx >= drag.overIdx && idx < drag.fromIdx) {
+              shiftY = drag.rowHeight;
+            }
+          }
+
+          const rowStyle: React.CSSProperties | undefined = drag
+            ? isDragging
+              ? {
+                  transform: `translate3d(0, ${drag.offsetY}px, 0) scale(1.012)`,
+                  transition: 'none',
+                  zIndex: 20,
+                  position: 'relative',
+                }
+              : {
+                  transform: `translate3d(0, ${shiftY}px, 0)`,
+                  transition: 'transform 190ms cubic-bezier(0.22, 1, 0.36, 1)',
+                }
+            : undefined;
+
+          return (
+            <div
+              key={idx}
+              ref={(el) => {
+                rowRefs.current[idx] = el;
+              }}
+              style={rowStyle}
+              className={`group grid grid-cols-[26px_minmax(100px,38%)_1fr_34px] items-center ${
+                isDragging
+                  ? 'rounded-lg bg-[#161b28] shadow-[0_8px_24px_rgba(0,0,0,0.55),0_0_0_1px_rgba(129,140,248,0.38)]'
+                  : 'transition-colors focus-within:bg-indigo-500/[0.04]'
+              }`}
             >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
+              <button
+                type="button"
+                tabIndex={-1}
+                disabled={!canDrag}
+                onPointerDown={(e) => startDrag(idx, e)}
+                className={`flex h-full touch-none select-none items-center justify-center pl-1 transition-colors ${
+                  canDrag
+                    ? isDragging
+                      ? 'cursor-grabbing text-indigo-300'
+                      : 'cursor-grab text-[#495062] opacity-55 hover:text-[#98a0b4] group-hover:opacity-100'
+                    : 'cursor-default text-[#353b4a] opacity-30'
+                }`}
+              >
+                <GripVertical className="h-3.5 w-3.5" />
+              </button>
+              <input
+                placeholder={t('vars.keyPlaceholder')}
+                value={row.key}
+                onChange={(e) => {
+                  const next = rows.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r));
+                  if (orderKey) {
+                    saveVarsOrder(
+                      orderKey,
+                      next.map((r) => r.key.trim()).filter(Boolean),
+                    );
+                  }
+                  onChange(next);
+                }}
+                className="w-full min-w-0 border-r border-white/[0.05] bg-transparent px-2.5 py-2 text-xs font-medium text-indigo-200 placeholder:text-[#4e5568] focus:outline-none"
+              />
+              <input
+                placeholder={t('vars.valuePlaceholder')}
+                value={row.value}
+                onChange={(e) =>
+                  onChange(rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
+                }
+                className="w-full min-w-0 bg-transparent px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#4e5568] focus:outline-none"
+              />
+              <button
+                type="button"
+                title={t('vars.deleteTitle')}
+                onClick={() => {
+                  const next = rows.filter((_, i) => i !== idx);
+                  if (orderKey) {
+                    saveVarsOrder(
+                      orderKey,
+                      next.map((r) => r.key.trim()).filter(Boolean),
+                    );
+                  }
+                  onChange(next);
+                }}
+                className="flex h-full items-center justify-center text-[#5c6378] opacity-60 transition-all hover:text-rose-300 group-hover:opacity-100"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          );
+        })}
       </div>
     </div>
   );

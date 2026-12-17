@@ -38,6 +38,7 @@ import {
   RegionSelect,
   Sparkline,
   VarsEditor,
+  applySavedVarsOrder,
   btnGhostCls,
   btnPrimaryCls,
   formatUptime,
@@ -163,7 +164,10 @@ export function EditNodeModal({
       r: r.trim(),
       t,
       ov: t ? '' : ov.trim(),
-      v: v.filter((x) => x.key.trim()).map((x) => [x.key.trim(), x.value]),
+      v: v
+        .filter((x) => x.key.trim())
+        .map((x) => [x.key.trim(), x.value] as const)
+        .sort((a, b) => a[0].localeCompare(b[0])),
       f: [...f].sort(),
     });
 
@@ -174,10 +178,13 @@ export function EditNodeModal({
   const isDirty = baselineSig !== '' && currentSig !== baselineSig;
 
   const hydrateFromNode = useCallback((src: NodeRow) => {
-    const vars = Object.entries(src.vars ?? {}).map(([key, value]) => ({
-      key,
-      value: typeof value === 'string' ? value : JSON.stringify(value),
-    }));
+    const vars = applySavedVarsOrder(
+      Object.entries(src.vars ?? {}).map(([key, value]) => ({
+        key,
+        value: typeof value === 'string' ? value : JSON.stringify(value),
+      })),
+      `node:${src.id}`,
+    );
     const fids = src.file_ids ?? [];
     const hasCustomOverride = Boolean(src.override_body?.trim());
     const effectiveTemplateId = hasCustomOverride ? '' : (src.template_id ?? '');
@@ -935,6 +942,7 @@ export function EditNodeModal({
             <VarsEditor
               rows={varsList}
               onChange={setVarsList}
+              orderKey={`node:${activeNode.id}`}
               emptyText={t('editNode.varsEmpty')}
             />
           </div>
