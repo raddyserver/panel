@@ -608,9 +608,7 @@ export function ProfilesPage({
                               className="group flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-white/[0.03]"
                             >
                               <span className="min-w-0 truncate font-medium text-indigo-200">
-                                <span className="text-[#4f576b]">{'{{'}</span>
                                 {key}
-                                <span className="text-[#4f576b]">{'}}'}</span>
                               </span>
                               <span className="flex shrink-0 items-center gap-2">
                                 <span
