@@ -438,11 +438,8 @@ export function ProfilesPage({
                         </span>
                         <span
                           aria-hidden={!isDirty}
-                          className={`inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200 transition-[opacity,transform] duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] will-change-[opacity,transform] ${
-                            isDirty
-                              ? 'translate-x-0 scale-100 opacity-100'
-                              : 'pointer-events-none -translate-x-1.5 scale-90 opacity-0'
-                          }`}
+                          data-visible={isDirty ? 'true' : 'false'}
+                          className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
                         >
                           Не сохранено
                         </span>
