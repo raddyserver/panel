@@ -12,7 +12,6 @@ import {
   SlidersHorizontal,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import { api, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
@@ -24,6 +23,7 @@ import {
   PageHeader,
   ProfileIcon,
   StatusDot,
+  VarsEditor,
   btnGhostCls,
   btnPrimaryCls,
   formatRelativeTime,
@@ -758,43 +758,11 @@ export function ProfilesPage({
                 Добавить
               </button>
             </div>
-            {varsList.length === 0 ? (
-              <p className="text-xs text-[#697084]">Значений по умолчанию нет.</p>
-            ) : (
-              <div className="space-y-2">
-                {varsList.map((row, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <input
-                      placeholder="ключ"
-                      value={row.key}
-                      onChange={(e) =>
-                        setVarsList((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
-                        )
-                      }
-                      className={`${inputCls} w-2/5 text-indigo-200`}
-                    />
-                    <input
-                      placeholder="значение"
-                      value={row.value}
-                      onChange={(e) =>
-                        setVarsList((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
-                        )
-                      }
-                      className={`${inputCls} flex-1`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
-                      className="rounded-lg p-1.5 text-[#6f7688] hover:text-rose-300"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <VarsEditor
+              rows={varsList}
+              onChange={setVarsList}
+              emptyText="Значений по умолчанию нет."
+            />
           </div>
         </div>
       </Drawer>

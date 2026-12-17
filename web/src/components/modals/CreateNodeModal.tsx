@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Loader2, Plus, RefreshCw } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
 import {
   CopyBox,
   Drawer,
   RegionSelect,
   StatusBadge,
+  VarsEditor,
   btnGhostCls,
   btnPrimaryCls,
   inputCls,
@@ -238,39 +239,7 @@ export function CreateNodeModal({
               </button>
             </div>
             {varsList.length > 0 && (
-              <div className="space-y-2">
-                {varsList.map((row, idx) => (
-                  <div key={idx} className="flex items-center gap-1.5">
-                    <input
-                      placeholder="ключ"
-                      value={row.key}
-                      onChange={(e) =>
-                        setVarsList((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
-                        )
-                      }
-                      className={`${inputCls} max-w-[155px]`}
-                    />
-                    <input
-                      placeholder="значение"
-                      value={row.value}
-                      onChange={(e) =>
-                        setVarsList((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
-                        )
-                      }
-                      className={inputCls}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
-                      className="rounded-lg p-1.5 text-[#6f7688] hover:text-rose-300"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
+              <VarsEditor rows={varsList} onChange={setVarsList} />
             )}
           </div>
         </div>

@@ -1141,6 +1141,68 @@ export function ProfileIcon({
   );
 }
 
+export function VarsEditor({
+  rows,
+  onChange,
+  emptyText = 'Переменных пока нет.',
+}: {
+  rows: Array<{ key: string; value: string }>;
+  onChange: (next: Array<{ key: string; value: string }>) => void;
+  emptyText?: string;
+}) {
+  if (rows.length === 0) {
+    return (
+      <div className="rounded-xl border border-dashed border-white/[0.07] px-4 py-4 text-center text-[11px] text-[#697084]">
+        {emptyText}
+      </div>
+    );
+  }
+
+  return (
+    <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#0e1118]">
+      <div className="grid grid-cols-[minmax(110px,38%)_1fr_34px] border-b border-white/[0.05] bg-white/[0.02] text-[10.5px] font-medium text-[#697084]">
+        <div className="border-r border-white/[0.05] px-3 py-1.5">Ключ</div>
+        <div className="px-3 py-1.5">Значение</div>
+        <div />
+      </div>
+
+      <div className="divide-y divide-white/[0.05]">
+        {rows.map((row, idx) => (
+          <div
+            key={idx}
+            className="group grid grid-cols-[minmax(110px,38%)_1fr_34px] items-center transition-colors focus-within:bg-indigo-500/[0.04]"
+          >
+            <input
+              placeholder="имя_ключа"
+              value={row.key}
+              onChange={(e) =>
+                onChange(rows.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
+              }
+              className="w-full min-w-0 border-r border-white/[0.05] bg-transparent px-3 py-2 text-xs font-medium text-indigo-200 placeholder:text-[#4e5568] focus:outline-none"
+            />
+            <input
+              placeholder="значение"
+              value={row.value}
+              onChange={(e) =>
+                onChange(rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
+              }
+              className="w-full min-w-0 bg-transparent px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#4e5568] focus:outline-none"
+            />
+            <button
+              type="button"
+              title="Удалить переменную"
+              onClick={() => onChange(rows.filter((_, i) => i !== idx))}
+              className="flex h-full items-center justify-center text-[#5c6378] opacity-60 transition-all hover:text-rose-300 group-hover:opacity-100"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export const inputCls =
   'w-full rounded-xl border border-white/[0.08] bg-[#12151c] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#62697d] transition-colors duration-150 focus:border-indigo-400/50 focus:outline-none';
 

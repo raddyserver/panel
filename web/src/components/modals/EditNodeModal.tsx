@@ -34,6 +34,7 @@ import {
   ProgressBar,
   RegionSelect,
   Sparkline,
+  VarsEditor,
   btnGhostCls,
   btnPrimaryCls,
   formatUptime,
@@ -815,45 +816,11 @@ export function EditNodeModal({
               </button>
             </div>
 
-            {varsList.length === 0 ? (
-              <div className="rounded-xl border border-dashed border-white/[0.07] px-4 py-4 text-center text-[11px] text-[#697084]">
-                Переопределений нет — применяются значения по умолчанию из профиля.
-              </div>
-            ) : (
-              <div className="space-y-2">
-                {varsList.map((row, idx) => (
-                  <div key={idx} className="flex items-center gap-2">
-                    <input
-                      placeholder="ключ"
-                      value={row.key}
-                      onChange={(e) =>
-                        setVarsList((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
-                        )
-                      }
-                      className={`${fieldCls} w-[42%] text-indigo-200`}
-                    />
-                    <input
-                      placeholder="значение"
-                      value={row.value}
-                      onChange={(e) =>
-                        setVarsList((prev) =>
-                          prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
-                        )
-                      }
-                      className={`${fieldCls} flex-1`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
-                      className="rounded-xl p-2 text-[#697084] transition-colors hover:bg-rose-500/10 hover:text-rose-300"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+            <VarsEditor
+              rows={varsList}
+              onChange={setVarsList}
+              emptyText="Переопределений нет — применяются значения по умолчанию из профиля."
+            />
           </div>
 
           {/* 2. Attached Files (only if any exist in panel) */}
