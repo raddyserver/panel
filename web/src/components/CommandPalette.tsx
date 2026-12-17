@@ -4,7 +4,7 @@ import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server } from 'lucide-
 import type { ManagedFileRow, NodeRow, TemplateRow } from '../api';
 import { useI18n } from '../i18n';
 import type { NavRoute } from './TopNav';
-import { StatusDot } from './ui';
+import { StatusDot, regionFlag } from './ui';
 
 interface CommandItem {
   id: string;
@@ -76,14 +76,17 @@ export function CommandPalette({
       },
     ];
 
-    const nodeItems: CommandItem[] = nodes.map((n) => ({
-      id: `node-${n.id}`,
-      group: t('nav.nodes'),
-      label: n.name,
-      sub: `${n.host}:${n.agent_port}${n.region ? ` · ${n.region}` : ''}`,
-      icon: <StatusDot status={n.status} />,
-      run: () => onOpenNode(n.id),
-    }));
+    const nodeItems: CommandItem[] = nodes.map((n) => {
+      const flag = regionFlag(n.region);
+      return {
+        id: `node-${n.id}`,
+        group: t('nav.nodes'),
+        label: flag ? `${flag} ${n.name}` : n.name,
+        sub: `${n.host}:${n.agent_port}${n.region ? ` · ${n.region}` : ''}`,
+        icon: <StatusDot status={n.status} />,
+        run: () => onOpenNode(n.id),
+      };
+    });
 
     const profileItems: CommandItem[] = templates.map((tpl) => ({
       id: `profile-${tpl.id}`,
@@ -103,7 +106,7 @@ export function CommandPalette({
       run: () => onOpenFile(f.id),
     }));
 
-    const all = [...nodeItems, ...profileItems, ...fileItems, ...pages];
+    const all = [...pages, ...nodeItems, ...profileItems, ...fileItems];
     const q = query.trim().toLowerCase();
     if (!q) return all;
     return all.filter(
@@ -164,6 +167,10 @@ export function CommandPalette({
             onChange={(e) => setQuery(e.target.value)}
             placeholder={t('palette.placeholder')}
             autoFocus
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            autoComplete="off"
             className="w-full bg-transparent text-xs text-white placeholder:text-[#6f7688] focus:outline-none"
           />
           <kbd className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-[#7e8599]">
