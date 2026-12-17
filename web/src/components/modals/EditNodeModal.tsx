@@ -412,16 +412,16 @@ export function EditNodeModal({
                   ? 'Офлайн'
                   : 'Проблема'
             }
-            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.04] text-lg shadow-inner"
+            className="relative flex h-9 w-9 shrink-0 items-center justify-center text-2xl leading-none"
           >
-            {flag ? <span>{flag}</span> : <Server className="h-4 w-4 text-[#8b93a7]" />}
+            {flag ? <span>{flag}</span> : <Server className="h-5 w-5 text-[#8b93a7]" />}
             <span
-              className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#161922] ${
+              className={`absolute right-0 bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[#161922] ${
                 activeNode.status === 'online'
-                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.55)]'
+                  ? 'bg-emerald-500/80'
                   : activeNode.status === 'offline'
-                    ? 'bg-rose-400'
-                    : 'bg-amber-400'
+                    ? 'bg-rose-400/80'
+                    : 'bg-amber-400/80'
               }`}
             />
           </div>
