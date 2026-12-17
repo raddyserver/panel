@@ -31,6 +31,7 @@ import {
   CopyBox,
   Drawer,
   ProgressBar,
+  RegionSelect,
   Sparkline,
   StatusBadge,
   btnGhostCls,
@@ -716,13 +717,8 @@ export function EditNodeModal({
                 <input value={name} onChange={(e) => setName(e.target.value)} className={fieldCls} />
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Регион</label>
-                <input
-                  value={region}
-                  onChange={(e) => setRegion(e.target.value)}
-                  placeholder="DE"
-                  className={fieldCls}
-                />
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Страна / Регион</label>
+                <RegionSelect value={region} onChange={setRegion} />
               </div>
             </div>
 

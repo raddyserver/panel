@@ -4,6 +4,7 @@ import { api, type NodeRow, type TemplateRow } from '../../api';
 import {
   CopyBox,
   Drawer,
+  RegionSelect,
   StatusBadge,
   btnGhostCls,
   btnPrimaryCls,
@@ -170,13 +171,8 @@ export function CreateNodeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Регион</label>
-              <input
-                placeholder="DE"
-                value={region}
-                onChange={(e) => setRegion(e.target.value)}
-                className={inputCls}
-              />
+              <label className="mb-1 block text-[11px] text-[#838a9c]">Страна / Регион</label>
+              <RegionSelect value={region} onChange={setRegion} />
             </div>
           </div>
 

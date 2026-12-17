@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Loader2, X } from 'lucide-react';
+import { Check, ChevronDown, Copy, Globe, Loader2, Search, X } from 'lucide-react';
 
 /** Keeps an overlay mounted briefly while playing its close animation. */
 function usePresence(open: boolean, durationMs = 200) {
@@ -835,36 +835,257 @@ export function formatRelativeTime(iso: string | null): string {
   return `${Math.floor(diff / 86400)}д назад`;
 }
 
+export interface CountryOption {
+  code: string;
+  flag: string;
+  name: string;
+  en: string;
+}
+
+export const COUNTRIES: CountryOption[] = [
+  { code: 'DE', flag: '🇩🇪', name: 'Германия', en: 'Germany' },
+  { code: 'NL', flag: '🇳🇱', name: 'Нидерланды', en: 'Netherlands' },
+  { code: 'FI', flag: '🇫🇮', name: 'Финляндия', en: 'Finland' },
+  { code: 'RU', flag: '🇷🇺', name: 'Россия', en: 'Russia' },
+  { code: 'SE', flag: '🇸🇪', name: 'Швеция', en: 'Sweden' },
+  { code: 'NO', flag: '🇳🇴', name: 'Норвегия', en: 'Norway' },
+  { code: 'PL', flag: '🇵🇱', name: 'Польша', en: 'Poland' },
+  { code: 'GB', flag: '🇬🇧', name: 'Великобритания', en: 'United Kingdom' },
+  { code: 'FR', flag: '🇫🇷', name: 'Франция', en: 'France' },
+  { code: 'CH', flag: '🇨🇭', name: 'Швейцария', en: 'Switzerland' },
+  { code: 'AT', flag: '🇦🇹', name: 'Австрия', en: 'Austria' },
+  { code: 'IT', flag: '🇮🇹', name: 'Италия', en: 'Italy' },
+  { code: 'ES', flag: '🇪🇸', name: 'Испания', en: 'Spain' },
+  { code: 'CZ', flag: '🇨🇿', name: 'Чехия', en: 'Czechia' },
+  { code: 'EE', flag: '🇪🇪', name: 'Эстония', en: 'Estonia' },
+  { code: 'LV', flag: '🇱🇻', name: 'Латвия', en: 'Latvia' },
+  { code: 'LT', flag: '🇱🇹', name: 'Литва', en: 'Lithuania' },
+  { code: 'US', flag: '🇺🇸', name: 'США', en: 'United States' },
+  { code: 'CA', flag: '🇨🇦', name: 'Канада', en: 'Canada' },
+  { code: 'TR', flag: '🇹🇷', name: 'Турция', en: 'Turkey' },
+  { code: 'KZ', flag: '🇰🇿', name: 'Казахстан', en: 'Kazakhstan' },
+  { code: 'AM', flag: '🇦🇲', name: 'Армения', en: 'Armenia' },
+  { code: 'GE', flag: '🇬🇪', name: 'Грузия', en: 'Georgia' },
+  { code: 'AE', flag: '🇦🇪', name: 'ОАЭ', en: 'UAE' },
+  { code: 'SG', flag: '🇸🇬', name: 'Сингапур', en: 'Singapore' },
+  { code: 'JP', flag: '🇯🇵', name: 'Япония', en: 'Japan' },
+  { code: 'HK', flag: '🇭🇰', name: 'Гонконг', en: 'Hong Kong' },
+  { code: 'KR', flag: '🇰🇷', name: 'Южная Корея', en: 'South Korea' },
+  { code: 'IE', flag: '🇮🇪', name: 'Ирландия', en: 'Ireland' },
+  { code: 'BE', flag: '🇧🇪', name: 'Бельгия', en: 'Belgium' },
+  { code: 'DK', flag: '🇩🇰', name: 'Дания', en: 'Denmark' },
+  { code: 'PT', flag: '🇵🇹', name: 'Португалия', en: 'Portugal' },
+  { code: 'BG', flag: '🇧🇬', name: 'Болгария', en: 'Bulgaria' },
+  { code: 'RO', flag: '🇷🇴', name: 'Румыния', en: 'Romania' },
+  { code: 'MD', flag: '🇲🇩', name: 'Молдова', en: 'Moldova' },
+  { code: 'UA', flag: '🇺🇦', name: 'Украина', en: 'Ukraine' },
+  { code: 'UZ', flag: '🇺🇿', name: 'Узбекистан', en: 'Uzbekistan' },
+  { code: 'IL', flag: '🇮🇱', name: 'Израиль', en: 'Israel' },
+  { code: 'IN', flag: '🇮🇳', name: 'Индия', en: 'India' },
+  { code: 'AU', flag: '🇦🇺', name: 'Австралия', en: 'Australia' },
+  { code: 'BR', flag: '🇧🇷', name: 'Бразилия', en: 'Brazil' },
+];
+
+const COUNTRY_BY_CODE = new Map(COUNTRIES.map((c) => [c.code, c]));
+
 export function regionFlag(region?: string): string {
-  const code = (region ?? '').trim().toUpperCase().slice(0, 2);
-  if (!/^[A-Z]{2}$/.test(code)) return '';
-  const map: Record<string, string> = {
-    DE: '🇩🇪',
-    NL: '🇳🇱',
-    RU: '🇷🇺',
-    FI: '🇫🇮',
-    US: '🇺🇸',
-    GB: '🇬🇧',
-    UK: '🇬🇧',
-    FR: '🇫🇷',
-    PL: '🇵🇱',
-    SE: '🇸🇪',
-    NO: '🇳🇴',
-    SG: '🇸🇬',
-    JP: '🇯🇵',
-    CH: '🇨🇭',
-    AT: '🇦🇹',
-    IT: '🇮🇹',
-    ES: '🇪🇸',
-    TR: '🇹🇷',
-    KZ: '🇰🇿',
-    EE: '🇪🇪',
-    LV: '🇱🇻',
-    LT: '🇱🇹',
-    CA: '🇨🇦',
-    HK: '🇭🇰',
-  };
-  return map[code] ?? '';
+  const code = (region ?? '').trim().toUpperCase();
+  if (code === 'UK') return '🇬🇧';
+  return COUNTRY_BY_CODE.get(code)?.flag ?? '';
+}
+
+export function RegionSelect({
+  value,
+  onChange,
+  placeholder = 'Выберите страну',
+}: {
+  value: string;
+  onChange: (code: string) => void;
+  placeholder?: string;
+}) {
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [pos, setPos] = useState<{ top: number; left: number; width: number; up: boolean } | null>(
+    null,
+  );
+
+  const normalized = value.trim().toUpperCase();
+  const selected = COUNTRY_BY_CODE.get(normalized === 'UK' ? 'GB' : normalized) ?? null;
+
+  const updatePosition = useCallback(() => {
+    const el = triggerRef.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const spaceBelow = window.innerHeight - r.bottom;
+    const up = spaceBelow < 290 && r.top > spaceBelow;
+    const menuWidth = Math.max(r.width, 240);
+    const left = Math.min(r.left, window.innerWidth - menuWidth - 12);
+    setPos({
+      top: up ? r.top - 6 : r.bottom + 6,
+      left: Math.max(12, left),
+      width: menuWidth,
+      up,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    setQuery('');
+    updatePosition();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('resize', updatePosition);
+    window.addEventListener('scroll', updatePosition, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('resize', updatePosition);
+      window.removeEventListener('scroll', updatePosition, true);
+    };
+  }, [open, updatePosition]);
+
+  const filtered = COUNTRIES.filter((c) => {
+    const q = query.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      c.name.toLowerCase().includes(q) ||
+      c.en.toLowerCase().includes(q) ||
+      c.code.toLowerCase().includes(q)
+    );
+  });
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs transition-all duration-150 ${
+          open
+            ? 'border-indigo-400/55 bg-[#0d1017] ring-2 ring-indigo-500/15'
+            : 'border-white/[0.07] bg-[#0f1218] hover:border-white/[0.13]'
+        }`}
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          {selected ? (
+            <>
+              <span className="text-sm leading-none">{selected.flag}</span>
+              <span className="truncate text-[#f3f4f6]">{selected.name}</span>
+            </>
+          ) : value.trim() ? (
+            <>
+              <Globe className="h-3.5 w-3.5 shrink-0 text-[#7e8599]" />
+              <span className="truncate text-[#f3f4f6]">{value}</span>
+            </>
+          ) : (
+            <>
+              <Globe className="h-3.5 w-3.5 shrink-0 text-[#5c6378]" />
+              <span className="truncate text-[#62697d]">{placeholder}</span>
+            </>
+          )}
+        </span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 shrink-0 text-[#7e8599] transition-transform duration-200 ${
+            open ? 'rotate-180 text-indigo-300' : ''
+          }`}
+        />
+      </button>
+
+      {open &&
+        pos &&
+        createPortal(
+          <>
+            <div className="fixed inset-0 z-[70]" onMouseDown={() => setOpen(false)} />
+            <div
+              style={{
+                position: 'fixed',
+                left: pos.left,
+                width: pos.width,
+                ...(pos.up ? { bottom: window.innerHeight - pos.top } : { top: pos.top }),
+              }}
+              className="animate-toast-enter z-[75] overflow-hidden rounded-2xl border border-white/[0.1] bg-[#181c26]/98 shadow-2xl shadow-black/80 backdrop-blur-xl"
+            >
+              <div className="flex items-center gap-2 border-b border-white/[0.06] px-3 py-2.5">
+                <Search className="h-3.5 w-3.5 shrink-0 text-[#697084]" />
+                <input
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Поиск страны..."
+                  autoFocus
+                  className="w-full bg-transparent text-xs text-white placeholder:text-[#62697d] focus:outline-none"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    className="text-[#697084] hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="max-h-56 overflow-y-auto p-1.5">
+                {filtered.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-xs text-[#697084]">Не найдено</div>
+                ) : (
+                  filtered.map((c) => {
+                    const active = selected?.code === c.code;
+                    return (
+                      <button
+                        key={c.code}
+                        type="button"
+                        onClick={() => {
+                          onChange(c.code);
+                          setOpen(false);
+                        }}
+                        className={`flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-left text-xs transition-colors ${
+                          active
+                            ? 'bg-indigo-500/15 font-medium text-white'
+                            : 'text-[#d1d5db] hover:bg-white/[0.06] hover:text-white'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <span className="text-sm leading-none">{c.flag}</span>
+                          <span className="truncate">{c.name}</span>
+                        </span>
+                        <span className="flex shrink-0 items-center gap-2">
+                          <span className="text-[10.5px] text-[#697084]">{c.code}</span>
+                          {active && <Check className="h-3.5 w-3.5 text-indigo-300" />}
+                        </span>
+                      </button>
+                    );
+                  })
+                )}
+
+                {value && (
+                  <>
+                    <div className="my-1 border-t border-white/[0.06]" />
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onChange('');
+                        setOpen(false);
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs text-[#8b93a7] transition-colors hover:bg-white/[0.06] hover:text-white"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                      <span>Очистить регион</span>
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </>,
+          document.body,
+        )}
+    </>
+  );
 }
 
 export const inputCls =
