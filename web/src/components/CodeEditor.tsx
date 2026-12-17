@@ -4,15 +4,15 @@ import { HighlightStyle, StreamLanguage, syntaxHighlighting } from '@codemirror/
 import { tags as t } from '@lezer/highlight';
 import { useMemo } from 'react';
 
-const remnaDarkHighlight = HighlightStyle.define([
-  { tag: t.keyword, color: '#60a5fa' },
-  { tag: t.propertyName, color: '#7dd3fc' },
-  { tag: t.string, color: '#fca5a5' },
-  { tag: t.number, color: '#86efac' },
+const mistGlassHighlight = HighlightStyle.define([
+  { tag: t.keyword, color: '#7dd3fc' },
+  { tag: t.propertyName, color: '#93c5fd' },
+  { tag: t.string, color: '#86efac' },
+  { tag: t.number, color: '#fcd34d' },
   { tag: t.bool, color: '#c4b5fd' },
   { tag: t.null, color: '#c4b5fd' },
   { tag: t.comment, color: '#64748b', fontStyle: 'italic' },
-  { tag: t.variableName, color: '#2dd4bf' },
+  { tag: t.variableName, color: '#a5b4fc' },
   { tag: t.brace, color: '#fbbf24' },
   { tag: t.bracket, color: '#94a3b8' },
   { tag: t.operator, color: '#94a3b8' },
@@ -31,16 +31,17 @@ const caddyfileLanguage = StreamLanguage.define({
     if (stream.match(/[{}]/)) return 'brace';
     if (stream.match(/^https?:\/\/\S+/)) return 'string';
     if (stream.match(/^h2c(\+unix)?\/\/\S+/) || stream.match(/^unix\/\S+/)) return 'string';
+    if (stream.match(/^\/[a-zA-Z0-9_./-]+/)) return 'string';
     if (stream.match(/^\d+(\.\d+)?(ms|s|m|h|d|KiB|MiB|GiB|k|M|G)?\b/)) return 'number';
     if (stream.match(/^@[a-zA-Z0-9_-]+/)) return 'variableName';
     if (
       stream.match(
-        /^(reverse_proxy|handle|handle_path|handle_errors|respond|redir|header|header_up|header_down|tls|encode|file_server|rate_limit|waf|hostup|proxy|route|log|metrics_addr|http_port|https_port|auto_https|tls_alpn_mode|h2_keepalive_interval|tcp_keepalive|max_streams_per_conn|trusted_proxies|real_ip_header|remote_ip|remote_ip_file|proxy_protocol)\b/,
+        /^(profile|reverse_proxy|handle|handle_path|handle_errors|respond|redir|header|header_up|header_down|tls|tls_server_name|tls_insecure_skip_verify|tls_alpn_mode|tls_ciphers|tls_prefer_server_ciphers|tls_session_tickets|default_sni_catchall|blocking_telemetry|h2_profile|http1_profile|h2_keepalive_interval|h2_max_frame_size|tcp_keepalive|max_streams_per_conn|trusted_proxies|real_ip_header|remote_ip|remote_ip_file|proxy_protocol|health_check|lb_policy|encode|file_server|rate_limit|waf|hostup|proxy|route|l4|log|access_log|log_level|metrics_addr|http_port|https_port|auto_https)\b/,
       )
     ) {
       return 'keyword';
     }
-    if (stream.match(/^(on|off|true|false|nginx|standard)\b/)) return 'bool';
+    if (stream.match(/^(on|off|true|false|nginx|strict|standard|latency|tls|tcp|http)\b/)) return 'bool';
     stream.next();
     return null;
   },
@@ -61,7 +62,7 @@ export function CodeEditor({
 }) {
   const extensions = useMemo(
     () => [
-      syntaxHighlighting(remnaDarkHighlight),
+      syntaxHighlighting(mistGlassHighlight),
       format === 'json' ? json() : caddyfileLanguage,
     ],
     [format],

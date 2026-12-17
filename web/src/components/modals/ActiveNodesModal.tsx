@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Upload, XCircle } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
-import { Modal, StatusBadge, btnGhostCls, btnPrimaryCls } from '../ui';
+import { Drawer, StatusBadge, StatusDot, btnGhostCls, btnPrimaryCls, regionFlag } from '../ui';
 
 export function ActiveNodesModal({
   profile,
@@ -37,7 +37,7 @@ export function ActiveNodesModal({
       const failed = res.results.filter((r) => !r.outcome.ok).length;
       notify(
         failed === 0 ? 'ok' : 'err',
-        `Deployed to ${res.deployed} node(s)${failed ? `, ${failed} failed` : ''}`,
+        `Задеплоено на ${res.deployed} нод${failed ? `, ошибок: ${failed}` : ''}`,
       );
       await onDeployed();
     } catch (e) {
@@ -54,16 +54,16 @@ export function ActiveNodesModal({
   };
 
   return (
-    <Modal
+    <Drawer
       open={Boolean(profile)}
       onClose={handleClose}
-      size="md"
-      title={active ? `Deploy · ${active.name}` : 'Deploy'}
-      subtitle={`${attached.length} attached node(s)`}
+      widthClass="max-w-[440px]"
+      title={active ? `Деплой «${active.name}»` : 'Деплой'}
+      subtitle={`${attached.length} привязанных нод · без обрыва туннелей`}
       footer={
         <>
           <button type="button" disabled={busy} onClick={handleClose} className={btnGhostCls}>
-            Close
+            Закрыть
           </button>
           <button
             type="button"
@@ -76,55 +76,72 @@ export function ActiveNodesModal({
             ) : (
               <Upload className="h-3.5 w-3.5" />
             )}
-            {busy ? 'Deploying...' : `Deploy All (${attached.length})`}
+            {busy ? 'Деплой...' : `Задеплоить (${attached.length})`}
           </button>
         </>
       }
     >
       {attached.length === 0 ? (
-        <div className="py-8 text-center text-xs text-zinc-500">
-          No nodes are assigned to this profile yet. Assign it from the Nodes tab.
+        <div className="rounded-2xl border border-white/[0.05] bg-[#12151c] p-6 text-center text-xs text-[#7e8599]">
+          К этому профилю пока не привязана ни одна нода. Назначьте профиль в шторке ноды.
         </div>
       ) : (
-        <div className="space-y-1.5">
-          {attached.map((n) => {
-            const res = results?.find((r) => r.node_name === n.name);
-            return (
-              <div
-                key={n.id}
-                className="flex items-center justify-between rounded-lg border border-[#242832] bg-[#101217] px-3.5 py-2.5 text-xs"
-              >
-                <div>
-                  <div className="font-medium text-zinc-100">{n.name}</div>
-                  <div className="font-mono text-[11px] text-zinc-500">
-                    {n.host}:{n.agent_port}
+        <div className="space-y-4 text-xs">
+          <div className="space-y-2">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+              Целевые ноды ({attached.length})
+            </div>
+            {attached.map((n) => {
+              const res = results?.find((r) => r.node_name === n.name);
+              const flag = regionFlag(n.region);
+              return (
+                <div
+                  key={n.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#12151c] px-3.5 py-2.5"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <StatusDot status={n.status} />
+                    <div className="min-w-0">
+                      <div className="truncate font-medium text-[#f3f4f6]">
+                        {flag ? `${flag} ` : ''}
+                        {n.name}
+                      </div>
+                      <div className="truncate text-[11px] text-[#697084] tabular-nums">
+                        {n.host}:{n.agent_port}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0">
+                    {res ? (
+                      res.outcome.ok ? (
+                        <span className="inline-flex items-center gap-1 text-emerald-400">
+                          <CheckCircle2 className="h-3.5 w-3.5" />
+                          Применено
+                        </span>
+                      ) : (
+                        <span
+                          title={res.outcome.error}
+                          className="inline-flex items-center gap-1 text-rose-300"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                          Ошибка
+                        </span>
+                      )
+                    ) : (
+                      <StatusBadge status={n.status} />
+                    )}
                   </div>
                 </div>
-                <div>
-                  {res ? (
-                    res.outcome.ok ? (
-                      <span className="inline-flex items-center gap-1 text-emerald-400">
-                        <CheckCircle2 className="h-3.5 w-3.5" />
-                        Applied
-                      </span>
-                    ) : (
-                      <span
-                        title={res.outcome.error}
-                        className="inline-flex items-center gap-1 text-rose-400"
-                      >
-                        <XCircle className="h-3.5 w-3.5" />
-                        Failed
-                      </span>
-                    )
-                  ) : (
-                    <StatusBadge status={n.status} />
-                  )}
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
+
+          <div className="rounded-xl border border-white/[0.05] bg-[#12151c] p-3.5 text-[11px] leading-relaxed text-[#7e8599]">
+            Перед перезагрузкой агент автоматически проверяет итоговый конфиг через{' '}
+            <span className="text-[#c8cdd8]">raddy validate</span> и откатывается при ошибке.
+          </div>
         </div>
       )}
-    </Modal>
+    </Drawer>
   );
 }

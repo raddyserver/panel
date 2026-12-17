@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  Activity,
   ArrowRight,
-  BarChart3,
   FileCode2,
-  FolderKey,
+  FolderOpen,
   History,
   Home,
   Search,
@@ -51,57 +51,57 @@ export function CommandPalette({
     const pages: CommandItem[] = [
       {
         id: 'nav-home',
-        group: 'Pages',
-        label: 'Home',
-        sub: 'Cluster overview',
-        icon: <Home className="h-3.5 w-3.5 text-zinc-500" />,
+        group: 'Разделы',
+        label: 'Обзор',
+        sub: 'Сводка кластера',
+        icon: <Home className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('home'),
       },
       {
         id: 'nav-nodes',
-        group: 'Pages',
-        label: 'Nodes',
-        sub: `${nodes.length} server(s)`,
-        icon: <Server className="h-3.5 w-3.5 text-zinc-500" />,
+        group: 'Разделы',
+        label: 'Ноды',
+        sub: `${nodes.length} серверов`,
+        icon: <Server className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('nodes'),
       },
       {
         id: 'nav-metrics',
-        group: 'Pages',
-        label: 'Metrics',
-        sub: 'Host & proxy telemetry',
-        icon: <BarChart3 className="h-3.5 w-3.5 text-zinc-500" />,
+        group: 'Разделы',
+        label: 'Телеметрия',
+        sub: 'Пул, щит и L4',
+        icon: <Activity className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('nodes-metrics'),
       },
       {
         id: 'nav-profiles',
-        group: 'Pages',
-        label: 'Config Profiles',
-        sub: `${templates.length} profile(s)`,
-        icon: <FileCode2 className="h-3.5 w-3.5 text-zinc-500" />,
+        group: 'Разделы',
+        label: 'Профили',
+        sub: `${templates.length} профилей`,
+        icon: <FileCode2 className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('profiles'),
       },
       {
         id: 'nav-files',
-        group: 'Pages',
-        label: 'Files',
-        sub: `${files.length} managed file(s)`,
-        icon: <FolderKey className="h-3.5 w-3.5 text-zinc-500" />,
+        group: 'Разделы',
+        label: 'Файлы',
+        sub: `${files.length} файлов`,
+        icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('files'),
       },
       {
         id: 'nav-audit',
-        group: 'Pages',
-        label: 'Audit Log',
-        sub: 'Control-plane events',
-        icon: <History className="h-3.5 w-3.5 text-zinc-500" />,
+        group: 'Разделы',
+        label: 'Аудит',
+        sub: 'Журнал событий',
+        icon: <History className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('audit'),
       },
     ];
 
     const nodeItems: CommandItem[] = nodes.map((n) => ({
       id: `node-${n.id}`,
-      group: 'Nodes',
+      group: 'Ноды',
       label: n.name,
       sub: `${n.host}:${n.agent_port}${n.region ? ` · ${n.region}` : ''}`,
       icon: <StatusDot status={n.status} />,
@@ -110,19 +110,19 @@ export function CommandPalette({
 
     const profileItems: CommandItem[] = templates.map((t) => ({
       id: `profile-${t.id}`,
-      group: 'Config Profiles',
+      group: 'Профили',
       label: t.name,
       sub: t.format === 'json' ? 'raddy.json' : 'Raddyfile',
-      icon: <FileCode2 className="h-3.5 w-3.5 text-zinc-500" />,
+      icon: <FileCode2 className="h-3.5 w-3.5 text-[#7e8599]" />,
       run: () => onOpenProfile(t.id),
     }));
 
     const fileItems: CommandItem[] = files.map((f) => ({
       id: `file-${f.id}`,
-      group: 'Files',
+      group: 'Файлы',
       label: f.name,
       sub: `managed/${f.rel_path}`,
-      icon: <FolderKey className="h-3.5 w-3.5 text-zinc-500" />,
+      icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
       run: () => onOpenFile(f.id),
     }));
 
@@ -174,29 +174,29 @@ export function CommandPalette({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-start justify-center bg-black/70 px-4 pt-[14vh]"
+      className="fixed inset-0 z-[60] flex items-start justify-center bg-[#090b10]/70 px-4 pt-[14vh] backdrop-blur-[3px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="animate-toast-enter w-full max-w-lg overflow-hidden rounded-xl border border-[#2a2f3a] bg-[#14171d] shadow-2xl shadow-black/80">
-        <div className="flex items-center gap-2.5 border-b border-[#222630] px-4 py-3">
-          <Search className="h-4 w-4 text-zinc-500" />
+      <div className="animate-toast-enter w-full max-w-lg overflow-hidden rounded-2xl border border-white/[0.09] bg-[#171a21] shadow-2xl shadow-black/80">
+        <div className="flex items-center gap-2.5 border-b border-white/[0.06] px-4 py-3.5">
+          <Search className="h-4 w-4 text-[#7e8599]" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Jump to node, profile, file, or page..."
+            placeholder="Перейти к ноде, профилю, файлу или разделу..."
             autoFocus
-            className="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+            className="w-full bg-transparent text-xs text-white placeholder:text-[#6f7688] focus:outline-none"
           />
-          <kbd className="rounded border border-[#2a2f3a] bg-[#1a1d24] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+          <kbd className="rounded-lg border border-white/[0.08] bg-white/[0.04] px-1.5 py-0.5 text-[10px] text-[#7e8599]">
             ESC
           </kbd>
         </div>
 
         <div className="max-h-80 overflow-y-auto p-1.5">
           {items.length === 0 ? (
-            <div className="py-8 text-center text-xs text-zinc-500">No results</div>
+            <div className="py-8 text-center text-xs text-[#6f7688]">Ничего не найдено</div>
           ) : (
             items.map((item, idx) => {
               const active = idx === selected;
@@ -209,8 +209,8 @@ export function CommandPalette({
                     item.run();
                     onClose();
                   }}
-                  className={`flex w-full items-center justify-between gap-3 rounded-lg px-3 py-2 text-left text-xs transition-colors ${
-                    active ? 'bg-[#212631] text-zinc-100' : 'text-zinc-300 hover:bg-[#1a1e26]'
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                    active ? 'bg-indigo-500/15 text-white' : 'text-[#c8cdd8] hover:bg-white/[0.04]'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -219,14 +219,12 @@ export function CommandPalette({
                     </span>
                     <span className="truncate font-medium">{item.label}</span>
                     {item.sub && (
-                      <span className="truncate font-mono text-[11px] text-zinc-500">
-                        {item.sub}
-                      </span>
+                      <span className="truncate text-[11px] text-[#7e8599]">{item.sub}</span>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
-                    <span className="text-[10px] text-zinc-600">{item.group}</span>
-                    {active && <ArrowRight className="h-3 w-3 text-zinc-400" />}
+                    <span className="text-[10px] text-[#697084]">{item.group}</span>
+                    {active && <ArrowRight className="h-3 w-3 text-indigo-300" />}
                   </div>
                 </button>
               );

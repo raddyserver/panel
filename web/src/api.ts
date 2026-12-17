@@ -110,6 +110,11 @@ export interface RevisionRow {
   applied_at: string | null;
 }
 
+export interface MetricPointRow {
+  recorded_at: string;
+  payload: NodeRow['last_metrics'];
+}
+
 export interface AuditRow {
   id: number;
   actor: string;
@@ -205,6 +210,8 @@ export const api = {
       method: 'POST',
     }),
   pollNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}/poll`, { method: 'POST' }),
+  nodeMetrics: (id: string, minutes = 60) =>
+    request<MetricPointRow[]>(`/api/v1/nodes/${id}/metrics?minutes=${minutes}`),
   renderNode: (id: string) =>
     request<{
       format: string;

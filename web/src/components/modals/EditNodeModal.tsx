@@ -28,18 +28,19 @@ import {
 import { CodeEditor } from '../CodeEditor';
 import {
   CopyBox,
-  IconBtn,
-  Modal,
+  Drawer,
   ProgressBar,
   StatusBadge,
   btnGhostCls,
   btnPrimaryCls,
+  formatRelativeTime,
   formatUptime,
   inputCls,
+  regionFlag,
   type ConfirmOptions,
 } from '../ui';
 
-export type NodeModalTab = 'overview' | 'config' | 'preview' | 'revisions';
+export type NodeDrawerTab = 'overview' | 'config';
 
 export function EditNodeModal({
   node,
@@ -53,7 +54,7 @@ export function EditNodeModal({
   notify,
 }: {
   node: NodeRow | null;
-  initialTab?: NodeModalTab;
+  initialTab?: NodeDrawerTab;
   templates: TemplateRow[];
   files: ManagedFileRow[];
   onClose: () => void;
@@ -66,7 +67,7 @@ export function EditNodeModal({
   if (node) lastNodeRef.current = node;
   const activeNode = node ?? lastNodeRef.current;
 
-  const [tab, setTab] = useState<NodeModalTab>(initialTab);
+  const [tab, setTab] = useState<NodeDrawerTab>(initialTab);
 
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
@@ -85,7 +86,6 @@ export function EditNodeModal({
     sha256: string;
   } | null>(null);
   const [revisions, setRevisions] = useState<RevisionRow[]>([]);
-  const [revisionsLoaded, setRevisionsLoaded] = useState(false);
   const [expandedRevId, setExpandedRevId] = useState<string | null>(null);
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
@@ -175,7 +175,6 @@ export function EditNodeModal({
     }
     if (revRes.status === 'fulfilled') {
       setRevisions(revRes.value);
-      setRevisionsLoaded(true);
     }
   }, []);
 
@@ -187,7 +186,6 @@ export function EditNodeModal({
     setActionResult(null);
     setRotatedEnv(null);
     setExpandedRevId(null);
-    setRevisionsLoaded(false);
     hydrateFromNode(node);
     void fetchSecondaryData(node.id, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -223,11 +221,11 @@ export function EditNodeModal({
           notify(
             res.ok ? 'ok' : 'err',
             res.ok
-              ? `Deployed rev #${res.revision_num} to ${updated.name}`
-              : `Deploy failed (${res.result.rolled_back ? 'auto-rolled back' : res.result.stage})`,
+              ? `Задеплоена ревизия #${res.revision_num} на ${updated.name}`
+              : `Ошибка деплоя (${res.result.rolled_back ? 'авто-откат' : res.result.stage})`,
           );
         } else {
-          notify('ok', `Saved ${updated.name}`);
+          notify('ok', `Сохранено: ${updated.name}`);
         }
         await onRefresh();
         await fetchSecondaryData(activeNode.id, false);
@@ -265,7 +263,7 @@ export function EditNodeModal({
       await fetchSecondaryData(activeNode.id, false);
       notify(
         res.result.ok ? 'ok' : 'err',
-        res.result.ok ? 'Remote raddy validate passed' : 'Validation failed',
+        res.result.ok ? 'Конфиг валиден (raddy validate)' : 'Ошибка валидации',
       );
     } catch (e) {
       notify('err', (e as Error).message);
@@ -281,7 +279,7 @@ export function EditNodeModal({
       const res = await api.reloadNode(activeNode.id);
       notify(
         res.ok ? 'ok' : 'err',
-        res.ok ? `Reloaded ${activeNode.name} (SIGUSR1)` : (res.error ?? 'Reload failed'),
+        res.ok ? `Reload (SIGUSR1) выполнен на ${activeNode.name}` : (res.error ?? 'Ошибка reload'),
       );
     } catch (e) {
       notify('err', (e as Error).message);
@@ -296,7 +294,7 @@ export function EditNodeModal({
     try {
       await api.pollNode(activeNode.id);
       await onRefresh();
-      notify('ok', 'Telemetry refreshed');
+      notify('ok', 'Метрики обновлены');
     } catch (e) {
       notify('err', (e as Error).message);
     } finally {
@@ -304,12 +302,46 @@ export function EditNodeModal({
     }
   };
 
+  const handleRotateCert = () => {
+    if (!activeNode) return;
+    onConfirm({
+      title: `Перевыпустить сертификат для «${activeNode.name}»?`,
+      description:
+        'Будет выпущен новый mTLS-сертификат агента. Его потребуется обновить в /etc/raddy/agent.env на сервере.',
+      confirmLabel: 'Перевыпустить',
+      danger: true,
+      onConfirm: async () => {
+        const res = await api.rotateCert(activeNode.id);
+        setRotatedEnv(res.agent_env_snippet);
+        setTab('overview');
+        notify('ok', 'Выпущен новый сертификат агента');
+      },
+    });
+  };
+
+  const handleDelete = () => {
+    if (!activeNode) return;
+    onConfirm({
+      title: `Удалить ноду «${activeNode.name}»?`,
+      description: 'Нода и вся история её ревизий будут удалены из панели.',
+      confirmLabel: 'Удалить',
+      danger: true,
+      onConfirm: async () => {
+        await api.deleteNode(activeNode.id);
+        setBaselineSig('');
+        onClose();
+        await onRefresh();
+        notify('ok', `Удалена нода ${activeNode.name}`);
+      },
+    });
+  };
+
   const requestClose = () => {
     if (isDirty) {
       onConfirm({
-        title: 'Discard unsaved changes?',
-        description: `You have unsaved edits on "${activeNode?.name}". Closing will discard them.`,
-        confirmLabel: 'Discard',
+        title: 'Закрыть без сохранения?',
+        description: `На ноде «${activeNode?.name}» есть несохранённые изменения.`,
+        confirmLabel: 'Отбросить',
         danger: true,
         onConfirm: () => {
           setBaselineSig('');
@@ -334,78 +366,73 @@ export function EditNodeModal({
     (r?.active_connections?.websocket ?? 0);
   const activeProfile = templates.find((t) => t.id === templateId);
   const busy = busyAction !== null;
+  const flag = regionFlag(activeNode?.region);
 
   return (
-    <Modal
+    <Drawer
       open={Boolean(node)}
       onClose={requestClose}
-      size="2xl"
-      title={activeNode?.name ?? ''}
-      subtitle={activeNode ? `${activeNode.host}:${activeNode.agent_port}` : ''}
+      widthClass="max-w-[580px]"
+      title={activeNode ? `${flag ? `${flag} ` : ''}${activeNode.name}` : ''}
+      subtitle={
+        activeNode
+          ? `${activeNode.host}:${activeNode.agent_port}${activeNode.region ? ` · ${activeNode.region}` : ''}`
+          : ''
+      }
       headerExtra={
         activeNode && (
           <div className="flex items-center gap-2">
             <StatusBadge status={activeNode.status} />
-            {activeNode.region && (
-              <span className="rounded border border-[#262b36] bg-[#181b22] px-1.5 py-0.5 font-mono text-[10px] uppercase text-zinc-400">
-                {activeNode.region}
+            {isDirty && (
+              <span className="rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200">
+                Изменено
               </span>
             )}
           </div>
         )
       }
+      headerActions={
+        <button
+          type="button"
+          onClick={handleDelete}
+          title="Удалить ноду"
+          className="rounded-xl p-2 text-[#7e8599] transition-colors hover:bg-rose-500/12 hover:text-rose-300"
+        >
+          <Trash2 className="h-4 w-4" />
+        </button>
+      }
       headerBottom={
-        <div className="flex items-center gap-1">
+        /* T3: Strictly 2 clean tabs */
+        <div className="flex items-center gap-6">
           {(
             [
-              ['overview', 'Overview'],
-              ['config', 'Configuration'],
-              ['preview', 'Preview'],
-              ['revisions', `Revisions${revisionsLoaded ? ` (${revisions.length})` : ''}`],
+              ['overview', 'Состояние и доступ'],
+              ['config', `Конфигурация${revisions.length ? ` (${revisions.length})` : ''}`],
             ] as const
-          ).map(([id, label]) => {
-            const active = tab === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setTab(id)}
-                className={`relative px-3 py-2 text-xs font-medium transition-colors ${
-                  active ? 'text-zinc-100' : 'text-zinc-500 hover:text-zinc-300'
-                }`}
-              >
-                {label}
-                <span
-                  className={`absolute inset-x-2 bottom-0 h-[2px] rounded-full transition-opacity ${
-                    active ? 'bg-zinc-100 opacity-100' : 'opacity-0'
-                  }`}
-                />
-              </button>
-            );
-          })}
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`border-b-2 py-3 text-xs font-medium transition-colors ${
+                tab === id
+                  ? 'border-indigo-400 text-white'
+                  : 'border-transparent text-[#7e8599] hover:text-[#d1d5db]'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
       }
       footer={
         <>
-          <div className="flex min-w-0 items-center gap-2 text-xs">
-            {isDirty ? (
-              <span className="inline-flex items-center gap-1.5 text-amber-300">
-                <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
-                Unsaved changes
-              </span>
-            ) : (
-              <span className="truncate font-mono text-[11px] text-zinc-500">
-                sha {activeNode?.active_config_sha256?.slice(0, 12) ?? 'not deployed'}
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
               disabled={busy}
               onClick={() => void handleValidate()}
-              className={btnGhostCls}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.05] px-3 py-1.5 text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
             >
               {busyAction === 'validate' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -414,6 +441,37 @@ export function EditNodeModal({
               )}
               Validate
             </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleReload()}
+              title="Reload без обрыва туннелей (SIGUSR1)"
+              className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.05] px-2.5 py-1.5 text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+            >
+              <RotateCw className={`h-3.5 w-3.5 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />
+              <span className="hidden sm:inline">Reload</span>
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePoll()}
+              title="Опросить агента сейчас"
+              className="rounded-xl bg-white/[0.05] p-2 text-[#9ca3b5] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${busyAction === 'poll' ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={handleRotateCert}
+              title="Перевыпустить mTLS-ключ агента"
+              className="rounded-xl bg-white/[0.05] p-2 text-[#9ca3b5] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={busy || !isDirty}
@@ -425,10 +483,7 @@ export function EditNodeModal({
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              Save
-              <kbd className="hidden rounded border border-[#2a2f3a] bg-[#101217] px-1 font-mono text-[10px] text-zinc-500 sm:inline">
-                ⌘S
-              </kbd>
+              Сохранить
             </button>
             <button
               type="button"
@@ -441,428 +496,366 @@ export function EditNodeModal({
               ) : (
                 <Upload className="h-3.5 w-3.5" />
               )}
-              {isDirty ? 'Save & Deploy' : 'Deploy'}
+              Deploy
             </button>
           </div>
         </>
       }
     >
-      {activeNode && (
-        <div className="min-h-[420px] space-y-4">
-          {/* Alerts / Action Results */}
-          {activeNode.last_error && (
-            <div className="rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-300">
-              {activeNode.last_error}
-            </div>
-          )}
-
-          {rotatedEnv && (
-            <CopyBox
-              label="New /etc/raddy/agent.env (save on node & restart raddy-agent)"
-              value={rotatedEnv}
-              onCopy={() => notify('ok', 'Copied updated agent.env')}
-            />
-          )}
-
-          {actionResult && (
-            <div
-              className={`rounded-lg border p-3 text-xs ${
-                actionResult.ok
-                  ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-300'
-                  : 'border-rose-500/25 bg-rose-500/10 text-rose-300'
-              }`}
+      {/* Inline Validate/Deploy Result Banner */}
+      {actionResult && (
+        <div
+          className={`mb-4 rounded-2xl border p-3.5 text-xs ${
+            actionResult.ok
+              ? 'border-emerald-400/20 bg-emerald-500/[0.07] text-emerald-200'
+              : 'border-rose-400/25 bg-rose-500/[0.08] text-rose-200'
+          }`}
+        >
+          <div className="flex items-center justify-between gap-2">
+            <span className="font-medium">
+              {actionResult.ok
+                ? actionResult.dry_run
+                  ? 'Проверка прошла успешно'
+                  : 'Конфигурация применена'
+                : `Ошибка на этапе ${actionResult.stage}${actionResult.rolled_back ? ' (выполнен откат)' : ''}`}
+            </span>
+            <button
+              type="button"
+              onClick={() => setActionResult(null)}
+              className="text-current opacity-60 hover:opacity-100"
             >
-              <div className="flex items-center justify-between font-medium">
-                <span>
-                  {actionResult.dry_run ? 'Validate' : 'Deploy'} ({actionResult.stage}):{' '}
-                  {actionResult.ok ? 'Passed' : 'Failed'}
-                  {actionResult.rolled_back && ' · Rolled back'}
-                </span>
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          {(actionResult.stderr || actionResult.error || actionResult.stdout) && (
+            <pre className="code-font mt-2 max-h-32 overflow-auto rounded-xl bg-black/25 p-2.5 text-[11px] leading-relaxed">
+              {[actionResult.stdout, actionResult.stderr, actionResult.error]
+                .filter(Boolean)
+                .join('\n')
+                .trim()}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {rotatedEnv && (
+        <div className="mb-4">
+          <CopyBox
+            label="Новый /etc/raddy/agent.env (показывается один раз)"
+            value={rotatedEnv}
+            onCopy={() => notify('ok', 'Скопирован новый agent.env')}
+          />
+        </div>
+      )}
+
+      {tab === 'overview' && activeNode && (
+        <div className="animate-page-enter space-y-4 text-xs">
+          {/* Connection Block */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+              Подключение
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1 block text-[11px] text-[#838a9c]">Имя</label>
+                <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#838a9c]">Регион</label>
+                <input
+                  value={region}
+                  onChange={(e) => setRegion(e.target.value)}
+                  placeholder="DE"
+                  className={inputCls}
+                />
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="mb-1 block text-[11px] text-[#838a9c]">Адрес</label>
+                <input
+                  value={host}
+                  onChange={(e) => setHost(e.target.value)}
+                  className={`${inputCls} tabular-nums`}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] text-[#838a9c]">Порт</label>
+                <input
+                  type="number"
+                  value={port}
+                  onChange={(e) => setPort(Number(e.target.value))}
+                  className={`${inputCls} tabular-nums`}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Assigned Profile Block */}
+          <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+                Профиль конфига
+              </span>
+              {activeProfile && (
                 <button
                   type="button"
-                  onClick={() => setActionResult(null)}
-                  className="opacity-70 hover:opacity-100"
+                  onClick={() => onOpenProfileEditor(activeProfile.id)}
+                  className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  Открыть в редакторе
+                  <ExternalLink className="h-3 w-3" />
                 </button>
-              </div>
-              {(actionResult.stdout || actionResult.stderr || actionResult.error) && (
-                <pre className="mt-2 max-h-24 overflow-auto rounded bg-black/40 p-2 font-mono text-[11px] text-zinc-200">
-                  {[actionResult.stdout, actionResult.stderr, actionResult.error]
-                    .filter(Boolean)
-                    .join('\n')}
-                </pre>
               )}
             </div>
-          )}
-
-          {/* TAB 1: OVERVIEW — Balanced top KPI strip + even 2-column body */}
-          {tab === 'overview' && (
-            <div className="animate-page-enter space-y-4">
-              {/* Top 4-up compact telemetry strip */}
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="space-y-1.5 rounded-lg border border-[#222630] bg-[#171a22] px-3.5 py-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-500">CPU</span>
-                    <span className="font-mono font-medium text-zinc-200 tabular-nums">
-                      {h?.cpu_usage_percent != null ? `${cpu.toFixed(1)}%` : '—'}
-                    </span>
-                  </div>
-                  <ProgressBar value={cpu} />
-                  <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
-                    load {h?.load_avg_1m != null ? h.load_avg_1m.toFixed(2) : '—'}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5 rounded-lg border border-[#222630] bg-[#171a22] px-3.5 py-2.5">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-zinc-500">Memory</span>
-                    <span className="font-mono font-medium text-zinc-200 tabular-nums">
-                      {memTotal > 0 ? `${memPct}%` : '—'}
-                    </span>
-                  </div>
-                  <ProgressBar value={memPct} />
-                  <div className="truncate font-mono text-[10px] text-zinc-500 tabular-nums">
-                    {memTotal > 0 ? `${formatBytes(memUsed)} / ${formatBytes(memTotal)}` : '—'}
-                  </div>
-                </div>
-
-                <div className="flex flex-col justify-between rounded-lg border border-[#222630] bg-[#171a22] px-3.5 py-2.5">
-                  <div className="text-[11px] text-zinc-500">Connections</div>
-                  <div className="font-mono text-base font-semibold text-zinc-100 tabular-nums">
-                    {conns}
-                  </div>
-                  <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
-                    {r?.pool?.active_streams ?? 0} pool streams
-                  </div>
-                </div>
-
-                <div className="flex flex-col justify-between rounded-lg border border-[#222630] bg-[#171a22] px-3.5 py-2.5">
-                  <div className="text-[11px] text-zinc-500">Runtime</div>
-                  <div className="truncate font-mono text-xs font-semibold text-zinc-100">
-                    {activeNode.raddy_version?.replace(/^raddy\s+/i, 'v') ?? '—'}
-                  </div>
-                  <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
-                    up {formatUptime(h?.host_uptime_secs)} · {r?.open_fds ?? '—'} fds
-                  </div>
-                </div>
-              </div>
-
-              {/* Balanced 2-Column Body */}
-              <div className="grid gap-4 md:grid-cols-2">
-                {/* Left: Node Settings */}
-                <div className="space-y-3.5 rounded-lg border border-[#222630] bg-[#171a22] p-4">
-                  <div className="text-xs font-medium text-zinc-300">Settings</div>
-
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="col-span-2">
-                      <label className="mb-1 block text-[11px] text-zinc-500">Name</label>
-                      <input
-                        value={name}
-                        onChange={(e) => setName(e.target.value)}
-                        className={inputCls}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-zinc-500">Region</label>
-                      <input
-                        value={region}
-                        onChange={(e) => setRegion(e.target.value)}
-                        placeholder="DE"
-                        className={inputCls}
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2.5">
-                    <div className="col-span-2">
-                      <label className="mb-1 block text-[11px] text-zinc-500">Address</label>
-                      <input
-                        value={host}
-                        onChange={(e) => setHost(e.target.value)}
-                        className={`${inputCls} font-mono`}
-                      />
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-[11px] text-zinc-500">Agent Port</label>
-                      <input
-                        type="number"
-                        value={port}
-                        onChange={(e) => setPort(Number(e.target.value))}
-                        className={`${inputCls} font-mono`}
-                      />
-                    </div>
-                  </div>
-
-                  <div>
-                    <div className="mb-1 flex items-center justify-between">
-                      <label className="text-[11px] text-zinc-500">Config Profile</label>
-                      {activeProfile && (
-                        <button
-                          type="button"
-                          onClick={() => onOpenProfileEditor(activeProfile.id)}
-                          className="inline-flex items-center gap-1 text-[11px] text-zinc-400 transition-colors hover:text-zinc-100"
-                        >
-                          Open editor
-                          <ExternalLink className="h-2.5 w-2.5" />
-                        </button>
-                      )}
-                    </div>
-                    <div className="relative">
-                      <select
-                        value={templateId}
-                        onChange={(e) => setTemplateId(e.target.value)}
-                        className={`${inputCls} appearance-none pr-8`}
-                      >
-                        <option value="">None (use custom override)</option>
-                        {templates.map((t) => (
-                          <option key={t.id} value={t.id}>
-                            {t.name} ({t.format})
-                          </option>
-                        ))}
-                      </select>
-                      <ChevronDown className="pointer-events-none absolute right-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
-                    </div>
-                  </div>
-                </div>
-
-                {/* Right: Proxy Details + Clear Labeled Controls */}
-                <div className="flex flex-col justify-between gap-4 rounded-lg border border-[#222630] bg-[#171a22] p-4">
-                  <div>
-                    <div className="mb-2 text-xs font-medium text-zinc-300">Proxy & Agent</div>
-                    <dl className="divide-y divide-[#222630] font-mono text-xs tabular-nums">
-                      <StatRow
-                        label="Upstream pool"
-                        value={`${r?.pool?.active_conns ?? 0} conns · ${r?.pool?.waiters ?? 0} wait`}
-                      />
-                      <StatRow
-                        label="L4 traffic"
-                        value={`${formatBytes(r?.stream?.bytes_in ?? 0)} / ${formatBytes(r?.stream?.bytes_out ?? 0)}`}
-                      />
-                      <StatRow
-                        label="Reloads / Agent"
-                        value={`${r?.reloads?.ok ?? 0} ok · v${activeNode.agent_version ?? '—'}`}
-                      />
-                    </dl>
-                  </div>
-
-                  {/* Clearly labeled actions — no mystery icon buttons */}
-                  <div className="space-y-2 border-t border-[#222630] pt-3">
-                    <div className="grid grid-cols-2 gap-2">
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handleReload()}
-                        className={`${btnGhostCls} justify-start`}
-                      >
-                        <RotateCw
-                          className={`h-3.5 w-3.5 text-zinc-400 ${busyAction === 'reload' ? 'animate-spin' : ''}`}
-                        />
-                        SIGUSR1 Reload
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() => void handlePoll()}
-                        className={`${btnGhostCls} justify-start`}
-                      >
-                        <RefreshCw
-                          className={`h-3.5 w-3.5 text-zinc-400 ${busyAction === 'poll' ? 'animate-spin' : ''}`}
-                        />
-                        Poll Telemetry
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          onConfirm({
-                            title: `Rotate mTLS certificate for ${activeNode.name}?`,
-                            description:
-                              'A new client/server certificate bundle will be generated. Update /etc/raddy/agent.env on the node and restart raddy-agent.',
-                            confirmLabel: 'Rotate Certificate',
-                            onConfirm: async () => {
-                              const res = await api.rotateCert(activeNode.id);
-                              setRotatedEnv(res.agent_env_snippet);
-                              notify('ok', 'Issued new mTLS certificate');
-                            },
-                          })
-                        }
-                        className={`${btnGhostCls} justify-start`}
-                      >
-                        <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
-                        Rotate mTLS Cert
-                      </button>
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={() =>
-                          onConfirm({
-                            title: `Delete node "${activeNode.name}"?`,
-                            description:
-                              'The node and its revision history will be removed from the panel. The running Raddy instance on the server will not be stopped.',
-                            confirmLabel: 'Delete Node',
-                            danger: true,
-                            onConfirm: async () => {
-                              await api.deleteNode(activeNode.id);
-                              await onRefresh();
-                              notify('ok', `Deleted ${activeNode.name}`);
-                              setBaselineSig('');
-                              onClose();
-                            },
-                          })
-                        }
-                        className="inline-flex items-center justify-start gap-1.5 rounded-lg border border-[#2d1e22] bg-[#1b1417] px-3 py-1.5 text-xs font-medium text-rose-400 transition-colors hover:border-rose-500/35 hover:bg-rose-500/15 disabled:opacity-45"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Delete Node
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
+            <select
+              value={templateId}
+              onChange={(e) => setTemplateId(e.target.value)}
+              className={inputCls}
+            >
+              <option value="">Без профиля (свой конфиг)</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'})
+                </option>
+              ))}
+            </select>
+            <div className="flex items-center justify-between pt-0.5 text-[11px] text-[#7e8599]">
+              <span>
+                Хэш:{' '}
+                {activeNode.active_config_sha256
+                  ? activeNode.active_config_sha256.slice(0, 10)
+                  : '—'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setTab('config')}
+                className="text-indigo-300 hover:text-indigo-200"
+              >
+                Переменные ({varsList.filter((v) => v.key.trim()).length}) →
+              </button>
             </div>
-          )}
+          </div>
 
-          {/* TAB 2: CONFIGURATION */}
-          {tab === 'config' && (
-            <div className="animate-page-enter space-y-4">
-              <div className="space-y-3 rounded-lg border border-[#222630] bg-[#171a22] p-4">
-                <div className="flex items-center justify-between">
-                  <div>
-                    <div className="text-xs font-medium text-zinc-200">Node Variables</div>
-                    <div className="text-[11px] text-zinc-500">
-                      Overrides default variables from the assigned Config Profile.
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
-                    className={btnGhostCls}
-                  >
-                    <Plus className="h-3.5 w-3.5" />
-                    Add Variable
-                  </button>
-                </div>
+          {/* System & Proxy Health */}
+          <div className="space-y-4 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+                Система и прокси
+              </span>
+              <span className="text-[11px] text-[#7e8599] tabular-nums">
+                up {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
+              </span>
+            </div>
 
-                {varsList.length === 0 ? (
-                  <p className="py-2 text-xs text-zinc-500">
-                    No node-level overrides. Profile defaults will be used.
-                  </p>
-                ) : (
-                  <div className="space-y-2">
-                    {varsList.map((row, idx) => (
-                      <div key={idx} className="flex items-center gap-2">
-                        <input
-                          placeholder="variable_name"
-                          value={row.key}
-                          onChange={(e) =>
-                            setVarsList((prev) =>
-                              prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
-                            )
-                          }
-                          className={`${inputCls} max-w-[220px] font-mono`}
-                        />
-                        <input
-                          placeholder="value"
-                          value={row.value}
-                          onChange={(e) =>
-                            setVarsList((prev) =>
-                              prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
-                            )
-                          }
-                          className={`${inputCls} font-mono`}
-                        />
-                        <IconBtn
-                          size="sm"
-                          danger
-                          title="Remove variable"
-                          onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
-                          icon={<X className="h-3.5 w-3.5" />}
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="space-y-3 rounded-lg border border-[#222630] bg-[#171a22] p-4">
-                <div className="text-xs font-medium text-zinc-200">Attached Managed Files</div>
-                {files.length === 0 ? (
-                  <p className="text-xs text-zinc-500">
-                    No managed files created yet. Add them in the Files tab.
-                  </p>
-                ) : (
-                  <div className="flex flex-wrap gap-1.5">
-                    {files.map((f) => {
-                      const active = attachedFiles.includes(f.id);
-                      return (
-                        <button
-                          key={f.id}
-                          type="button"
-                          onClick={() =>
-                            setAttachedFiles((prev) =>
-                              active ? prev.filter((x) => x !== f.id) : [...prev, f.id],
-                            )
-                          }
-                          className={`rounded-md border px-2.5 py-1 font-mono text-xs transition-colors ${
-                            active
-                              ? 'border-zinc-400 bg-zinc-100/10 text-zinc-100'
-                              : 'border-[#262b36] bg-[#101217] text-zinc-500 hover:text-zinc-200'
-                          }`}
-                        >
-                          managed/{f.rel_path}
-                        </button>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              <div className="rounded-lg border border-[#222630] bg-[#171a22] p-4">
-                <button
-                  type="button"
-                  onClick={() => setShowOverride((v) => !v)}
-                  className="flex w-full items-center justify-between text-left text-xs font-medium text-zinc-300"
-                >
-                  <span>
-                    Custom Raw Config Override
-                    {overrideBody.trim() && (
-                      <span className="ml-2 rounded border border-amber-500/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">
-                        Active
+            <div className="space-y-3 tabular-nums">
+              <div>
+                <div className="mb-1 flex justify-between text-[11px]">
+                  <span className="text-[#838a9c]">Память</span>
+                  <span className="text-[#eceef2]">
+                    {memTotal > 0 ? `${memPct}%` : '—'}{' '}
+                    {memTotal > 0 && (
+                      <span className="text-[#697084]">
+                        ({formatBytes(memUsed)} / {formatBytes(memTotal)})
                       </span>
                     )}
                   </span>
-                  <ChevronDown
-                    className={`h-4 w-4 text-zinc-500 transition-transform ${showOverride ? 'rotate-180' : ''}`}
-                  />
-                </button>
-                {showOverride && (
-                  <div className="mt-3 overflow-hidden rounded-lg border border-[#262b36]">
-                    <CodeEditor
-                      value={overrideBody}
-                      onChange={setOverrideBody}
-                      format={activeNode.format}
-                      height="240px"
+                </div>
+                <ProgressBar value={memPct} color="emerald" />
+              </div>
+
+              <div>
+                <div className="mb-1 flex justify-between text-[11px]">
+                  <span className="text-[#838a9c]">CPU</span>
+                  <span className="text-[#eceef2]">
+                    {h?.cpu_usage_percent != null ? `${cpu.toFixed(1)}%` : '—'}
+                    {h?.load_avg_1m != null && (
+                      <span className="text-[#697084]"> · load {h.load_avg_1m.toFixed(2)}</span>
+                    )}
+                  </span>
+                </div>
+                <ProgressBar value={cpu} color="indigo" />
+              </div>
+            </div>
+
+            <div className="divide-y divide-white/[0.05] text-xs tabular-nums">
+              <StatRow
+                label="Raddy / Агент"
+                value={`${activeNode.raddy_version ?? '—'} · ${activeNode.agent_version ?? '—'}`}
+              />
+              <StatRow
+                label="Соединения (HTTP / HTTPS / L4)"
+                value={`${conns} (${r?.active_connections?.https ?? 0} HTTPS)`}
+              />
+              <StatRow
+                label="Потоки / h2c-пул"
+                value={`${r?.pool?.active_streams ?? 0} · ${r?.pool?.active_conns ?? 0} conns`}
+              />
+              <StatRow
+                label="Очередь / Ошибки пула"
+                value={`${r?.pool?.waiters ?? 0} / ${r?.pool?.acquire_errors ?? 0}`}
+                warn={(r?.pool?.waiters ?? 0) > 0 || (r?.pool?.acquire_errors ?? 0) > 0}
+              />
+              <StatRow
+                label="Трафик L4 (↓ / ↑)"
+                value={`${formatBytes(r?.stream?.bytes_in ?? 0)} / ${formatBytes(r?.stream?.bytes_out ?? 0)}`}
+              />
+              <StatRow
+                label="Открытые FD / Reloads"
+                value={`${r?.open_fds ?? '—'} / ${r?.reloads?.ok ?? 0}`}
+              />
+              <StatRow
+                label="WAF / Rate limit / Ошибки upstream"
+                value={`${r?.waf_blocked_total ?? 0} / ${r?.rate_limited_total ?? 0} / ${r?.upstream_errors_total ?? 0}`}
+                warn={(r?.upstream_errors_total ?? 0) > 0}
+              />
+            </div>
+
+            {activeNode.last_error && (
+              <div className="rounded-xl border border-rose-400/25 bg-rose-500/[0.08] px-3 py-2 text-[11px] text-rose-200">
+                {activeNode.last_error}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'config' && activeNode && (
+        <div className="animate-page-enter space-y-4 text-xs">
+          {/* Node Variables */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+                Переменные ноды ({varsList.filter((v) => v.key.trim()).length})
+              </span>
+              <button
+                type="button"
+                onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
+                className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
+              >
+                <Plus className="h-3 w-3" />
+                Добавить
+              </button>
+            </div>
+            {varsList.length === 0 ? (
+              <p className="text-[11px] text-[#697084]">
+                Переопределений нет — используются значения по умолчанию из профиля.
+              </p>
+            ) : (
+              <div className="space-y-2">
+                {varsList.map((row, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      placeholder="ключ"
+                      value={row.key}
+                      onChange={(e) =>
+                        setVarsList((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
+                        )
+                      }
+                      className={`${inputCls} w-2/5 text-indigo-200`}
                     />
+                    <input
+                      placeholder="значение"
+                      value={row.value}
+                      onChange={(e) =>
+                        setVarsList((prev) =>
+                          prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
+                        )
+                      }
+                      className={`${inputCls} flex-1`}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
+                      className="rounded-lg p-1.5 text-[#6f7688] hover:text-rose-300"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
                   </div>
-                )}
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Attached Files */}
+          {files.length > 0 && (
+            <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+                Синхронизируемые файлы ({attachedFiles.length})
+              </div>
+              <div className="space-y-1.5">
+                {files.map((f) => {
+                  const checked = attachedFiles.includes(f.id);
+                  return (
+                    <label
+                      key={f.id}
+                      className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 transition-colors ${
+                        checked
+                          ? 'border-indigo-400/30 bg-indigo-500/[0.08] text-white'
+                          : 'border-white/[0.05] bg-[#171a21] text-[#98a0b4] hover:border-white/[0.1]'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2.5 truncate">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() =>
+                            setAttachedFiles((prev) =>
+                              checked ? prev.filter((id) => id !== f.id) : [...prev, f.id],
+                            )
+                          }
+                          className="accent-indigo-500"
+                        />
+                        <span className="truncate font-medium">{f.name}</span>
+                      </span>
+                      <span className="shrink-0 text-[11px] text-[#697084]">
+                        managed/{f.rel_path}
+                      </span>
+                    </label>
+                  );
+                })}
               </div>
             </div>
           )}
 
-          {/* TAB 3: PREVIEW */}
-          {tab === 'preview' && (
-            <div className="animate-page-enter space-y-3">
-              <div className="flex items-center justify-between text-xs">
-                <div className="flex items-center gap-2 font-mono text-[11px] text-zinc-500">
-                  <span>
-                    {preview ? `sha256: ${preview.sha256.slice(0, 16)}` : 'No rendered preview'}
-                  </span>
-                  {isDirty && (
-                    <span className="text-amber-400">· Save changes to update preview</span>
-                  )}
-                </div>
-                {preview && (
+          {/* Optional Custom Override Config */}
+          <div className="rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <button
+              type="button"
+              onClick={() => setShowOverride((v) => !v)}
+              className="flex w-full items-center justify-between text-left"
+            >
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+                Переопределение конфига {overrideBody.trim() ? '(активно)' : ''}
+              </span>
+              <ChevronDown
+                className={`h-3.5 w-3.5 text-[#7e8599] transition-transform ${showOverride ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {showOverride && (
+              <div className="mt-3 overflow-hidden rounded-xl border border-white/[0.06]">
+                <CodeEditor
+                  value={overrideBody}
+                  onChange={setOverrideBody}
+                  format={activeNode.format}
+                  height="200px"
+                />
+              </div>
+            )}
+          </div>
+
+          {/* Rendered Config Preview (Monospace CodeEditor) */}
+          <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+                Итоговый конфиг
+              </span>
+              <div className="flex items-center gap-2">
+                {preview?.sha256 && (
+                  <span className="text-[11px] text-[#697084]">{preview.sha256.slice(0, 10)}</span>
+                )}
+                {preview?.rendered && (
                   <button
                     type="button"
                     onClick={() => {
@@ -870,129 +863,131 @@ export function EditNodeModal({
                       setCopiedPreview(true);
                       setTimeout(() => setCopiedPreview(false), 1600);
                     }}
-                    className={btnGhostCls}
+                    className="inline-flex items-center gap-1 rounded-lg bg-white/[0.05] px-2 py-1 text-[11px] text-[#d1d5db] hover:bg-white/[0.09]"
                   >
                     {copiedPreview ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-400" />
+                      <Check className="h-3 w-3 text-emerald-400" />
                     ) : (
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-3 w-3" />
                     )}
-                    {copiedPreview ? 'Copied' : 'Copy'}
+                    {copiedPreview ? 'Скопировано' : 'Копировать'}
                   </button>
                 )}
               </div>
+            </div>
 
-              {preview?.unresolved_vars.length ? (
-                <div className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs text-amber-300">
-                  Unresolved variables: {preview.unresolved_vars.join(', ')}
-                </div>
-              ) : null}
+            {preview?.unresolved_vars && preview.unresolved_vars.length > 0 && (
+              <div className="rounded-xl border border-amber-400/25 bg-amber-500/[0.08] px-3 py-2 text-[11px] text-amber-200">
+                Незаданные переменные: {preview.unresolved_vars.join(', ')}
+              </div>
+            )}
 
-              <div className="overflow-hidden rounded-lg border border-[#222630]">
+            {preview ? (
+              <div className="overflow-hidden rounded-xl border border-white/[0.05]">
                 <CodeEditor
-                  value={preview?.rendered ?? '# Save a Config Profile or override to preview.'}
+                  value={preview.rendered}
                   format={activeNode.format}
                   readOnly
-                  height="360px"
+                  height="220px"
                 />
               </div>
-            </div>
-          )}
+            ) : (
+              <p className="text-[11px] text-[#697084]">
+                Назначьте профиль или добавьте свой конфиг, чтобы увидеть итоговый рендер.
+              </p>
+            )}
+          </div>
 
-          {/* TAB 4: REVISIONS */}
-          {tab === 'revisions' && (
-            <div className="animate-page-enter space-y-2">
-              {!revisionsLoaded ? (
-                <div className="py-12 text-center text-xs text-zinc-500">Loading revisions...</div>
-              ) : revisions.length === 0 ? (
-                <div className="py-12 text-center text-xs text-zinc-500">
-                  No deployments yet for this node.
-                </div>
-              ) : (
-                revisions.map((rev) => {
+          {/* Revisions & Rollback */}
+          <div className="space-y-2.5 rounded-2xl border border-white/[0.05] bg-[#12151c] p-4">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
+              История ревизий ({revisions.length})
+            </div>
+            {revisions.length === 0 ? (
+              <p className="text-[11px] text-[#697084]">Деплоев пока не было.</p>
+            ) : (
+              <div className="divide-y divide-white/[0.05]">
+                {revisions.slice(0, 8).map((rev) => {
                   const expanded = expandedRevId === rev.id;
                   return (
-                    <div
-                      key={rev.id}
-                      className="overflow-hidden rounded-lg border border-[#242832] bg-[#101217]"
-                    >
-                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 text-xs">
+                    <div key={rev.id} className="py-2.5">
+                      <div className="flex items-center justify-between gap-2">
                         <button
                           type="button"
                           onClick={() => setExpandedRevId(expanded ? null : rev.id)}
-                          className="flex items-center gap-2 text-left"
+                          className="flex min-w-0 items-center gap-2 text-left"
                         >
-                          <ChevronDown
-                            className={`h-3.5 w-3.5 text-zinc-500 transition-transform ${
-                              expanded ? 'rotate-180' : ''
-                            }`}
-                          />
-                          <span className="font-mono font-medium text-zinc-100">
+                          <span className="font-medium text-[#eceef2] tabular-nums">
                             #{rev.revision_num}
                           </span>
                           <StatusBadge status={rev.status} />
-                          <span className="font-mono text-[11px] text-zinc-500">
-                            {rev.sha256.slice(0, 10)}
-                          </span>
-                          <span className="text-zinc-500">
-                            · {rev.created_by} · {new Date(rev.created_at).toLocaleString()}
+                          <span className="truncate text-[11px] text-[#697084]">
+                            {rev.sha256.slice(0, 8)} · {formatRelativeTime(rev.created_at)}
                           </span>
                         </button>
-
                         <button
                           type="button"
                           disabled={busy}
                           onClick={() =>
                             onConfirm({
-                              title: `Roll back ${activeNode.name} to #${rev.revision_num}?`,
-                              description:
-                                'The agent will validate this revision, atomically swap Raddyfile, and trigger a SIGUSR1 reload.',
-                              confirmLabel: `Rollback to #${rev.revision_num}`,
+                              title: `Откатить «${activeNode.name}» на ревизию #${rev.revision_num}?`,
+                              description: 'На ноду будет задеплоен сохранённый конфиг этой ревизии.',
+                              confirmLabel: 'Откатить',
                               onConfirm: async () => {
                                 const res = await api.rollback(activeNode.id, rev.id);
                                 setActionResult(res.result);
                                 await onRefresh();
                                 await fetchSecondaryData(activeNode.id, false);
-                                notify('ok', `Rolled back ${activeNode.name} to #${rev.revision_num}`);
+                                notify(
+                                  res.ok ? 'ok' : 'err',
+                                  res.ok
+                                    ? `Выполнен откат на #${rev.revision_num}`
+                                    : 'Ошибка отката',
+                                );
                               },
                             })
                           }
-                          className={`${btnGhostCls} px-2.5 py-1 text-[11px]`}
+                          className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-white/[0.05] px-2.5 py-1 text-[11px] text-[#d1d5db] hover:bg-white/[0.09] hover:text-white"
                         >
                           <RotateCcw className="h-3 w-3" />
-                          Rollback
+                          Откатить
                         </button>
                       </div>
-
                       {expanded && (
-                        <div className="border-t border-[#20242d] bg-[#0c0e12] p-3">
-                          {rev.error_output && (
-                            <div className="mb-2 rounded border border-rose-500/25 bg-rose-500/10 p-2 font-mono text-[11px] text-rose-300">
-                              {rev.error_output}
-                            </div>
-                          )}
-                          <pre className="max-h-60 overflow-auto font-mono text-[11px] leading-relaxed text-zinc-300">
-                            {rev.rendered_content}
-                          </pre>
+                        <div className="mt-2.5 overflow-hidden rounded-xl border border-white/[0.05]">
+                          <CodeEditor
+                            value={rev.rendered_content}
+                            format={rev.format === 'json' ? 'json' : 'caddyfile'}
+                            readOnly
+                            height="180px"
+                          />
                         </div>
                       )}
                     </div>
                   );
-                })
-              )}
-            </div>
-          )}
+                })}
+              </div>
+            )}
+          </div>
         </div>
       )}
-    </Modal>
+    </Drawer>
   );
 }
 
-function StatRow({ label, value }: { label: string; value: string }) {
+function StatRow({
+  label,
+  value,
+  warn = false,
+}: {
+  label: string;
+  value: string;
+  warn?: boolean;
+}) {
   return (
-    <div className="flex items-center justify-between py-2">
-      <dt className="font-sans text-zinc-500">{label}</dt>
-      <dd className="text-zinc-200">{value}</dd>
+    <div className="flex items-center justify-between gap-3 py-2">
+      <span className="text-[#7e8599]">{label}</span>
+      <span className={warn ? 'font-medium text-amber-300' : 'text-[#eceef2]'}>{value}</span>
     </div>
   );
 }

@@ -33,23 +33,28 @@ export function AuthScreen({
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#0f1115] p-4">
+    <div className="flex min-h-screen items-center justify-center bg-[#111318] p-4">
       <form
         onSubmit={submit}
-        className="w-full max-w-[340px] space-y-4 rounded-xl border border-[#222630] bg-[#15181f] p-6"
+        className="w-full max-w-[360px] space-y-5 rounded-2xl border border-white/[0.07] bg-[#171a21] p-6 shadow-2xl shadow-black/50"
       >
-        <div>
-          <h1 className="text-sm font-semibold text-zinc-100">
-            {needsSetup ? 'Initialize Raddy' : 'Sign in to Raddy'}
-          </h1>
-          <p className="mt-0.5 text-xs text-zinc-500">
-            {needsSetup ? 'Create the administrator account' : 'Enter your credentials'}
-          </p>
+        <div className="flex items-center gap-3">
+          <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-indigo-400/30 bg-indigo-500/20 text-xs font-semibold text-indigo-300">
+            R
+          </span>
+          <div>
+            <h1 className="text-sm font-medium text-white">
+              {needsSetup ? 'Настройка Raddy Panel' : 'Вход в Raddy'}
+            </h1>
+            <p className="mt-0.5 text-xs text-[#7e8599]">
+              {needsSetup ? 'Создайте учётную запись администратора' : 'Введите данные для входа'}
+            </p>
+          </div>
         </div>
 
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">Username</label>
+            <label className="mb-1 block text-[11px] text-[#8b93a7]">Логин</label>
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -59,8 +64,8 @@ export function AuthScreen({
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">
-              Password {needsSetup && '(min 8 chars)'}
+            <label className="mb-1 block text-[11px] text-[#8b93a7]">
+              Пароль {needsSetup && '(минимум 8 символов)'}
             </label>
             <input
               type="password"
@@ -73,8 +78,8 @@ export function AuthScreen({
           </div>
         </div>
 
-        <button disabled={busy} className={`${btnPrimaryCls} w-full py-2`}>
-          {busy ? 'Signing in...' : needsSetup ? 'Create Account' : 'Sign In'}
+        <button disabled={busy} className={`${btnPrimaryCls} w-full py-2.5`}>
+          {busy ? 'Вход...' : needsSetup ? 'Создать аккаунт' : 'Войти'}
         </button>
       </form>
     </div>

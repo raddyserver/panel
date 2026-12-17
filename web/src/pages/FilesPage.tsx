@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Copy, Loader2, Lock, Plus, Save, Trash2 } from 'lucide-react';
-import { api, type ManagedFileRow } from '../api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { CloudUpload, Copy, FolderOpen, Loader2, Lock, Plus, Save, Trash2 } from 'lucide-react';
+import { api, formatBytes, type ManagedFileRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
 import {
   Drawer,
@@ -8,6 +8,7 @@ import {
   IconBtn,
   PageHeader,
   ToggleSwitch,
+  btnGhostCls,
   btnPrimaryCls,
   formatRelativeTime,
   inputCls,
@@ -15,11 +16,11 @@ import {
 } from '../components/ui';
 
 const KIND_LABELS: Record<ManagedFileRow['kind'], string> = {
-  cidr_list: 'CIDR',
-  waf_rules: 'WAF',
-  tls_cert: 'Cert',
-  tls_key: 'Key',
-  snippet: 'Snippet',
+  cidr_list: 'Списки IP',
+  waf_rules: 'Правила WAF',
+  tls_cert: 'Сертификат',
+  tls_key: 'Ключ TLS',
+  snippet: 'Фрагмент',
 };
 
 export function FilesPage({
@@ -46,6 +47,7 @@ export function FilesPage({
   const [content, setContent] = useState('');
   const [isSecret, setIsSecret] = useState(false);
   const [busy, setBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const openEdit = (f: ManagedFileRow) => {
     setEditing(f);
@@ -80,10 +82,34 @@ export function FilesPage({
     setDrawerOpen(true);
   };
 
+  const handleLocalFile = async (file: File) => {
+    const text = await file.text();
+    const lower = file.name.toLowerCase();
+    let inferredKind: ManagedFileRow['kind'] = 'snippet';
+    let inferredSecret = false;
+    if (lower.endsWith('.cidr') || lower.includes('ip') || lower.endsWith('.txt')) {
+      inferredKind = 'cidr_list';
+    } else if (lower.endsWith('.key')) {
+      inferredKind = 'tls_key';
+      inferredSecret = true;
+    } else if (lower.endsWith('.pem') || lower.endsWith('.crt')) {
+      inferredKind = 'tls_cert';
+    } else if (lower.includes('waf') || lower.endsWith('.conf')) {
+      inferredKind = 'waf_rules';
+    }
+    setEditing(null);
+    setName(file.name);
+    setRelPath(file.name);
+    setKind(inferredKind);
+    setIsSecret(inferredSecret);
+    setContent(text);
+    setDrawerOpen(true);
+  };
+
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!content.trim()) {
-      notify('err', 'File content cannot be empty');
+      notify('err', 'Содержимое файла не может быть пустым');
       return;
     }
     setBusy(true);
@@ -97,10 +123,10 @@ export function FilesPage({
       };
       if (editing) {
         await api.updateFile(editing.id, payload);
-        notify('ok', `Updated "${payload.name}"`);
+        notify('ok', `Обновлён файл «${payload.name}»`);
       } else {
         await api.createFile(payload);
-        notify('ok', `Created "${payload.name}"`);
+        notify('ok', `Создан файл «${payload.name}»`);
       }
       setDrawerOpen(false);
       await onRefresh();
@@ -113,31 +139,67 @@ export function FilesPage({
 
   const requestDelete = (f: ManagedFileRow) => {
     onConfirm({
-      title: `Delete file "${f.name}"?`,
-      description: `managed/${f.rel_path} will be removed from the panel and detached from nodes.`,
-      confirmLabel: 'Delete File',
+      title: `Удалить файл «${f.name}»?`,
+      description: `managed/${f.rel_path} будет удалён из панели и отвязан от нод.`,
+      confirmLabel: 'Удалить',
       danger: true,
       onConfirm: async () => {
         await api.deleteFile(f.id);
         setDrawerOpen(false);
         await onRefresh();
-        notify('ok', `Deleted "${f.name}"`);
+        notify('ok', `Удалён файл «${f.name}»`);
       },
     });
   };
 
   return (
-    <div className="animate-page-enter space-y-4">
+    <div className="animate-page-enter space-y-5">
       <PageHeader
-        title="Files"
-        description="Synced into managed/<path> next to Raddyfile"
+        title="Файлы"
+        description="Списки IP, сертификаты, правила WAF и фрагменты (синхронизируются в managed/<path>)"
         actions={
-          <button onClick={openCreate} className={btnPrimaryCls}>
+          <button type="button" onClick={openCreate} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" />
-            Add File
+            Добавить файл
           </button>
         }
       />
+
+      {/* Calm Drag & Drop / File Picker Strip */}
+      <div
+        onClick={() => fileInputRef.current?.click()}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault();
+          const f = e.dataTransfer.files?.[0];
+          if (f) void handleLocalFile(f);
+        }}
+        className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-dashed border-white/[0.1] bg-[#151821]/70 px-5 py-4 text-xs transition-all hover:border-indigo-400/40 hover:bg-[#171b26]"
+      >
+        <div className="flex items-center gap-3 text-[#98a0b4]">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-indigo-500/12 text-indigo-300">
+            <CloudUpload className="h-4 w-4" />
+          </span>
+          <div>
+            <div className="font-medium text-[#eceef2]">
+              Перетащите файл сюда или нажмите для загрузки
+            </div>
+            <div className="mt-0.5 text-[11px] text-[#6f7688]">
+              Файлы доставляются агентом рядом с Raddyfile при деплое
+            </div>
+          </div>
+        </div>
+        <input
+          ref={fileInputRef}
+          type="file"
+          className="hidden"
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) void handleLocalFile(f);
+            e.target.value = '';
+          }}
+        />
+      </div>
 
       {files.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -151,14 +213,14 @@ export function FilesPage({
                   key={k}
                   type="button"
                   onClick={() => setKindFilter(k)}
-                  className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors ${
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
                     active
-                      ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
-                      : 'border-[#222630] bg-[#15181f] text-zinc-500 hover:text-zinc-200'
+                      ? 'border-indigo-400/35 bg-indigo-500/15 font-medium text-white'
+                      : 'border-white/[0.06] bg-[#171a21] text-[#8b93a7] hover:text-white'
                   }`}
                 >
-                  <span>{k === 'all' ? 'All' : KIND_LABELS[k]}</span>
-                  <span className="font-mono text-[10px] opacity-70">{count}</span>
+                  <span>{k === 'all' ? 'Все' : KIND_LABELS[k]}</span>
+                  <span className="text-[11px] opacity-70 tabular-nums">{count}</span>
                 </button>
               );
             },
@@ -168,103 +230,140 @@ export function FilesPage({
 
       {filtered.length === 0 ? (
         <EmptyState
-          title="No managed files"
-          description="Store CIDR lists, WAF rule files, TLS certificates, or snippets and sync them to nodes."
+          title="Файлов пока нет"
+          description="Добавьте списки CIDR, правила WAF, сертификаты или фрагменты для доставки на ноды."
           action={
-            <button onClick={openCreate} className={btnPrimaryCls}>
+            <button type="button" onClick={openCreate} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" />
-              Add File
+              Добавить файл
             </button>
           }
         />
       ) : (
-        <div className="divide-y divide-[#1f232c] overflow-hidden rounded-lg border border-[#222630] bg-[#15181f]">
-          {filtered.map((f) => (
-            <div
-              key={f.id}
-              onClick={() => openEdit(f)}
-              className="flex cursor-pointer items-center justify-between gap-4 px-4 py-3 text-xs transition-colors hover:bg-[#1a1e27]"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  {f.is_secret && <Lock className="h-3 w-3 text-amber-400" />}
-                  <span className="font-medium text-zinc-100">{f.name}</span>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void navigator.clipboard.writeText(`managed/${f.rel_path}`);
-                      notify('ok', `Copied managed/${f.rel_path}`);
-                    }}
-                    className="font-mono text-zinc-500 hover:text-zinc-200"
-                    title="Click to copy path"
-                  >
-                    managed/{f.rel_path}
-                  </button>
-                </div>
-                <div className="mt-0.5 flex items-center gap-2 font-mono text-[11px] text-zinc-500">
-                  <span>{KIND_LABELS[f.kind] ?? f.kind}</span>
-                  <span>·</span>
-                  <span>{f.sha256.slice(0, 10)}</span>
-                  <span>·</span>
-                  <span>{formatRelativeTime(f.updated_at)}</span>
-                </div>
-              </div>
-              <span className="font-mono text-[11px] text-zinc-500">
-                {f.is_secret ? '0600' : '0644'}
-              </span>
-            </div>
-          ))}
+        <div className="overflow-x-auto rounded-2xl border border-white/[0.06] bg-[#171a21]">
+          <table className="w-full border-collapse text-left">
+            <thead>
+              <tr className="border-b border-white/[0.06] text-[10.5px] uppercase tracking-wider text-[#6f768a]">
+                <th className="px-4 py-3 font-medium">Файл</th>
+                <th className="px-4 py-3 font-medium">Путь на ноде</th>
+                <th className="px-4 py-3 text-right font-medium">Размер</th>
+                <th className="px-4 py-3 text-right font-medium">Права</th>
+                <th className="px-4 py-3 text-right font-medium">Обновлён</th>
+                <th className="px-4 py-3 text-right font-medium" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-white/[0.05] text-xs tabular-nums">
+              {filtered.map((f) => (
+                <tr
+                  key={f.id}
+                  onClick={() => openEdit(f)}
+                  className="cursor-pointer transition-colors hover:bg-white/[0.025]"
+                >
+                  <td className="px-4 py-3.5">
+                    <div className="flex items-center gap-2.5">
+                      {f.is_secret ? (
+                        <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                      ) : (
+                        <FolderOpen className="h-3.5 w-3.5 shrink-0 text-indigo-300/80" />
+                      )}
+                      <div>
+                        <div className="font-medium text-[#f3f4f6]">{f.name}</div>
+                        <div className="mt-0.5 text-[11px] text-[#697084]">
+                          {KIND_LABELS[f.kind] ?? f.kind}
+                        </div>
+                      </div>
+                    </div>
+                  </td>
+                  <td className="px-4 py-3.5 text-[#98a0b4]">managed/{f.rel_path}</td>
+                  <td className="px-4 py-3.5 text-right text-[#c8cdd8]">
+                    {f.is_secret ? 'скрыт' : formatBytes(new Blob([f.content]).size)}
+                  </td>
+                  <td className="px-4 py-3.5 text-right text-[#7e8599]">
+                    {f.is_secret ? '0600' : '0644'}
+                  </td>
+                  <td className="px-4 py-3.5 text-right text-[#7e8599]">
+                    {formatRelativeTime(f.updated_at)}
+                  </td>
+                  <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
+                    <div className="inline-flex items-center gap-1">
+                      <IconBtn
+                        size="sm"
+                        title="Копировать путь"
+                        onClick={() => {
+                          void navigator.clipboard.writeText(`managed/${f.rel_path}`);
+                          notify('ok', `Скопирован путь managed/${f.rel_path}`);
+                        }}
+                        icon={<Copy className="h-3.5 w-3.5" />}
+                      />
+                      <IconBtn
+                        size="sm"
+                        danger
+                        title="Удалить файл"
+                        onClick={() => requestDelete(f)}
+                        icon={<Trash2 className="h-3.5 w-3.5" />}
+                      />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         </div>
       )}
 
       <Drawer
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
-        title={editing ? editing.name : 'Add File'}
-        subtitle={editing ? `managed/${editing.rel_path}` : 'Synced into managed/<path>'}
+        widthClass="max-w-[540px]"
+        title={editing ? editing.name : 'Новый файл'}
+        subtitle={editing ? `managed/${editing.rel_path}` : 'Синхронизируется в managed/<path>'}
         footer={
           <>
-            <button type="submit" form="file-drawer-form" disabled={busy} className={btnPrimaryCls}>
-              {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Save className="h-3.5 w-3.5" />}
-              {busy ? 'Saving...' : 'Save'}
+            <button type="button" onClick={() => setDrawerOpen(false)} className={btnGhostCls}>
+              Отмена
             </button>
-            {editing && (
-              <div className="flex items-center gap-1.5">
-                <IconBtn
-                  size="sm"
-                  title="Copy path"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(`managed/${editing.rel_path}`);
-                    notify('ok', `Copied managed/${editing.rel_path}`);
-                  }}
-                  icon={<Copy className="h-3.5 w-3.5" />}
-                />
+            <div className="flex items-center gap-2">
+              {editing && (
                 <IconBtn
                   size="sm"
                   danger
-                  title="Delete file"
+                  title="Удалить файл"
                   onClick={() => requestDelete(editing)}
                   icon={<Trash2 className="h-3.5 w-3.5" />}
                 />
-              </div>
-            )}
+              )}
+              <button
+                type="submit"
+                form="file-drawer-form"
+                disabled={busy}
+                className={btnPrimaryCls}
+              >
+                {busy ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Save className="h-3.5 w-3.5" />
+                )}
+                Сохранить
+              </button>
+            </div>
           </>
         }
       >
         <form id="file-drawer-form" onSubmit={save} className="space-y-4">
-          <div className="flex items-center justify-between rounded-lg border border-[#242832] bg-[#101217] px-3.5 py-2.5">
+          <div className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-[#12151c] px-4 py-3">
             <div>
-              <div className="text-xs font-medium text-zinc-200">Secret file (0600)</div>
-              <div className="text-[11px] text-zinc-500">Restrict permissions and mask in UI</div>
+              <div className="text-xs font-medium text-[#eceef2]">Секретный файл (0600)</div>
+              <div className="text-[11px] text-[#6f7688]">
+                Ограниченные права на ноде и скрытие содержимого в интерфейсе
+              </div>
             </div>
             <ToggleSwitch checked={isSecret} onChange={setIsSecret} />
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">Name *</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">Название *</label>
             <input
-              placeholder="Mobile CIDRs"
+              placeholder="ru-mobile.cidr"
               value={name}
               onChange={(e) => setName(e.target.value)}
               required
@@ -272,38 +371,38 @@ export function FilesPage({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
-              <label className="mb-1 block text-[11px] text-zinc-400">Relative Path *</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">Относительный путь *</label>
               <input
-                placeholder="cidrs/mobile.txt"
+                placeholder="cidrs/ru-mobile.cidr"
                 value={relPath}
                 onChange={(e) => setRelPath(e.target.value)}
                 required
-                className={`${inputCls} font-mono`}
+                className={inputCls}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">Type</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">Тип</label>
               <select
                 value={kind}
                 onChange={(e) => setKind(e.target.value as ManagedFileRow['kind'])}
                 className={inputCls}
               >
-                <option value="cidr_list">CIDR</option>
-                <option value="waf_rules">WAF</option>
-                <option value="tls_cert">Cert</option>
-                <option value="tls_key">Key</option>
-                <option value="snippet">Snippet</option>
+                <option value="cidr_list">Списки IP</option>
+                <option value="waf_rules">Правила WAF</option>
+                <option value="tls_cert">Сертификат</option>
+                <option value="tls_key">Ключ TLS</option>
+                <option value="snippet">Фрагмент</option>
               </select>
             </div>
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] text-zinc-400">
-              Content {editing?.is_secret && '(enter new value to replace)'}
+            <label className="mb-1 block text-[11px] text-[#838a9c]">
+              Содержимое {editing?.is_secret && '(введите новое значение для замены)'}
             </label>
-            <div className="overflow-hidden rounded-lg border border-[#262b36]">
+            <div className="overflow-hidden rounded-xl border border-white/[0.06]">
               <CodeEditor
                 value={content}
                 onChange={setContent}

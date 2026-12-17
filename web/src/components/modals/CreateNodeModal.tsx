@@ -1,7 +1,14 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ArrowRight, CheckCircle2, Loader2, Plus, RefreshCw, X } from 'lucide-react';
+import { ArrowLeft, CheckCircle2, Loader2, Plus, RefreshCw, X } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
-import { CopyBox, Modal, StatusBadge, btnGhostCls, btnPrimaryCls, inputCls } from '../ui';
+import {
+  CopyBox,
+  Drawer,
+  StatusBadge,
+  btnGhostCls,
+  btnPrimaryCls,
+  inputCls,
+} from '../ui';
 
 export function CreateNodeModal({
   open,
@@ -16,7 +23,7 @@ export function CreateNodeModal({
   onCreated: () => Promise<void>;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
-  const [step, setStep] = useState<0 | 1 | 2>(0);
+  const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState('');
   const [region, setRegion] = useState('');
   const [host, setHost] = useState('');
@@ -31,13 +38,21 @@ export function CreateNodeModal({
 
   useEffect(() => {
     if (open) {
-      setStep(0);
+      setStep(1);
       setName('');
       setRegion('');
       setHost('');
       setPort(2222);
-      setTemplateId(templates[0]?.id ?? '');
-      setVarsList([]);
+      const firstTpl = templates[0];
+      setTemplateId(firstTpl?.id ?? '');
+      setVarsList(
+        firstTpl
+          ? Object.entries(firstTpl.default_vars ?? {}).map(([key, v]) => ({
+              key,
+              value: typeof v === 'string' ? v : JSON.stringify(v),
+            }))
+          : [],
+      );
       setCreatedNode(null);
       setIssuedEnv('');
     }
@@ -83,7 +98,7 @@ export function CreateNodeModal({
       setIssuedEnv(res.agent_env_snippet);
       setStep(2);
       await onCreated();
-      notify('ok', `Node "${res.node.name}" created`);
+      notify('ok', `Нода «${res.node.name}» создана`);
     } catch (e) {
       notify('err', (e as Error).message);
     } finally {
@@ -91,41 +106,29 @@ export function CreateNodeModal({
     }
   };
 
-  const step1Valid = name.trim().length > 0 && host.trim().length > 0 && port > 0 && port <= 65535;
-  const stepLabels = ['Connection', 'Config Profile', 'Agent Setup'];
+  const formValid = name.trim().length > 0 && host.trim().length > 0 && port > 0 && port <= 65535;
 
   return (
-    <Modal
+    <Drawer
       open={open}
       onClose={onClose}
-      size="md"
-      title="Add Node"
-      subtitle={`Step ${step + 1} of 3 · ${stepLabels[step]}`}
+      widthClass="max-w-[480px]"
+      title="Добавить ноду"
+      subtitle={`Шаг ${step} из 2 · ${step === 1 ? 'Параметры сервера и профиль' : 'Подключение raddy-agent'}`}
       footer={
-        step === 0 ? (
+        step === 1 ? (
           <>
             <button type="button" onClick={onClose} className={btnGhostCls}>
-              Cancel
+              Отмена
             </button>
             <button
               type="button"
-              disabled={!step1Valid}
-              onClick={() => setStep(1)}
+              disabled={!formValid || busy}
+              onClick={() => void handleCreate()}
               className={btnPrimaryCls}
             >
-              Next
-              <ArrowRight className="h-3.5 w-3.5" />
-            </button>
-          </>
-        ) : step === 1 ? (
-          <>
-            <button type="button" onClick={() => setStep(0)} className={btnGhostCls}>
-              <ArrowLeft className="h-3.5 w-3.5" />
-              Back
-            </button>
-            <button type="button" disabled={busy} onClick={handleCreate} className={btnPrimaryCls}>
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {busy ? 'Creating...' : 'Create & Issue Cert'}
+              {busy ? 'Создание...' : 'Создать и получить ключ →'}
             </button>
           </>
         ) : (
@@ -138,37 +141,28 @@ export function CreateNodeModal({
                 className={btnGhostCls}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-                Check now
+                Проверить сейчас
               </button>
             ) : (
-              <span className="text-[11px] text-emerald-400">Agent connected</span>
+              <button type="button" onClick={() => setStep(1)} className={btnGhostCls}>
+                <ArrowLeft className="h-3.5 w-3.5" />
+                Назад
+              </button>
             )}
             <button type="button" onClick={onClose} className={btnPrimaryCls}>
-              Done
+              Готово
             </button>
           </>
         )
       }
     >
-      <div className="mb-5 grid grid-cols-3 gap-1.5">
-        {[0, 1, 2].map((idx) => (
-          <div key={idx} className="h-1 overflow-hidden rounded-full bg-[#242832]">
-            <div
-              className={`h-full transition-[width] duration-300 ease-out ${
-                step >= idx ? 'w-full bg-zinc-200' : 'w-0'
-              }`}
-            />
-          </div>
-        ))}
-      </div>
-
-      {step === 0 && (
-        <div className="animate-page-enter space-y-3">
-          <div className="grid gap-3 sm:grid-cols-2">
+      {step === 1 ? (
+        <div className="animate-page-enter space-y-4">
+          <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">Name *</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">Имя ноды *</label>
               <input
-                placeholder="de-fra-01"
+                placeholder="de-edge-1"
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 autoFocus
@@ -176,7 +170,7 @@ export function CreateNodeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">Region</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">Регион</label>
               <input
                 placeholder="DE"
                 value={region}
@@ -186,113 +180,95 @@ export function CreateNodeModal({
             </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-3">
-            <div className="sm:col-span-2">
-              <label className="mb-1 block text-[11px] text-zinc-400">Address *</label>
+          <div className="grid grid-cols-3 gap-3">
+            <div className="col-span-2">
+              <label className="mb-1 block text-[11px] text-[#838a9c]">IP или домен *</label>
               <input
                 placeholder="203.0.113.10"
                 value={host}
                 onChange={(e) => setHost(e.target.value)}
-                className={`${inputCls} font-mono`}
+                className={`${inputCls} tabular-nums`}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-zinc-400">Agent Port</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">Порт агента</label>
               <input
                 type="number"
                 value={port}
                 onChange={(e) => setPort(Number(e.target.value))}
-                className={`${inputCls} font-mono`}
+                className={`${inputCls} tabular-nums`}
               />
             </div>
           </div>
-        </div>
-      )}
-
-      {step === 1 && (
-        <div className="animate-page-enter space-y-4">
-          <div className="space-y-1.5">
-            <label className="block text-[11px] text-zinc-400">Config Profile</label>
-            <button
-              type="button"
-              onClick={() => setTemplateId('')}
-              className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                templateId === ''
-                  ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
-                  : 'border-[#242832] bg-[#101217] text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <span>None (assign later)</span>
-            </button>
-            {templates.map((t) => {
-              const selected = templateId === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  onClick={() => {
-                    setTemplateId(t.id);
-                    const defaults = Object.entries(t.default_vars ?? {}).map(([k, v]) => ({
-                      key: k,
-                      value: typeof v === 'string' ? v : JSON.stringify(v),
-                    }));
-                    if (varsList.length === 0 && defaults.length > 0) setVarsList(defaults);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
-                    selected
-                      ? 'border-zinc-400 bg-[#1e222b] text-zinc-100'
-                      : 'border-[#242832] bg-[#101217] text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  <span className="font-medium">{t.name}</span>
-                  <span className="font-mono text-[10px] text-zinc-500">
-                    {t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
 
           <div>
-            <div className="mb-1.5 flex items-center justify-between">
-              <label className="text-[11px] text-zinc-400">Variables (optional)</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">Профиль конфига</label>
+            <select
+              value={templateId}
+              onChange={(e) => {
+                const nextId = e.target.value;
+                setTemplateId(nextId);
+                const tpl = templates.find((t) => t.id === nextId);
+                if (tpl) {
+                  setVarsList(
+                    Object.entries(tpl.default_vars ?? {}).map(([k, v]) => ({
+                      key: k,
+                      value: typeof v === 'string' ? v : JSON.stringify(v),
+                    })),
+                  );
+                }
+              }}
+              className={inputCls}
+            >
+              <option value="">Без профиля (назначить позже)</option>
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.name} ({t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="space-y-2 border-t border-white/[0.06] pt-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] text-[#838a9c]">Переменные ноды (необязательно)</span>
               <button
                 type="button"
                 onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
-                className="inline-flex items-center gap-1 text-[11px] text-zinc-300 hover:text-white"
+                className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
               >
                 <Plus className="h-3 w-3" />
-                Add
+                Добавить
               </button>
             </div>
             {varsList.length > 0 && (
-              <div className="space-y-1.5">
+              <div className="space-y-2">
                 {varsList.map((row, idx) => (
                   <div key={idx} className="flex items-center gap-1.5">
                     <input
-                      placeholder="key"
+                      placeholder="ключ"
                       value={row.key}
                       onChange={(e) =>
                         setVarsList((prev) =>
                           prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)),
                         )
                       }
-                      className={`${inputCls} max-w-[160px] font-mono`}
+                      className={`${inputCls} max-w-[155px]`}
                     />
                     <input
-                      placeholder="value"
+                      placeholder="значение"
                       value={row.value}
                       onChange={(e) =>
                         setVarsList((prev) =>
                           prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)),
                         )
                       }
-                      className={`${inputCls} font-mono`}
+                      className={inputCls}
                     />
                     <button
                       type="button"
                       onClick={() => setVarsList((prev) => prev.filter((_, i) => i !== idx))}
-                      className="rounded p-1 text-zinc-500 hover:text-rose-400"
+                      className="rounded-lg p-1.5 text-[#6f7688] hover:text-rose-300"
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
@@ -302,38 +278,39 @@ export function CreateNodeModal({
             )}
           </div>
         </div>
-      )}
-
-      {step === 2 && createdNode && (
-        <div className="animate-page-enter space-y-3.5">
-          <div className="flex items-center justify-between rounded-lg border border-[#242832] bg-[#101217] px-3.5 py-2.5 text-xs">
-            <div className="flex items-center gap-2">
-              {createdNode.status === 'online' ? (
-                <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-              ) : (
-                <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />
-              )}
-              <span className="text-zinc-200">
-                {createdNode.status === 'online'
-                  ? `Connected (${createdNode.raddy_version ?? 'raddy'})`
-                  : 'Waiting for raddy-agent...'}
-              </span>
+      ) : (
+        createdNode && (
+          <div className="animate-page-enter space-y-4">
+            <div className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-[#12151c] px-4 py-3 text-xs">
+              <div className="flex items-center gap-2.5">
+                {createdNode.status === 'online' ? (
+                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
+                ) : (
+                  <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
+                )}
+                <span className="text-[#eceef2]">
+                  {createdNode.status === 'online'
+                    ? `Агент подключён (${createdNode.raddy_version ?? 'raddy'})`
+                    : `Ожидание ответа агента (${createdNode.host}:${createdNode.agent_port})...`}
+                </span>
+              </div>
+              <StatusBadge status={createdNode.status} />
             </div>
-            <StatusBadge status={createdNode.status} />
+
+            <CopyBox
+              label="/etc/raddy/agent.env (показывается один раз)"
+              value={issuedEnv}
+              onCopy={() => notify('ok', 'Скопирован agent.env')}
+            />
+
+            <p className="text-xs leading-relaxed text-[#7e8599]">
+              Сохраните файл в <span className="text-[#d1d5db]">/etc/raddy/agent.env</span> (права
+              0600) и запустите{' '}
+              <span className="text-[#d1d5db]">systemctl enable --now raddy-agent</span>.
+            </p>
           </div>
-
-          <CopyBox
-            label="/etc/raddy/agent.env (shown once)"
-            value={issuedEnv}
-            onCopy={() => notify('ok', 'Copied agent.env')}
-          />
-
-          <p className="text-[11px] text-zinc-500">
-            Save to <code className="text-zinc-300">/etc/raddy/agent.env</code> (mode 0600) and run{' '}
-            <code className="text-zinc-300">systemctl enable --now raddy-agent</code>.
-          </p>
-        </div>
+        )
       )}
-    </Modal>
+    </Drawer>
   );
 }

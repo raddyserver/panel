@@ -18,7 +18,6 @@ import { FilesPage } from './pages/FilesPage';
 import { HomePage } from './pages/HomePage';
 import { NodesMetricsPage } from './pages/NodesMetricsPage';
 import { NodesPage } from './pages/NodesPage';
-import { ProfileEditorPage } from './pages/ProfileEditorPage';
 import { ProfilesPage } from './pages/ProfilesPage';
 
 function parseHash(): { route: NavRoute; profileId: string | null } {
@@ -45,9 +44,10 @@ export default function App() {
   const initial = parseHash();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [route, setRoute] = useState<NavRoute>(initial.route);
-  const [editingProfileId, setEditingProfileId] = useState<string | null>(initial.profileId);
+  const [selectedProfileId, setSelectedProfileId] = useState<string | null>(initial.profileId);
 
   const [pendingOpenNodeId, setPendingOpenNodeId] = useState<string | null>(null);
+  const [pendingCreateNode, setPendingCreateNode] = useState(false);
   const [pendingOpenFileId, setPendingOpenFileId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
@@ -66,25 +66,23 @@ export default function App() {
 
   const navigate = useCallback((nextRoute: NavRoute, nextProfileId: string | null = null) => {
     setRoute(nextRoute);
-    setEditingProfileId(nextProfileId);
+    setSelectedProfileId(nextProfileId);
     const nextHash = buildHash(nextRoute, nextProfileId);
     if (window.location.hash !== nextHash) {
       window.location.hash = nextHash;
     }
   }, []);
 
-  // Sync browser back/forward buttons
   useEffect(() => {
     const onHashChange = () => {
       const parsed = parseHash();
       setRoute(parsed.route);
-      setEditingProfileId(parsed.profileId);
+      setSelectedProfileId(parsed.profileId);
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Global Cmd+K / Ctrl+K quick jump
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
@@ -155,6 +153,11 @@ export default function App() {
     [navigate],
   );
 
+  const openAddNode = useCallback(() => {
+    navigate('nodes');
+    setPendingCreateNode(true);
+  }, [navigate]);
+
   const openFileById = useCallback(
     (fileId: string) => {
       navigate('files');
@@ -165,8 +168,8 @@ export default function App() {
 
   if (!auth) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#0f1115] text-xs text-zinc-500">
-        Loading...
+      <div className="flex min-h-screen items-center justify-center bg-[#111318] text-xs text-[#7e8599]">
+        Загрузка...
       </div>
     );
   }
@@ -184,11 +187,10 @@ export default function App() {
     );
   }
 
-  const editingProfile = templates.find((t) => t.id === editingProfileId) ?? null;
   const onlineCount = nodes.filter((n) => n.status === 'online').length;
 
   return (
-    <div className="min-h-screen bg-[#0f1115] text-[#e4e7ec]">
+    <div className="min-h-screen bg-[#111318] text-[#eceef2]">
       <TopNav
         route={route}
         onSelect={(next) => navigate(next, null)}
@@ -205,7 +207,7 @@ export default function App() {
         }}
       />
 
-      <main className="mx-auto max-w-[1400px] px-4 py-5 sm:px-6">
+      <main className="mx-auto max-w-[1280px] px-5 py-6 sm:px-8">
         {route === 'home' && dashboard && (
           <HomePage
             data={dashboard}
@@ -214,6 +216,7 @@ export default function App() {
             files={files}
             onNavigate={(r) => navigate(r)}
             onOpenNode={openNodeById}
+            onAddNode={openAddNode}
           />
         )}
 
@@ -224,7 +227,9 @@ export default function App() {
             templates={templates}
             files={files}
             externalOpenNodeId={pendingOpenNodeId}
+            externalOpenCreate={pendingCreateNode}
             onClearExternalNode={() => setPendingOpenNodeId(null)}
+            onClearExternalCreate={() => setPendingCreateNode(false)}
             onOpenProfileEditor={(pid) => navigate('profiles', pid)}
             onRefresh={() => refreshAll(true)}
             onConfirm={setConfirmOpts}
@@ -236,23 +241,14 @@ export default function App() {
           <NodesMetricsPage nodes={nodes} onOpenNode={openNodeById} />
         )}
 
-        {route === 'profiles' && !editingProfile && (
+        {route === 'profiles' && (
           <ProfilesPage
             templates={templates}
             nodes={nodes}
-            onOpenEditor={(id) => navigate('profiles', id)}
-            onRefresh={() => refreshAll(true)}
-            onConfirm={setConfirmOpts}
-            notify={notify}
-          />
-        )}
-
-        {route === 'profiles' && editingProfile && (
-          <ProfileEditorPage
-            profile={editingProfile}
-            nodes={nodes}
             files={files}
-            onBack={() => navigate('profiles', null)}
+            selectedProfileId={selectedProfileId}
+            onSelectProfile={(id) => navigate('profiles', id)}
+            onOpenNode={openNodeById}
             onRefresh={() => refreshAll(true)}
             onConfirm={setConfirmOpts}
             notify={notify}
@@ -300,21 +296,25 @@ function Toast({
   onClose: () => void;
 }) {
   return (
-    <div className="animate-toast-enter fixed bottom-4 right-4 z-[80] max-w-sm">
+    <div className="animate-toast-enter fixed bottom-5 right-5 z-[80] max-w-sm">
       <div
-        className={`flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-xs shadow-xl shadow-black/70 ${
+        className={`flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-xs shadow-2xl shadow-black/75 backdrop-blur-xl ${
           toast.kind === 'ok'
-            ? 'border-[#2c313d] bg-[#181b22] text-zinc-100'
-            : 'border-rose-500/35 bg-[#201417] text-rose-200'
+            ? 'border-white/[0.09] bg-[#1a1e28]/95 text-[#f3f4f6]'
+            : 'border-rose-400/30 bg-[#23151a]/95 text-rose-200'
         }`}
       >
         <span
-          className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+          className={`h-2 w-2 shrink-0 rounded-full ${
             toast.kind === 'ok' ? 'bg-emerald-400' : 'bg-rose-400'
           }`}
         />
-        <span className="break-all">{toast.text}</span>
-        <button onClick={onClose} className="ml-1 text-zinc-500 hover:text-zinc-200">
+        <span className="break-words">{toast.text}</span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="ml-1 text-[#7e8599] transition-colors hover:text-white"
+        >
           <X className="h-3.5 w-3.5" />
         </button>
       </div>
