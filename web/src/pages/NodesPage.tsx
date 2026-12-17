@@ -120,16 +120,16 @@ export function NodesPage({
     }
   }, [externalOpenCreate, onClearExternalCreate]);
 
-  // Fetch initial 1h sparkline history once per node, then append live 2s readings smoothly
+  // Fetch initial 1h sparkline history once per node (StrictMode-safe), then append live 2s readings
   useEffect(() => {
     let cancelled = false;
     const missing = nodes.filter((n) => !fetchedSparkIdsRef.current.has(n.id));
     if (missing.length > 0) {
-      missing.forEach((n) => fetchedSparkIdsRef.current.add(n.id));
       void Promise.allSettled(missing.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
         if (cancelled) return;
         const updates: Record<string, number[]> = {};
         missing.forEach((n, idx) => {
+          fetchedSparkIdsRef.current.add(n.id);
           const res = results[idx];
           if (res.status === 'fulfilled' && res.value.length >= 2) {
             const pts = res.value;
@@ -137,12 +137,13 @@ export function NodesPage({
             const sampled: number[] = [];
             for (let i = 0; i < pts.length; i += step) {
               const p = pts[i]?.payload;
-              const loadVal =
-                (p?.raddy?.pool?.active_streams ?? 0) +
+              const streams = p?.raddy?.pool?.active_streams ?? 0;
+              const conns =
                 (p?.raddy?.active_connections?.http ?? 0) +
                 (p?.raddy?.active_connections?.https ?? 0) +
                 (p?.raddy?.active_connections?.stream ?? 0) +
-                (p?.host?.cpu_usage_percent ?? 0);
+                (p?.raddy?.active_connections?.websocket ?? 0);
+              const loadVal = streams || conns || (p?.host?.cpu_usage_percent ?? 0);
               sampled.push(Math.round(loadVal * 10) / 10);
             }
             updates[n.id] = sampled.slice(-14);
@@ -161,12 +162,13 @@ export function NodesPage({
       if (!seen || lastSeenByNodeRef.current[n.id] === seen) continue;
       lastSeenByNodeRef.current[n.id] = seen;
       const p = n.last_metrics;
-      const loadVal =
-        (p?.raddy?.pool?.active_streams ?? 0) +
+      const streams = p?.raddy?.pool?.active_streams ?? 0;
+      const conns =
         (p?.raddy?.active_connections?.http ?? 0) +
         (p?.raddy?.active_connections?.https ?? 0) +
         (p?.raddy?.active_connections?.stream ?? 0) +
-        (p?.host?.cpu_usage_percent ?? 0);
+        (p?.raddy?.active_connections?.websocket ?? 0);
+      const loadVal = streams || conns || (p?.host?.cpu_usage_percent ?? 0);
       fresh[n.id] = Math.round(loadVal * 10) / 10;
     }
     if (Object.keys(fresh).length > 0) {
@@ -221,18 +223,17 @@ export function NodesPage({
       confirmLabel: t('nodes.reloadAll'),
       onConfirm: async () => {
         setReloadingAll(true);
-        let ok = 0;
-        for (const n of online) {
-          try {
-            const res = await api.reloadNode(n.id);
-            if (res.ok) ok++;
-          } catch {
-            // continue
-          }
+        try {
+          const settled = await Promise.allSettled(online.map((n) => api.reloadNode(n.id)));
+          const ok = settled.filter((r) => r.status === 'fulfilled' && r.value.ok).length;
+          notify(
+            ok === online.length ? 'ok' : 'err',
+            t('nodes.reloadedResult', { ok, total: online.length }),
+          );
+          await onRefresh();
+        } finally {
+          setReloadingAll(false);
         }
-        setReloadingAll(false);
-        notify('ok', t('nodes.reloadedResult', { ok, total: online.length }));
-        await onRefresh();
       },
     });
   };

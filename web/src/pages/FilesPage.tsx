@@ -155,8 +155,20 @@ export function FilesPage({
     return { kind: 'snippet', relPath: fileName, secret: false };
   };
 
+  const MAX_FILE_BYTES = 2 * 1024 * 1024;
+
   const handleLocalFile = async (file: File, keepEditing = false) => {
-    const text = await file.text();
+    if (file.size > MAX_FILE_BYTES) {
+      notify('err', t('files.fileTooLargeErr'));
+      return;
+    }
+    const buf = await file.arrayBuffer();
+    const sample = new Uint8Array(buf.slice(0, 8192));
+    if (sample.includes(0)) {
+      notify('err', t('files.binaryFileErr'));
+      return;
+    }
+    const text = new TextDecoder('utf-8').decode(buf);
     const inferred = inferFromFile(file.name);
     if (!keepEditing) {
       setEditing(null);
@@ -216,6 +228,20 @@ export function FilesPage({
     } finally {
       setBusy(false);
     }
+  };
+
+  const requestCloseDrawer = () => {
+    if (isDirty) {
+      onConfirm({
+        title: t('files.discardTitle'),
+        description: t('files.discardDesc', { name: name.trim() || editing?.name || t('files.newFileTitle') }),
+        confirmLabel: t('editNode.discardBtn'),
+        danger: true,
+        onConfirm: () => setDrawerOpen(false),
+      });
+      return;
+    }
+    setDrawerOpen(false);
   };
 
   const requestDelete = (f: ManagedFileRow) => {
@@ -506,7 +532,7 @@ export function FilesPage({
       {/* Mist Glass File Create / Edit Drawer */}
       <Drawer
         open={drawerOpen}
-        onClose={() => setDrawerOpen(false)}
+        onClose={requestCloseDrawer}
         widthClass="max-w-[560px]"
         headerLeading={<FileKindIcon kind={kind} secret={isSecret} size="md" />}
         title={editing ? editing.name : t('files.newFileTitle')}
@@ -555,7 +581,7 @@ export function FilesPage({
         }
         footer={
           <>
-            <button type="button" onClick={() => setDrawerOpen(false)} className={btnGhostCls}>
+            <button type="button" onClick={requestCloseDrawer} className={btnGhostCls}>
               {t('common.cancel')}
             </button>
             <button

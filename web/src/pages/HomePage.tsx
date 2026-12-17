@@ -21,7 +21,7 @@ import {
   useLiquidPill,
   type ChartPoint,
 } from '../components/ui';
-import { useI18n } from '../i18n';
+import { useI18n, type TranslationKey } from '../i18n';
 
 type OverviewMetric = 'throughput' | 'streams';
 
@@ -32,12 +32,16 @@ interface SeriesBucket {
   streams: number;
 }
 
-function formatAxisTime(ts: number, isLast: boolean): string {
-  if (isLast) return 'now';
+function formatAxisTime(
+  ts: number,
+  isLast: boolean,
+  t: (key: TranslationKey, vars?: Record<string, string | number>) => string,
+): string {
+  if (isLast) return t('home.axisNow');
   const minsAgo = Math.round((Date.now() - ts) / 60000);
-  if (minsAgo >= 1) return `-${minsAgo}m`;
+  if (minsAgo >= 1) return t('home.axisMinAgo', { n: minsAgo });
   const secsAgo = Math.max(1, Math.round((Date.now() - ts) / 1000));
-  return `-${secsAgo}s`;
+  return t('home.axisSecAgo', { n: secsAgo });
 }
 
 export function HomePage({
@@ -73,25 +77,21 @@ export function HomePage({
   const totalBps = bpsIn + bpsOut;
   const activeStreams = fleet.pool_active_streams || fleet.active_connections;
 
-  const nodeIdsSig = nodes
-    .slice(0, 6)
-    .map((n) => n.id)
-    .join(',');
+  const nodeIdsSig = nodes.map((n) => n.id).join(',');
 
-  // Hydrate initial 1-hour history once per node set
+  // Hydrate initial 1-hour history once per node set (StrictMode-safe: mark hydrated only after resolve)
   useEffect(() => {
     let cancelled = false;
-    const sampleNodes = nodes.slice(0, 6);
-    if (sampleNodes.length === 0) {
+    if (nodes.length === 0) {
       setBuckets([]);
       hydratedSigRef.current = '';
       return;
     }
     if (hydratedSigRef.current === nodeIdsSig) return;
-    hydratedSigRef.current = nodeIdsSig;
 
-    void Promise.allSettled(sampleNodes.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
+    void Promise.allSettled(nodes.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
       if (cancelled) return;
+      hydratedSigRef.current = nodeIdsSig;
       const bucketCount = 20;
       const acc: SeriesBucket[] = Array.from({ length: bucketCount }, (_, i) => ({
         ts: Date.now() - (bucketCount - 1 - i) * 60_000,
@@ -602,7 +602,7 @@ function OverviewChart({
           className="pointer-events-none absolute top-2 z-10 min-w-[138px] rounded-xl border border-white/[0.1] bg-[#161a24]/95 px-3 py-2 text-[11px] shadow-2xl shadow-black/75 backdrop-blur-xl tabular-nums"
         >
           <div className="mb-1 text-[10.5px] text-[#7e8599]">
-            {formatAxisTime(hovered.ts, hoverIdx === series.length - 1)}
+            {formatAxisTime(hovered.ts, hoverIdx === series.length - 1, t)}
           </div>
           {metric === 'throughput' ? (
             <div className="space-y-1">
@@ -692,7 +692,7 @@ function OverviewChart({
               fontSize="10"
               className="tabular-nums"
             >
-              {formatAxisTime(series[idx].ts, idx === series.length - 1)}
+              {formatAxisTime(series[idx].ts, idx === series.length - 1, t)}
             </text>
           );
         })}

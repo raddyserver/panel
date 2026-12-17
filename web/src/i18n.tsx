@@ -460,6 +460,19 @@ const ru = {
   'certs.cfTokenKeepHint': 'Оставьте пустым, чтобы не менять токен',
   'certs.providerUpdated': 'Провайдер «{name}» обновлён',
   'createNode.capHint': 'Для портов 80/443 в systemd-юните raddy добавьте AmbientCapabilities=CAP_NET_BIND_SERVICE.',
+  'nav.demoNotice': 'Демо-режим — изменения сохраняются только в браузере и сбрасываются после обновления страницы',
+  'files.fileTooLargeErr': 'Файл слишком большой (максимум 2 МиБ)',
+  'files.binaryFileErr': 'Бинарные файлы не поддерживаются в текстовом редакторе',
+  'files.discardTitle': 'Отменить несохранённые изменения?',
+  'files.discardDesc': 'Изменения в файле «{name}» будут потеряны.',
+  'certs.nameDomainReq': 'Укажите имя и хотя бы один домен',
+  'certs.discardTitle': 'Отменить несохранённые изменения?',
+  'certs.discardDesc': 'Изменения сертификата «{name}» будут потеряны.',
+  'certs.certsCountShort': '{count} серт.',
+  'home.axisNow': 'сейчас',
+  'home.axisMinAgo': '-{n}м',
+  'home.axisSecAgo': '-{n}с',
+  'createNode.setupTitle': 'Установка',
 } as const;
 
 export type TranslationKey = keyof typeof ru;
@@ -920,6 +933,19 @@ const en: Record<TranslationKey, string> = {
   'certs.cfTokenKeepHint': 'Leave blank to keep current token',
   'certs.providerUpdated': 'Updated provider "{name}"',
   'createNode.capHint': 'For ports 80/443, include AmbientCapabilities=CAP_NET_BIND_SERVICE in raddy.service.',
+  'nav.demoNotice': 'Demo preview — changes stay in your browser and reset on reload',
+  'files.fileTooLargeErr': 'File is too large (max 2 MiB)',
+  'files.binaryFileErr': 'Binary files are not supported in the text editor',
+  'files.discardTitle': 'Discard unsaved changes?',
+  'files.discardDesc': 'Unsaved edits to "{name}" will be lost.',
+  'certs.nameDomainReq': 'Name and at least one domain are required',
+  'certs.discardTitle': 'Discard unsaved changes?',
+  'certs.discardDesc': 'Unsaved changes to "{name}" will be lost.',
+  'certs.certsCountShort': '{count} certs',
+  'home.axisNow': 'now',
+  'home.axisMinAgo': '-{n}m',
+  'home.axisSecAgo': '-{n}s',
+  'createNode.setupTitle': 'Setup',
 };
 
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };

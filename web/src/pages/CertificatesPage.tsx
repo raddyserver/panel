@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -210,11 +210,15 @@ function daysUntil(iso: string | null): number | null {
   return Math.ceil(diff / 86_400_000);
 }
 
-function formatShortDate(iso: string | null): string {
+function formatShortDate(iso: string | null, locale: 'ru' | 'en' = 'en'): string {
   if (!iso) return '—';
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '—';
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return d.toLocaleDateString(locale === 'ru' ? 'ru-RU' : 'en-US', {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+  });
 }
 
 function suggestCertName(domain: string): string {
@@ -669,40 +673,39 @@ export function CertificatesPage({
       )}
 
       {/* Certificate Create / Edit Drawer */}
-      {(creating || editingCert) && (
-        <CertificateDrawer
-          cert={creating ? null : editingCert}
-          providers={providers}
-          nodes={nodes}
-          onClose={() => {
+      <CertificateDrawer
+        open={creating || Boolean(editingCert)}
+        cert={creating ? null : editingCert}
+        providers={providers}
+        nodes={nodes}
+        onClose={() => {
+          setCreating(false);
+          setEditingCertId(null);
+        }}
+        onOpenProviders={() => setProvidersOpen(true)}
+        onSaved={async (openedId) => {
+          await onRefresh();
+          if (openedId) {
             setCreating(false);
-            setEditingCertId(null);
-          }}
-          onOpenProviders={() => setProvidersOpen(true)}
-          onSaved={async (openedId) => {
-            await onRefresh();
-            if (openedId) {
-              setCreating(false);
-              setEditingCertId(openedId);
-            }
-          }}
-          onDelete={editingCert ? () => handleDelete(editingCert) : undefined}
-          onIssue={editingCert ? () => handleIssue(editingCert) : undefined}
-          onPush={editingCert ? () => handlePush(editingCert) : undefined}
-          notify={notify}
-        />
-      )}
+            setEditingCertId(openedId);
+          }
+        }}
+        onConfirm={onConfirm}
+        onDelete={editingCert ? () => handleDelete(editingCert) : undefined}
+        onIssue={editingCert ? () => handleIssue(editingCert) : undefined}
+        onPush={editingCert ? () => handlePush(editingCert) : undefined}
+        notify={notify}
+      />
 
       {/* DNS Providers Drawer (higher z-index so it opens cleanly over CertificateDrawer) */}
-      {providersOpen && (
-        <DnsProvidersDrawer
-          providers={providers}
-          onClose={() => setProvidersOpen(false)}
-          onRefresh={onRefresh}
-          onConfirm={onConfirm}
-          notify={notify}
-        />
-      )}
+      <DnsProvidersDrawer
+        open={providersOpen}
+        providers={providers}
+        onClose={() => setProvidersOpen(false)}
+        onRefresh={onRefresh}
+        onConfirm={onConfirm}
+        notify={notify}
+      />
     </div>
   );
 }
@@ -760,68 +763,113 @@ function StatusFilterBar({
 }
 
 function CertificateDrawer({
+  open,
   cert,
   providers,
   nodes,
   onClose,
   onOpenProviders,
   onSaved,
+  onConfirm,
   onDelete,
   onIssue,
   onPush,
   notify,
 }: {
+  open: boolean;
   cert: CertificateRow | null;
   providers: AcmeProviderRow[];
   nodes: NodeRow[];
   onClose: () => void;
   onOpenProviders: () => void;
   onSaved: (openedId?: string) => Promise<void>;
+  onConfirm: (opts: ConfirmOptions) => void;
   onDelete?: () => void;
   onIssue?: () => Promise<void>;
   onPush?: () => Promise<void>;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const isNew = !cert;
+  const lastCertRef = useRef<CertificateRow | null>(null);
+  if (open) lastCertRef.current = cert;
+  const activeCert = open ? cert : lastCertRef.current;
 
-  const [name, setName] = useState(cert?.name ?? '');
-  const [nameTouched, setNameTouched] = useState(!isNew);
-  const [domains, setDomains] = useState<string[]>(cert?.domains ?? []);
+  const [name, setName] = useState(activeCert?.name ?? '');
+  const [nameTouched, setNameTouched] = useState(Boolean(activeCert));
+  const [domains, setDomains] = useState<string[]>(activeCert?.domains ?? []);
   const [domainDraft, setDomainDraft] = useState('');
   const [providerId, setProviderId] = useState<string | null>(
-    cert?.provider_id ?? providers[0]?.id ?? null,
+    activeCert?.provider_id ?? providers[0]?.id ?? null,
   );
   const [environment, setEnvironment] = useState<'production' | 'staging'>(
-    cert?.environment ?? 'production',
+    activeCert?.environment ?? 'production',
   );
-  const [autoRenew, setAutoRenew] = useState(cert?.auto_renew ?? true);
-  const [renewDays, setRenewDays] = useState(cert?.renew_before_days ?? 30);
-  const [selectedNodes, setSelectedNodes] = useState<string[]>(cert?.node_ids ?? []);
+  const [autoRenew, setAutoRenew] = useState(activeCert?.auto_renew ?? true);
+  const [renewDays, setRenewDays] = useState(activeCert?.renew_before_days ?? 30);
+  const [selectedNodes, setSelectedNodes] = useState<string[]>(activeCert?.node_ids ?? []);
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState<'issue' | 'push' | null>(null);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
 
+  const hydratedKeyRef = useRef<string | null>(null);
+  const targetKey = open ? (cert?.id ?? '__new__') : null;
+
   useEffect(() => {
-    if (!providerId && providers.length > 0) {
+    if (!targetKey) {
+      hydratedKeyRef.current = null;
+      return;
+    }
+    if (hydratedKeyRef.current === targetKey) return;
+    hydratedKeyRef.current = targetKey;
+    setName(cert?.name ?? '');
+    setNameTouched(Boolean(cert));
+    setDomains(cert?.domains ?? []);
+    setDomainDraft('');
+    setProviderId(cert?.provider_id ?? providers[0]?.id ?? null);
+    setEnvironment(cert?.environment ?? 'production');
+    setAutoRenew(cert?.auto_renew ?? true);
+    setRenewDays(cert?.renew_before_days ?? 30);
+    setSelectedNodes(cert?.node_ids ?? []);
+    setCopiedSnippet(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetKey]);
+
+  useEffect(() => {
+    if (open && !providerId && providers.length > 0) {
       setProviderId(providers[0].id);
     }
-  }, [providers, providerId]);
+  }, [open, providers, providerId]);
 
   const dirty = useMemo(() => {
+    if (!open) return false;
     if (!cert) return Boolean(name.trim() || domains.length > 0 || domainDraft.trim());
     const origNodes = [...cert.node_ids].sort().join(',');
     const curNodes = [...selectedNodes].sort().join(',');
     return (
       name.trim() !== cert.name ||
       domains.join(',') !== cert.domains.join(',') ||
+      domainDraft.trim().length > 0 ||
       providerId !== cert.provider_id ||
       environment !== cert.environment ||
       autoRenew !== cert.auto_renew ||
       renewDays !== cert.renew_before_days ||
       curNodes !== origNodes
     );
-  }, [cert, name, domains, domainDraft, providerId, environment, autoRenew, renewDays, selectedNodes]);
+  }, [open, cert, name, domains, domainDraft, providerId, environment, autoRenew, renewDays, selectedNodes]);
+
+  const requestClose = () => {
+    if (dirty) {
+      onConfirm({
+        title: t('certs.discardTitle'),
+        description: t('certs.discardDesc', { name: name.trim() || activeCert?.name || t('certs.newTitle') }),
+        confirmLabel: t('editNode.discardBtn'),
+        danger: true,
+        onConfirm: () => onClose(),
+      });
+      return;
+    }
+    onClose();
+  };
 
   const commitDomainTokens = (raw: string) => {
     const parts = raw
@@ -848,7 +896,7 @@ function CertificateDrawer({
     );
   };
 
-  const submit = async (issueNow: boolean) => {
+  const submit = async (issueNow: boolean): Promise<boolean> => {
     const pendingParts = domainDraft
       .split(/[\s,;\n]+/)
       .map((s) => s.trim().toLowerCase())
@@ -860,8 +908,8 @@ function CertificateDrawer({
     const finalName = name.trim() || (finalDomains[0] ? suggestCertName(finalDomains[0]) : '');
 
     if (!finalName || finalDomains.length === 0) {
-      notify('err', 'Name and at least one domain are required');
-      return;
+      notify('err', t('certs.nameDomainReq'));
+      return false;
     }
 
     setSaving(true);
@@ -876,8 +924,12 @@ function CertificateDrawer({
           renew_before_days: renewDays,
           node_ids: selectedNodes,
         });
+        setDomains(finalDomains);
+        setDomainDraft('');
+        setName(finalName);
         notify('ok', t('certs.updatedToast', { name: finalName }));
         await onSaved(cert.id);
+        return true;
       } else {
         const created = await api.createCertificate({
           name: finalName,
@@ -889,6 +941,9 @@ function CertificateDrawer({
           node_ids: selectedNodes,
           issue_now: issueNow,
         });
+        setDomains(finalDomains);
+        setDomainDraft('');
+        setName(created.name);
         notify(
           'ok',
           issueNow && providerId
@@ -896,34 +951,38 @@ function CertificateDrawer({
             : t('certs.createdToast', { name: created.name }),
         );
         await onSaved(created.id);
+        return true;
       }
     } catch (e) {
       notify('err', (e as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const days = cert ? daysUntil(cert.not_after) : null;
-  const effectiveName = name.trim() || cert?.name || 'my-cert';
-  const tlsSnippet = `tls managed/certs/${effectiveName}.crt managed/certs/${effectiveName}.key`;
+  const days = activeCert ? daysUntil(activeCert.not_after) : null;
+  const effectiveName = name.trim() || activeCert?.name || 'my-cert';
+  const tlsSnippet = activeCert
+    ? `tls ${activeCert.cert_path} ${activeCert.key_path}`
+    : `tls managed/certs/${effectiveName}.crt managed/certs/${effectiveName}.key`;
 
   const nodeStateMap = useMemo(() => {
     const m = new Map<string, CertificateRow['node_states'][number]>();
-    for (const s of cert?.node_states ?? []) m.set(s.node_id, s);
+    for (const s of activeCert?.node_states ?? []) m.set(s.node_id, s);
     return m;
-  }, [cert]);
+  }, [activeCert]);
 
   return (
     <Drawer
-      open
-      onClose={onClose}
-      title={cert ? cert.name : t('certs.newTitle')}
-      subtitle={cert ? cert.cert_path : t('certs.newSub')}
-      headerLeading={<CertStatusIcon status={cert?.status ?? 'pending'} />}
+      open={open}
+      onClose={requestClose}
+      title={activeCert ? activeCert.name : t('certs.newTitle')}
+      subtitle={activeCert ? activeCert.cert_path : t('certs.newSub')}
+      headerLeading={<CertStatusIcon status={activeCert?.status ?? 'pending'} />}
       headerExtra={
         <div className="flex items-center gap-1.5">
-          {cert?.environment === 'staging' && (
+          {activeCert?.environment === 'staging' && (
             <span className="rounded-md border border-amber-400/20 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
               Staging
             </span>
@@ -940,24 +999,24 @@ function CertificateDrawer({
       footer={
         <>
           <div className="flex items-center gap-2">
-            {cert && onDelete ? (
+            {activeCert && onDelete ? (
               <button type="button" onClick={onDelete} className={btnDangerCls}>
                 <Trash2 className="h-3.5 w-3.5" />
                 <span>{t('common.delete')}</span>
               </button>
             ) : (
-              <button type="button" onClick={onClose} className={btnGhostCls}>
+              <button type="button" onClick={requestClose} className={btnGhostCls}>
                 {t('common.cancel')}
               </button>
             )}
           </div>
           <div className="flex items-center gap-2">
-            {cert ? (
+            {activeCert ? (
               <>
-                {cert.has_cert && cert.node_ids.length > 0 && onPush && (
+                {activeCert.has_cert && activeCert.node_ids.length > 0 && onPush && (
                   <button
                     type="button"
-                    disabled={actionBusy !== null || cert.status === 'issuing'}
+                    disabled={actionBusy !== null || activeCert.status === 'issuing'}
                     onClick={async () => {
                       setActionBusy('push');
                       try {
@@ -979,8 +1038,12 @@ function CertificateDrawer({
                 {onIssue && (
                   <button
                     type="button"
-                    disabled={actionBusy !== null || cert.status === 'issuing' || !providerId}
+                    disabled={actionBusy !== null || saving || activeCert.status === 'issuing' || !providerId}
                     onClick={async () => {
+                      if (dirty) {
+                        const ok = await submit(false);
+                        if (!ok) return;
+                      }
                       setActionBusy('issue');
                       try {
                         await onIssue();
@@ -990,12 +1053,12 @@ function CertificateDrawer({
                     }}
                     className={btnGhostCls}
                   >
-                    {actionBusy === 'issue' || cert.status === 'issuing' ? (
+                    {actionBusy === 'issue' || activeCert.status === 'issuing' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
                     ) : (
                       <RefreshCw className="h-3.5 w-3.5" />
                     )}
-                    <span>{cert.has_cert ? t('certs.renewNow') : t('certs.issueNow')}</span>
+                    <span>{activeCert.has_cert ? t('certs.renewNow') : t('certs.issueNow')}</span>
                   </button>
                 )}
                 <button
@@ -1038,17 +1101,17 @@ function CertificateDrawer({
     >
       <div className="space-y-4">
         {/* Existing certificate telemetry + snippet */}
-        {cert && (
+        {activeCert && (
           <>
-            {cert.status === 'issuing' && <IssuanceStepper step={cert.issue_step} />}
+            {activeCert.status === 'issuing' && <IssuanceStepper step={activeCert.issue_step} />}
 
             <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#14171d]">
               <div className="px-4 py-3">
                 <div className="text-[11px] text-[#7e8599]">{t('certs.statusLabel')}</div>
                 <div
-                  className={`mt-1 text-xs font-medium ${(STATUS_META[cert.status] ?? STATUS_META.pending).badgeText}`}
+                  className={`mt-1 text-xs font-medium ${(STATUS_META[activeCert.status] ?? STATUS_META.pending).badgeText}`}
                 >
-                  {t((STATUS_META[cert.status] ?? STATUS_META.pending).labelKey)}
+                  {t((STATUS_META[activeCert.status] ?? STATUS_META.pending).labelKey)}
                 </div>
               </div>
               <div className="px-4 py-3">
@@ -1060,29 +1123,29 @@ function CertificateDrawer({
                       : t('certs.daysLeft', { days })
                     : '—'}
                 </div>
-                {cert.not_after && (
+                {activeCert.not_after && (
                   <div className="mt-0.5 text-[10px] text-[#6f7688]">
-                    {formatShortDate(cert.not_after)}
+                    {formatShortDate(activeCert.not_after, locale)}
                   </div>
                 )}
               </div>
               <div className="px-4 py-3">
                 <div className="text-[11px] text-[#7e8599]">{t('certs.issuerLabel')}</div>
                 <div className="mt-1 truncate text-xs font-medium text-white">
-                  {cert.issuer ?? '—'}
+                  {activeCert.issuer ?? '—'}
                 </div>
-                {cert.last_issued_at && (
+                {activeCert.last_issued_at && (
                   <div className="mt-0.5 text-[10px] text-[#6f7688]">
-                    {formatRelativeTime(cert.last_issued_at, locale)}
+                    {formatRelativeTime(activeCert.last_issued_at, locale)}
                   </div>
                 )}
               </div>
             </div>
 
-            {cert.last_error && (
+            {activeCert.last_error && (
               <div className="flex items-start gap-2.5 rounded-2xl border border-rose-500/25 bg-rose-500/[0.08] px-4 py-3 text-xs text-rose-200">
                 <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-300" />
-                <div className="min-w-0 break-words leading-relaxed">{cert.last_error}</div>
+                <div className="min-w-0 break-words leading-relaxed">{activeCert.last_error}</div>
               </div>
             )}
 
@@ -1349,7 +1412,7 @@ function CertificateDrawer({
                         <span className="truncate text-xs font-medium text-white">{node.name}</span>
                       </div>
 
-                      {checked && cert?.has_cert && (
+                      {checked && activeCert?.has_cert && (
                         <span
                           title={state?.last_push_error ?? undefined}
                           className={`shrink-0 rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${
@@ -1385,12 +1448,14 @@ function CertificateDrawer({
 }
 
 function DnsProvidersDrawer({
+  open,
   providers,
   onClose,
   onRefresh,
   onConfirm,
   notify,
 }: {
+  open: boolean;
   providers: AcmeProviderRow[];
   onClose: () => void;
   onRefresh: () => Promise<void>;
@@ -1501,7 +1566,7 @@ function DnsProvidersDrawer({
 
   return (
     <Drawer
-      open
+      open={open}
       onClose={onClose}
       zIndexClass="z-[55]"
       title={t('certs.providersTitle')}
@@ -1547,7 +1612,8 @@ function DnsProvidersDrawer({
                             </span>
                           </div>
                           <div className="mt-0.5 text-[11px] text-[#6f7688]">
-                            Cloudflare{p.email ? ` · ${p.email}` : ''} · {p.cert_count} certs
+                            Cloudflare{p.email ? ` · ${p.email}` : ''} ·{' '}
+                            {t('certs.certsCountShort', { count: p.cert_count })}
                           </div>
                         </div>
                       </div>
@@ -1578,6 +1644,7 @@ function DnsProvidersDrawer({
                               danger: true,
                               onConfirm: async () => {
                                 await api.deleteAcmeProvider(p.id);
+                                if (editingProvider?.id === p.id) resetForm();
                                 notify('ok', t('certs.providerDeleted', { name: p.name }));
                                 await onRefresh();
                               },

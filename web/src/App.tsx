@@ -3,6 +3,7 @@ import { X } from 'lucide-react';
 import {
   IS_DEMO_MODE,
   api,
+  isUnauthorizedError,
   type AcmeProviderRow,
   type AuthStatus,
   type CertificateRow,
@@ -13,7 +14,7 @@ import {
 } from './api';
 import { CommandPalette } from './components/CommandPalette';
 import { TopNav, type NavRoute } from './components/TopNav';
-import { ConfirmDialog, type ConfirmOptions } from './components/ui';
+import { ConfirmDialog, btnPrimaryCls, type ConfirmOptions } from './components/ui';
 import { useI18n } from './i18n';
 import { AuthScreen } from './pages/AuthScreen';
 import { CertificatesPage } from './pages/CertificatesPage';
@@ -45,6 +46,7 @@ export default function App() {
   const { t } = useI18n();
   const initial = parseHash();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
+  const [authError, setAuthError] = useState<string | null>(null);
   const [route, setRoute] = useState<NavRoute>(initial.route);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(initial.profileId);
 
@@ -91,6 +93,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!auth?.authenticated) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -99,7 +102,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [auth?.authenticated]);
 
   useEffect(() => {
     if (!toast) return;
@@ -108,12 +111,21 @@ export default function App() {
   }, [toast]);
 
   const refreshAuth = useCallback(async () => {
+    setAuthError(null);
     try {
       setAuth(await api.authStatus());
     } catch (e) {
-      notify('err', String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      setAuthError(msg);
+      notify('err', msg);
     }
   }, [notify]);
+
+  const handleSessionExpired = useCallback(() => {
+    setPaletteOpen(false);
+    setConfirmOpts(null);
+    setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
+  }, []);
 
   const refreshAll = useCallback(async () => {
     try {
@@ -133,9 +145,13 @@ export default function App() {
       setAcmeProviders(p);
       setLiveTick((v) => v + 1);
     } catch (e) {
+      if (isUnauthorizedError(e)) {
+        handleSessionExpired();
+        return;
+      }
       notify('err', (e as Error).message);
     }
-  }, [notify]);
+  }, [handleSessionExpired, notify]);
 
   const refreshLive = useCallback(async () => {
     if (liveInFlightRef.current || document.hidden) return;
@@ -150,12 +166,15 @@ export default function App() {
       setNodes(n);
       if (c) setCertificates(c);
       setLiveTick((v) => v + 1);
-    } catch {
+    } catch (e) {
+      if (isUnauthorizedError(e)) {
+        handleSessionExpired();
+      }
       // ignore transient background poll errors
     } finally {
       liveInFlightRef.current = false;
     }
-  }, []);
+  }, [handleSessionExpired]);
 
   useEffect(() => {
     void refreshAuth();
@@ -207,9 +226,26 @@ export default function App() {
 
   if (!auth) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-[#111318] text-xs text-[#7e8599]">
-        {t('common.loading')}
-      </div>
+      <>
+        <div className="flex min-h-screen flex-col items-center justify-center gap-3 bg-[#111318] px-4 text-center text-xs text-[#7e8599]">
+          {authError ? (
+            <div className="w-full max-w-sm space-y-3 rounded-2xl border border-white/[0.07] bg-[#171a21] p-5">
+              <div className="text-sm font-medium text-white">{t('status.failed')}</div>
+              <p className="break-words text-xs text-rose-200/90">{authError}</p>
+              <button
+                type="button"
+                onClick={() => void refreshAuth()}
+                className={btnPrimaryCls}
+              >
+                {t('nav.refresh')}
+              </button>
+            </div>
+          ) : (
+            t('common.loading')
+          )}
+        </div>
+        {toast && <Toast toast={toast} onClose={() => setToast(null)} />}
+      </>
     );
   }
 
@@ -236,28 +272,37 @@ export default function App() {
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={async () => {
           if (IS_DEMO_MODE) {
-            notify('ok', 'Demo preview — changes stay in your browser and reset on reload');
+            notify('ok', t('nav.demoNotice'));
             return;
           }
-          await api.logout();
-          await refreshAuth();
+          try {
+            await api.logout();
+            await refreshAuth();
+          } catch (e) {
+            notify('err', (e as Error).message);
+          }
         }}
       />
 
       <main className="mx-auto max-w-[1280px] px-5 py-6 sm:px-8">
-        {route === 'home' && dashboard && (
-          <HomePage
-            data={dashboard}
-            nodes={nodes}
-            templates={templates}
-            files={files}
-            certificates={certificates}
-            liveTick={liveTick}
-            onNavigate={(r) => navigate(r)}
-            onOpenNode={openNodeById}
-            onAddNode={openAddNode}
-          />
-        )}
+        {route === 'home' &&
+          (dashboard ? (
+            <HomePage
+              data={dashboard}
+              nodes={nodes}
+              templates={templates}
+              files={files}
+              certificates={certificates}
+              liveTick={liveTick}
+              onNavigate={(r) => navigate(r)}
+              onOpenNode={openNodeById}
+              onAddNode={openAddNode}
+            />
+          ) : (
+            <div className="flex min-h-[260px] items-center justify-center text-xs text-[#7e8599]">
+              {t('common.loading')}
+            </div>
+          ))}
 
         {route === 'nodes' && (
           <NodesPage

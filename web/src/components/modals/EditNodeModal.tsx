@@ -148,6 +148,9 @@ export function EditNodeModal({
   const [cpuSeries, setCpuSeries] = useState<number[]>([]);
   const [memSeries, setMemSeries] = useState<number[]>([]);
   const lastSparkSeenRef = useRef<string>('');
+  const secondaryReqIdRef = useRef(0);
+  const currentNodeIdRef = useRef<string | null>(null);
+  currentNodeIdRef.current = node?.id ?? null;
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
   const [rotatedEnv, setRotatedEnv] = useState<string | null>(null);
@@ -244,10 +247,12 @@ export function EditNodeModal({
   }, []);
 
   const fetchSecondaryData = useCallback(async (nodeId: string, updateFilesBaseline: boolean) => {
+    const reqId = ++secondaryReqIdRef.current;
     const [detailRes, metricsRes] = await Promise.allSettled([
       api.getNode(nodeId),
       api.nodeMetrics(nodeId, 60),
     ]);
+    if (reqId !== secondaryReqIdRef.current || currentNodeIdRef.current !== nodeId) return;
     if (detailRes.status === 'fulfilled' && updateFilesBaseline) {
       const fids = detailRes.value.file_ids ?? [];
       const cids = detailRes.value.cert_ids ?? [];
@@ -329,26 +334,33 @@ export function EditNodeModal({
     };
   }, [name, host, port, region, templateId, overrideBody, varsList, attachedFiles, attachedCerts]);
 
+  const formValid =
+    name.trim().length > 0 && host.trim().length > 0 && Number.isFinite(port) && port > 0 && port <= 65535;
+
   const handleSave = useCallback(
     async (alsoDeploy = false) => {
-      if (!activeNode) return;
+      if (!activeNode || !formValid) return;
       setBusyAction(alsoDeploy ? 'deploy' : 'save');
       try {
-        const updated = await api.updateNode(activeNode.id, buildPayload());
-        setBaselineSig(currentSig);
+        let updatedName = activeNode.name;
+        if (!alsoDeploy || isDirty) {
+          const updated = await api.updateNode(activeNode.id, buildPayload());
+          updatedName = updated.name;
+          setBaselineSig(currentSig);
+        }
         if (alsoDeploy) {
           const res = await api.deployNode(activeNode.id);
           setActionResult(res.result);
           notify(
             res.ok ? 'ok' : 'err',
             res.ok
-              ? t('editNode.deployedToast', { name: updated.name })
+              ? t('editNode.deployedToast', { name: updatedName })
               : t('editNode.deployErrToast', {
                   reason: res.result.rolled_back ? t('editNode.autoRollback') : res.result.stage,
                 }),
           );
         } else {
-          notify('ok', t('editNode.savedToast', { name: updated.name }));
+          notify('ok', t('editNode.savedToast', { name: updatedName }));
         }
         await onRefresh();
         await fetchSecondaryData(activeNode.id, false);
@@ -358,7 +370,7 @@ export function EditNodeModal({
         setBusyAction(null);
       }
     },
-    [activeNode, buildPayload, currentSig, fetchSecondaryData, notify, onRefresh, t],
+    [activeNode, buildPayload, currentSig, fetchSecondaryData, formValid, isDirty, notify, onRefresh, t],
   );
 
   useEffect(() => {
@@ -670,9 +682,9 @@ export function EditNodeModal({
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={busy || !isDirty}
+              disabled={busy || !isDirty || !formValid}
               onClick={() => void handleSave(false)}
-              className={`${btnGhostCls} ${isDirty ? 'border-indigo-400/35 bg-indigo-500/12 text-indigo-200 hover:bg-indigo-500/20' : ''}`}
+              className={`${btnGhostCls} ${isDirty && formValid ? 'border-indigo-400/35 bg-indigo-500/12 text-indigo-200 hover:bg-indigo-500/20' : ''}`}
             >
               {busyAction === 'save' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -683,7 +695,7 @@ export function EditNodeModal({
             </button>
             <button
               type="button"
-              disabled={busy}
+              disabled={busy || !formValid}
               onClick={() => void handleSave(true)}
               className={btnPrimaryCls}
             >
