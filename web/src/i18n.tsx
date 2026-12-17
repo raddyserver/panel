@@ -292,6 +292,15 @@ const ru = {
   'profiles.createTitle': 'Новый профиль конфига',
   'profiles.createSubtitle': 'Создать шаблон Raddyfile или JSON',
   'profiles.createBtn': 'Создать профиль',
+  'profiles.tabCode': 'Код',
+  'profiles.tabVars': 'Переменные',
+  'profiles.tabNodes': 'Ноды',
+  'profiles.filterPlaceholder': 'Фильтр профилей ({count})...',
+  'profiles.previewAs': 'Превью: {name}',
+  'profiles.exitPreview': 'Выйти из превью',
+  'profiles.deployAll': 'Деплой на все ({count})',
+  'profiles.identityCard': 'Настройки профиля',
+  'profiles.quickCopyVars': 'Нажмите для копирования плейсхолдера',
   'profiles.newDescPlaceholder': 'Назначение профиля',
 
   // ActiveNodesModal
@@ -740,6 +749,15 @@ const en: Record<TranslationKey, string> = {
   'profiles.createTitle': 'New config profile',
   'profiles.createSubtitle': 'Create a Raddyfile or JSON template',
   'profiles.createBtn': 'Create profile',
+  'profiles.tabCode': 'Code',
+  'profiles.tabVars': 'Variables',
+  'profiles.tabNodes': 'Nodes',
+  'profiles.filterPlaceholder': 'Filter profiles ({count})...',
+  'profiles.previewAs': 'Preview: {name}',
+  'profiles.exitPreview': 'Exit preview',
+  'profiles.deployAll': 'Deploy to all ({count})',
+  'profiles.identityCard': 'Profile settings',
+  'profiles.quickCopyVars': 'Click to copy placeholder',
   'profiles.newDescPlaceholder': 'Profile purpose',
 
   // ActiveNodesModal

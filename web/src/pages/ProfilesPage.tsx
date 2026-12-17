@@ -1,22 +1,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  CheckCircle2,
   ChevronRight,
   Code2,
   Copy,
+  Eye,
   Loader2,
   Maximize2,
   Minimize2,
   Play,
   Plus,
   Save,
-  SlidersHorizontal,
+  Search,
   Trash2,
   Upload,
+  X,
+  XCircle,
 } from 'lucide-react';
 import { api, formatSpeed, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
-import { ActiveNodesModal } from '../components/modals/ActiveNodesModal';
 import {
   Drawer,
   EmptyState,
@@ -29,14 +32,24 @@ import {
   btnGhostCls,
   btnPrimaryCls,
   copyText,
-  formatRelativeTime,
   regionFlag,
+  useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
 import { useI18n } from '../i18n';
 
+type StudioTab = 'code' | 'vars' | 'nodes';
+
+type DeployItemResult = {
+  node_name: string;
+  outcome: { ok: boolean; error?: string; result?: { error?: string } };
+};
+
 const fieldCls =
   'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
+
+const btnDangerCls =
+  'inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45';
 
 const STARTER_BODY = `{
   profile nginx-1.28-openssl-3
@@ -54,10 +67,45 @@ https://{{domain}} {
 }
 `;
 
+function flattenVars(obj: unknown, prefix: string, out: Map<string, string>) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
+  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
+    const key = prefix ? `${prefix}.${k}` : k;
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      flattenVars(v, key, out);
+    } else if (v !== undefined && v !== null) {
+      out.set(key, typeof v === 'string' ? v : JSON.stringify(v));
+    }
+  }
+}
+
+function renderProfileForNode(
+  raw: string,
+  node: NodeRow,
+  profileDefaults: Array<{ key: string; value: string }>,
+): string {
+  const vars = new Map<string, string>();
+  vars.set('node.name', node.name);
+  vars.set('node.host', node.host);
+  vars.set('node.region', node.region ?? '');
+  for (const row of profileDefaults) {
+    const k = row.key.trim();
+    if (k) vars.set(k, row.value);
+  }
+  flattenVars(node.vars, '', vars);
+
+  return raw.replace(/\{\{([\s\S]*?)\}\}/g, (full, expr: string) => {
+    const key = expr.trim();
+    if (!key) return full;
+    const val = vars.get(key);
+    return val !== undefined ? val : full;
+  });
+}
+
 export function ProfilesPage({
   templates,
   nodes,
-  files,
+  files: _files,
   selectedProfileId,
   onSelectProfile,
   onOpenNode,
@@ -75,30 +123,30 @@ export function ProfilesPage({
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
-  const { locale, t } = useI18n();
+  const { t } = useI18n();
   const activeProfile = useMemo(() => {
     if (selectedProfileId) {
-      const found = templates.find((t) => t.id === selectedProfileId);
+      const found = templates.find((tpl) => tpl.id === selectedProfileId);
       if (found) return found;
     }
     return templates[0] ?? null;
   }, [templates, selectedProfileId]);
 
+  const [studioTab, setStudioTab] = useState<StudioTab>('code');
   const [name, setName] = useState('');
   const [format, setFormat] = useState<'caddyfile' | 'json'>('caddyfile');
   const [body, setBody] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
 
-  const [busy, setBusy] = useState<'save' | 'validate' | 'create' | null>(null);
+  const [busy, setBusy] = useState<'save' | 'validate' | 'deploy' | 'create' | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
-  const [settingsDrawerOpen, setSettingsDrawerOpen] = useState(false);
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
-  const [deployOpen, setDeployOpen] = useState(false);
+  const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
+  const [deployResults, setDeployResults] = useState<DeployItemResult[] | null>(null);
 
   const [newName, setNewName] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
   const [copiedVarKey, setCopiedVarKey] = useState<string | null>(null);
-  const [copiedFileId, setCopiedFileId] = useState<string | null>(null);
 
   const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>(() => ({
     kind: 'ok',
@@ -110,6 +158,8 @@ export function ProfilesPage({
     setName(activeProfile.name);
     setFormat(activeProfile.format);
     setBody(activeProfile.body);
+    setPreviewNodeId(null);
+    setDeployResults(null);
     setVarsList(
       applySavedVarsOrder(
         Object.entries(activeProfile.default_vars ?? {}).map(([key, value]) => ({
@@ -154,7 +204,16 @@ export function ProfilesPage({
     [attachedNodes],
   );
 
-  // Ordered variable entries: user's saved varsList order first, then any extra {{var}} in body
+  const previewNode = useMemo(
+    () => (previewNodeId ? attachedNodes.find((n) => n.id === previewNodeId) ?? null : null),
+    [previewNodeId, attachedNodes],
+  );
+
+  const renderedPreviewBody = useMemo(
+    () => (previewNode ? renderProfileForNode(body, previewNode, varsList) : null),
+    [previewNode, body, varsList],
+  );
+
   const orderedVarEntries = useMemo(() => {
     const map = new Map<string, string | null>();
     for (const row of varsList) {
@@ -270,6 +329,33 @@ export function ProfilesPage({
     }
   };
 
+  const handleDeployAll = async () => {
+    if (!activeProfile || attachedNodes.length === 0) return;
+    if (isDirty) {
+      const saved = await handleSave();
+      if (!saved) return;
+    }
+    setBusy('deploy');
+    setDeployResults(null);
+    try {
+      const res = await api.deployTemplate(activeProfile.id);
+      setDeployResults(res.results);
+      const failed = res.results.filter((r) => !r.outcome.ok).length;
+      notify(
+        failed === 0 ? 'ok' : 'err',
+        t('deployProfile.deployedToast', {
+          count: res.deployed,
+          failed: failed ? t('deployProfile.failedSuffix', { count: failed }) : '',
+        }),
+      );
+      await onRefresh();
+    } catch (e) {
+      notify('err', (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   const handleFormat = () => {
     if (format === 'json') {
       try {
@@ -317,6 +403,7 @@ export function ProfilesPage({
       setNewName('');
       await onRefresh();
       onSelectProfile(created.id);
+      setStudioTab('code');
       notify('ok', t('profiles.createdToast', { name: created.name }));
     } catch (err) {
       notify('err', (err as Error).message);
@@ -345,9 +432,7 @@ export function ProfilesPage({
     onConfirm({
       title: t('profiles.deleteTitle', { name: tpl.name }),
       description:
-        count > 0
-          ? t('profiles.deleteWithNodes', { count })
-          : t('profiles.deletePermanent'),
+        count > 0 ? t('profiles.deleteWithNodes', { count }) : t('profiles.deletePermanent'),
       confirmLabel: t('common.delete'),
       danger: true,
       onConfirm: async () => {
@@ -359,7 +444,19 @@ export function ProfilesPage({
     });
   };
 
-  const editorHeight = '100%';
+  const cyclePreviewNode = () => {
+    if (attachedNodes.length === 0) return;
+    if (!previewNodeId) {
+      setPreviewNodeId(attachedNodes[0].id);
+      return;
+    }
+    const idx = attachedNodes.findIndex((n) => n.id === previewNodeId);
+    if (idx === -1 || idx === attachedNodes.length - 1) {
+      setPreviewNodeId(null);
+    } else {
+      setPreviewNodeId(attachedNodes[idx + 1].id);
+    }
+  };
 
   return (
     <div
@@ -401,475 +498,431 @@ export function ProfilesPage({
           }
         />
       ) : (
-        /* P1: Sticky Scrollable Profile List Left + Full-Height Editor Center + M2 Right */
+        /* Command Studio: 2-Column Layout (Compact Borderless Rail + Unified Studio Canvas) */
         <div
           className={`flex flex-col items-start gap-4 md:flex-row ${fullscreen ? 'min-h-0 flex-1 items-stretch' : ''}`}
         >
-          {/* P1 Left Sidebar: Sticky viewport-height scroll container with smooth edge fades */}
           {!fullscreen && (
             <ProfileListSidebar
               templates={templates}
               nodes={nodes}
               activeProfileId={activeProfile?.id ?? null}
               isDirty={isDirty}
-              locale={locale}
               onSelect={requestSwitchProfile}
-              nodesCountLabel={(count) => t('profiles.nodesCount', { count })}
             />
           )}
 
-          {/* Center + M2 Right Column */}
           {activeProfile && (
-            <div className={`flex min-w-0 flex-1 flex-col gap-4 xl:flex-row ${fullscreen ? 'min-h-0 h-full' : 'w-full'}`}>
-              {/* Editor Surface */}
-              <div
-                className={`flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21] ${
-                  fullscreen
-                    ? 'min-h-0 h-full'
-                    : 'h-[540px] md:h-[calc(100vh-176px)] md:min-h-[460px]'
-                }`}
-              >
-                {/* Editor Top Bar */}
-                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3.5">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <ProfileIcon format={format} size="md" />
-                    <div className="flex min-w-0 items-center gap-2">
-                      <span className="truncate text-sm font-medium text-white">
-                        {name || activeProfile.name}
-                      </span>
-                      <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
-                        {format === 'json' ? 'JSON' : 'Raddyfile'}
-                      </span>
-                      <span
-                        aria-hidden={!isDirty}
-                        data-visible={isDirty ? 'true' : 'false'}
-                        className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-                      >
-                        {t('profiles.unsaved')}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setSettingsDrawerOpen(true)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] px-2.5 py-1.5 text-xs text-[#c8cdd8] transition-colors hover:bg-white/[0.08] hover:text-white"
+            <div
+              className={`flex min-w-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21] ${
+                fullscreen
+                  ? 'min-h-0 h-full w-full'
+                  : 'h-[560px] w-full md:h-[calc(100vh-176px)] md:min-h-[480px]'
+              }`}
+            >
+              {/* Unified Studio Header */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <ProfileIcon format={format} size="md" />
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span className="truncate text-sm font-medium text-white">
+                      {name || activeProfile.name}
+                    </span>
+                    <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
+                      {format === 'json' ? 'JSON' : 'Raddyfile'}
+                    </span>
+                    <span
+                      aria-hidden={!isDirty}
+                      data-visible={isDirty ? 'true' : 'false'}
+                      className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
                     >
-                      <SlidersHorizontal className="h-3.5 w-3.5" />
-                      <span>{t('common.settings')}</span>
-                    </button>
-                    <IconBtn
-                      size="sm"
-                      danger
-                      title={t('profiles.deleteProfile')}
-                      onClick={() => requestDeleteProfile(activeProfile)}
-                      icon={<Trash2 className="h-3.5 w-3.5" />}
-                    />
+                      {t('profiles.unsaved')}
+                    </span>
                   </div>
                 </div>
 
-                {/* CodeMirror (Monospace strictly here!) */}
-                <div className="min-h-0 flex-1 overflow-hidden bg-[#11141b] [&>.cm-theme]:h-full">
-                  <CodeEditor
-                    value={body}
-                    onChange={setBody}
-                    format={format}
-                    height={editorHeight}
-                  />
-                </div>
+                {/* Center A2 Liquid Tab Switcher */}
+                <StudioTabSwitcher
+                  value={studioTab}
+                  onChange={setStudioTab}
+                  varsCount={definedVarsCount}
+                  nodesCount={attachedNodes.length}
+                />
 
-                {/* Calm Validation Status Line */}
-                <div className="flex items-center justify-between gap-2 border-t border-white/[0.05] bg-[#14171f] px-5 py-2 text-[11px]">
-                  <span
-                    className={`inline-flex items-center gap-1.5 truncate ${
-                      statusLine.kind === 'ok' ? 'text-emerald-400/90' : 'text-rose-300'
-                    }`}
+                {/* Right Primary Actions */}
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={busy !== null || !onlineAttachedNode}
+                    onClick={() => void handleValidateOnNode()}
+                    title={
+                      onlineAttachedNode
+                        ? t('profiles.validateOnNodeTitle', { name: onlineAttachedNode.name })
+                        : t('profiles.attachOnlineToValidate')
+                    }
+                    className={`${btnGhostCls} !px-3 !py-1.5`}
                   >
-                    <Check className="h-3.5 w-3.5 shrink-0" />
-                    <span className="truncate">{statusLine.text}</span>
-                  </span>
-                  <span className="hidden shrink-0 text-[#697084] sm:inline">
-                    {t('profiles.varsCount', { count: detectedVars.length })}
-                  </span>
-                </div>
-
-                {/* Action Footer */}
-                <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] bg-[#171a21] px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <IconBtn
-                      size="sm"
-                      title={fullscreen ? t('profiles.exitFullscreen') : t('profiles.fullscreen')}
-                      onClick={() => setFullscreen((v) => !v)}
-                      icon={
-                        fullscreen ? (
-                          <Minimize2 className="h-3.5 w-3.5" />
-                        ) : (
-                          <Maximize2 className="h-3.5 w-3.5" />
-                        )
-                      }
-                    />
-                    <button
-                      type="button"
-                      disabled={busy !== null || !onlineAttachedNode}
-                      title={
-                        onlineAttachedNode
-                          ? t('profiles.validateOnNodeTitle', { name: onlineAttachedNode.name })
-                          : t('profiles.attachOnlineHint')
-                      }
-                      onClick={() => void handleValidateOnNode()}
-                      className={btnGhostCls}
-                    >
-                      {busy === 'validate' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Play className="h-3.5 w-3.5" />
-                      )}
-                      {t('profiles.validate')}
-                    </button>
-                    <button type="button" onClick={handleFormat} className={btnGhostCls}>
-                      <Code2 className="h-3.5 w-3.5" />
-                      {t('profiles.format')}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={busy !== null}
-                      onClick={() => void handleSave()}
-                      className={btnGhostCls}
-                    >
-                      {busy === 'save' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Save className="h-3.5 w-3.5" />
-                      )}
-                      {t('common.save')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        if (isDirty) {
-                          const ok = await handleSave();
-                          if (!ok) return;
-                        }
-                        setDeployOpen(true);
-                      }}
-                      className={btnPrimaryCls}
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      Deploy ({attachedNodes.length})
-                    </button>
-                  </div>
+                    {busy === 'validate' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Play className="h-3.5 w-3.5" />
+                    )}
+                    <span>{t('profiles.validate')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy !== null || !isDirty}
+                    onClick={() => void handleSave()}
+                    className={`${btnPrimaryCls} !px-3.5 !py-1.5`}
+                  >
+                    {busy === 'save' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Save className="h-3.5 w-3.5" />
+                    )}
+                    <span>{t('common.save')}</span>
+                  </button>
                 </div>
               </div>
 
-              {/* M2 Side / Bottom Panel: Variables + Attached Nodes + Files */}
-              {!fullscreen && (
-                <aside className="grid w-full shrink-0 grid-cols-1 gap-4 lg:grid-cols-2 xl:flex xl:w-[272px] xl:flex-col xl:gap-3.5">
-                  {/* Variables Card */}
-                  <div className="flex flex-col rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
-                    <div className="mb-3 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-[#eceef2]">
-                          {t('profiles.templateVars')}
+              {/* TAB 1: CODE — Line 1 starts flush right beneath the unified header */}
+              {studioTab === 'code' && (
+                <>
+                  <div className="min-h-0 flex-1">
+                    <CodeEditor
+                      value={renderedPreviewBody ?? body}
+                      onChange={previewNode ? undefined : setBody}
+                      format={format}
+                      readOnly={Boolean(previewNode)}
+                      height="100%"
+                    />
+                  </div>
+
+                  {/* Clean Bottom Footer Bar */}
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] bg-[#14171f] px-5 py-2.5 text-[11.5px]">
+                    <span
+                      className={`min-w-0 truncate tabular-nums ${
+                        statusLine.kind === 'err' ? 'text-rose-300' : 'text-[#7e8599]'
+                      }`}
+                    >
+                      {previewNode
+                        ? `${regionFlag(previewNode.region)} ${previewNode.name} · read-only preview`
+                        : statusLine.text}
+                    </span>
+
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {attachedNodes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={cyclePreviewNode}
+                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                            previewNode
+                              ? 'border-emerald-400/30 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
+                              : 'border-white/[0.06] bg-white/[0.03] text-[#8c93a6] hover:border-white/[0.12] hover:text-white'
+                          }`}
+                        >
+                          <Eye className="h-3 w-3" />
+                          <span>
+                            {previewNode
+                              ? t('profiles.exitPreview')
+                              : t('profiles.previewAs', {
+                                  name: `${regionFlag(attachedNodes[0].region) ? `${regionFlag(attachedNodes[0].region)} ` : ''}${attachedNodes[0].name}`,
+                                })}
+                          </span>
+                        </button>
+                      )}
+                      {!previewNode && (
+                        <button
+                          type="button"
+                          onClick={handleFormat}
+                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#838a9c] transition-colors hover:bg-white/[0.06] hover:text-white"
+                        >
+                          <Code2 className="h-3 w-3" />
+                          <span>{t('profiles.format')}</span>
+                        </button>
+                      )}
+                      <IconBtn
+                        size="sm"
+                        title={fullscreen ? t('profiles.exitFullscreen') : t('profiles.fullscreen')}
+                        onClick={() => setFullscreen((v) => !v)}
+                        icon={
+                          fullscreen ? (
+                            <Minimize2 className="h-3.5 w-3.5" />
+                          ) : (
+                            <Maximize2 className="h-3.5 w-3.5" />
+                          )
+                        }
+                      />
+                    </div>
+                  </div>
+                </>
+              )}
+
+              {/* TAB 2: VARIABLES & PROFILE SETTINGS */}
+              {studioTab === 'vars' && (
+                <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+                  {/* Default Variables Card */}
+                  <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#eceef2]">
+                        {t('profiles.defaultVars')}{' '}
+                        <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
+                          {definedVarsCount}
                         </span>
-                        <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-[#7e8599] tabular-nums">
-                          {orderedVarEntries.length}
-                        </span>
-                      </div>
+                      </span>
                       <button
                         type="button"
-                        onClick={() => setSettingsDrawerOpen(true)}
-                        className="rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/15 hover:text-indigo-200"
+                        onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
+                        className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
                       >
-                        {t('common.edit')}
+                        <Plus className="h-3 w-3" />
+                        <span>{t('common.add')}</span>
                       </button>
                     </div>
 
-                    {orderedVarEntries.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-white/[0.07] px-3.5 py-4 text-center text-[11px] leading-relaxed text-[#697084]">
-                        {t('profiles.varsPlaceholderHint')}
+                    <VarsEditor
+                      rows={varsList}
+                      onChange={setVarsList}
+                      orderKey={`profile:${activeProfile.id}`}
+                    />
+
+                    {/* Auto-detected missing {{vars}} */}
+                    {missingTemplateVars.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.05] pt-3">
+                        <span className="text-[11px] text-[#697084]">
+                          {t('profiles.templateVars')}:
+                        </span>
+                        {missingTemplateVars.map((v) => (
+                          <button
+                            key={v}
+                            type="button"
+                            onClick={() =>
+                              setVarsList((prev) => [...prev, { key: v, value: '' }])
+                            }
+                            className="inline-flex items-center gap-1 rounded-lg border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[11px] text-indigo-200 transition-colors hover:bg-indigo-500/20"
+                          >
+                            <Plus className="h-2.5 w-2.5" />
+                            <span>{v}</span>
+                          </button>
+                        ))}
                       </div>
-                    ) : (
-                      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.05] bg-[#11141c]">
-                        {orderedVarEntries.map(({ key, value }) => {
-                          const isCopied = copiedVarKey === key;
+                    )}
+
+                    {/* Quick copy placeholders */}
+                    {orderedVarEntries.length > 0 && (
+                      <div className="flex flex-wrap items-center gap-1.5 border-t border-white/[0.05] pt-3">
+                        <span className="mr-1 text-[11px] text-[#697084]">
+                          {t('profiles.quickCopyVars')}:
+                        </span>
+                        {orderedVarEntries.map(({ key }) => {
+                          const copied = copiedVarKey === key;
                           return (
                             <button
                               key={key}
                               type="button"
-                              title={`Copy {{${key}}}`}
                               onClick={() => {
-                                if (!copyText(`{{${key}}}`)) return;
-                                setCopiedVarKey(key);
-                                setTimeout(() => setCopiedVarKey((cur) => (cur === key ? null : cur)), 1500);
+                                if (copyText(`{{${key}}}`)) {
+                                  setCopiedVarKey(key);
+                                  setTimeout(
+                                    () => setCopiedVarKey((cur) => (cur === key ? null : cur)),
+                                    1400,
+                                  );
+                                }
                               }}
-                              className="group flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-white/[0.03]"
+                              className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[#0f1218] px-2.5 py-1 text-[11px] text-[#c8cdd8] transition-colors hover:border-indigo-400/35 hover:text-white"
                             >
-                              <span className="min-w-0 truncate font-medium text-indigo-200">
-                                {key}
-                              </span>
-                              <span className="flex shrink-0 items-center gap-2">
-                                <span
-                                  className={`max-w-[110px] truncate text-[11px] tabular-nums ${
-                                    value !== null && value !== '' ? 'text-[#98a0b4]' : 'text-[#4b5263]'
-                                  }`}
-                                >
-                                  {value !== null && value !== '' ? value : '—'}
-                                </span>
-                                {isCopied ? (
-                                  <Check className="h-3 w-3 text-emerald-400" />
-                                ) : (
-                                  <Copy className="h-3 w-3 text-[#5c6378] opacity-0 transition-opacity group-hover:opacity-100" />
-                                )}
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Nodes Card */}
-                  <div className="flex flex-col rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
-                    <div className="mb-3 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-medium text-[#eceef2]">
-                          {t('home.nodesTitle')}
-                        </span>
-                        <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-[#7e8599] tabular-nums">
-                          {attachedNodes.length}
-                        </span>
-                      </div>
-                      {attachedNodes.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setDeployOpen(true)}
-                          className="rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
-                        >
-                          {t('profiles.deployArrow')}
-                        </button>
-                      )}
-                    </div>
-
-                    {attachedNodes.length === 0 ? (
-                      <div className="rounded-xl border border-dashed border-white/[0.07] px-3.5 py-4 text-center text-[11px] text-[#697084]">
-                        {t('profiles.noAttachedNodes')}
-                      </div>
-                    ) : (
-                      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.05] bg-[#11141c]">
-                        {attachedNodes.map((n) => {
-                          const flag = regionFlag(n.region);
-                          const st = n.last_metrics?.raddy?.stream;
-                          const speed =
-                            n.status === 'online'
-                              ? (st?.bytes_in_per_sec ?? 0) + (st?.bytes_out_per_sec ?? 0)
-                              : 0;
-                          const shortVer = n.raddy_version?.replace(/^raddy\s+/i, 'v') ?? null;
-                          return (
-                            <button
-                              key={n.id}
-                              type="button"
-                              onClick={() => onOpenNode(n.id)}
-                              className="group flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-xs transition-colors hover:bg-white/[0.03]"
-                            >
-                              <span className="flex min-w-0 items-center gap-2 font-medium text-[#e5e7eb] group-hover:text-white">
-                                <StatusDot status={n.status} glow={n.status === 'online'} />
-                                <span className="truncate">
-                                  {flag ? `${flag} ` : ''}
-                                  {n.name}
-                                </span>
-                              </span>
-                              <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#7e8599] tabular-nums">
-                                <span>
-                                  {speed > 0
-                                    ? formatSpeed(speed)
-                                    : n.status !== 'online'
-                                      ? t('status.offline')
-                                      : (shortVer ?? '')}
-                                </span>
-                                <ChevronRight className="h-3.5 w-3.5 text-[#5c6378] transition-all group-hover:translate-x-0.5 group-hover:text-[#c8cdd8]" />
-                              </span>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-                  </div>
-
-                  {/* Files Card */}
-                  {files.length > 0 && (
-                    <div className="flex flex-col rounded-2xl border border-white/[0.06] bg-[#171a21] p-4 lg:col-span-2 xl:col-span-1">
-                      <div className="mb-3 flex items-center gap-2">
-                        <span className="text-xs font-medium text-[#eceef2]">{t('nav.files')}</span>
-                        <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-[#7e8599] tabular-nums">
-                          {files.length}
-                        </span>
-                      </div>
-                      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.05] bg-[#11141c]">
-                        {files.slice(0, 5).map((f) => {
-                          const fullPath = `managed/${f.rel_path}`;
-                          const isCopied = copiedFileId === f.id;
-                          return (
-                            <button
-                              key={f.id}
-                              type="button"
-                              onClick={() => {
-                                if (!copyText(fullPath)) return;
-                                setCopiedFileId(f.id);
-                                setTimeout(() => setCopiedFileId((cur) => (cur === f.id ? null : cur)), 1500);
-                              }}
-                              title={t('profiles.copyPathTitle')}
-                              className="group flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-white/[0.03]"
-                            >
-                              <div className="min-w-0">
-                                <div className="truncate font-medium text-[#d1d5db] group-hover:text-white">
-                                  {f.name}
-                                </div>
-                                <div className="truncate text-[10.5px] text-[#697084]">
-                                  {fullPath}
-                                </div>
-                              </div>
-                              {isCopied ? (
-                                <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                              <span>{key}</span>
+                              {copied ? (
+                                <Check className="h-3 w-3 text-emerald-300" />
                               ) : (
-                                <Copy className="h-3 w-3 shrink-0 text-[#5c6378] opacity-60 transition-opacity group-hover:opacity-100" />
+                                <Copy className="h-3 w-3 text-[#697084]" />
                               )}
                             </button>
                           );
                         })}
                       </div>
+                    )}
+                  </div>
+
+                  {/* Profile Identity & Format Card */}
+                  <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-[#eceef2]">
+                        {t('profiles.identityCard')}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => requestDeleteProfile(activeProfile)}
+                        className={btnDangerCls}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>{t('common.delete')}</span>
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                      <div>
+                        <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                          {t('profiles.fieldName')}
+                        </label>
+                        <input
+                          value={name}
+                          onChange={(e) => setName(e.target.value)}
+                          spellCheck={false}
+                          className={fieldCls}
+                        />
+                      </div>
+
+                      <div>
+                        <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                          {t('profiles.fieldFormat')}
+                        </label>
+                        <FormatPicker value={format} onChange={setFormat} />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* TAB 3: ATTACHED NODES & INLINE DEPLOY */}
+              {studioTab === 'nodes' && (
+                <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
+                  <div className="rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+                    <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-[#eceef2]">
+                          {t('deployProfile.targetNodes', { count: attachedNodes.length })}
+                        </span>
+                        <span className="rounded-full bg-white/[0.06] px-2 py-0.5 text-[10.5px] text-[#8c93a6] tabular-nums">
+                          {attachedNodes.length}
+                        </span>
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={busy !== null || attachedNodes.length === 0}
+                        onClick={() => void handleDeployAll()}
+                        className={`${btnPrimaryCls} !px-3.5 !py-1.5`}
+                      >
+                        {busy === 'deploy' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        <span>
+                          {busy === 'deploy'
+                            ? t('deployProfile.deploying')
+                            : t('profiles.deployAll', { count: attachedNodes.length })}
+                        </span>
+                      </button>
+                    </div>
+
+                    {attachedNodes.length === 0 ? (
+                      <div className="rounded-xl border border-white/[0.05] bg-[#0f1218] px-4 py-8 text-center text-xs text-[#6f7688]">
+                        {t('deployProfile.empty')}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {attachedNodes.map((n) => {
+                          const flag = regionFlag(n.region);
+                          const res = deployResults?.find((r) => r.node_name === n.name);
+                          const errDetail =
+                            res && !res.outcome.ok
+                              ? (res.outcome.result?.error ?? res.outcome.error)
+                              : null;
+                          const bpsIn = n.last_metrics?.raddy?.stream?.bytes_in_per_sec ?? 0;
+                          const bpsOut = n.last_metrics?.raddy?.stream?.bytes_out_per_sec ?? 0;
+
+                          return (
+                            <div key={n.id} className="space-y-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onOpenNode(n.id)}
+                                className={`group flex w-full items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors ${
+                                  res
+                                    ? res.outcome.ok
+                                      ? 'border-emerald-400/20 bg-emerald-500/[0.06]'
+                                      : 'border-rose-400/25 bg-rose-500/[0.06]'
+                                    : 'border-white/[0.05] bg-[#0f1218] hover:border-white/[0.12] hover:bg-white/[0.03]'
+                                }`}
+                              >
+                                <div className="flex min-w-0 items-center gap-2.5">
+                                  <StatusDot status={n.status} />
+                                  {flag && <span className="text-sm leading-none">{flag}</span>}
+                                  <div className="min-w-0">
+                                    <div className="truncate font-medium text-[#f3f4f6]">
+                                      {n.name}
+                                    </div>
+                                    <div className="truncate text-[11px] text-[#697084] tabular-nums">
+                                      {n.host}:{n.agent_port}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-3">
+                                  {n.status === 'online' && !res && (
+                                    <span className="hidden text-[11px] text-[#7e8599] tabular-nums sm:inline">
+                                      <span className="text-emerald-400/80">↓</span>
+                                      {formatSpeed(bpsIn)}{' '}
+                                      <span className="text-indigo-400/80">↑</span>
+                                      {formatSpeed(bpsOut)}
+                                    </span>
+                                  )}
+
+                                  {busy === 'deploy' && !res ? (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-300" />
+                                  ) : res ? (
+                                    res.outcome.ok ? (
+                                      <span className="inline-flex items-center gap-1 text-emerald-300">
+                                        <CheckCircle2 className="h-3.5 w-3.5" />
+                                        <span>{t('status.applied')}</span>
+                                      </span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-1 text-rose-300">
+                                        <XCircle className="h-3.5 w-3.5" />
+                                        <span>{t('status.failed')}</span>
+                                      </span>
+                                    )
+                                  ) : (
+                                    <ChevronRight className="h-3.5 w-3.5 text-[#5c6378] transition-transform group-hover:translate-x-0.5 group-hover:text-white" />
+                                  )}
+                                </div>
+                              </button>
+
+                              {errDetail && (
+                                <div className="rounded-lg border border-rose-500/20 bg-rose-500/[0.06] px-3 py-1.5 text-[11px] text-rose-200/90 break-words">
+                                  {errDetail}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {attachedNodes.length > 0 && (
+                    <div className="rounded-2xl border border-white/[0.06] bg-[#14171d] px-4 py-3 text-[11px] leading-relaxed text-[#7e8599]">
+                      {t('deployProfile.validateNotePre')}{' '}
+                      <span className="text-[#d1d5db]">raddy validate</span>{' '}
+                      {t('deployProfile.validateNotePost')}
                     </div>
                   )}
-                </aside>
+                </div>
               )}
             </div>
           )}
         </div>
       )}
 
-      {/* Profile Settings & Default Variables Drawer */}
-      <Drawer
-        open={settingsDrawerOpen}
-        onClose={() => setSettingsDrawerOpen(false)}
-        widthClass="max-w-[480px]"
-        headerLeading={<ProfileIcon format={format} size="md" />}
-        title={t('profiles.settingsTitle')}
-        headerExtra={
-          <span
-            aria-hidden={!isDirty}
-            data-visible={isDirty ? 'true' : 'false'}
-            className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-          >
-            {t('profiles.unsaved')}
-          </span>
-        }
-        subtitle={
-          activeProfile
-            ? `${activeProfile.name} · ${t('profiles.nodesCount', { count: attachedNodes.length })}`
-            : undefined
-        }
-        footer={
-          <>
-            <button
-              type="button"
-              onClick={() => setSettingsDrawerOpen(false)}
-              className={btnGhostCls}
-            >
-              {t('common.close')}
-            </button>
-            <button
-              type="button"
-              disabled={busy !== null}
-              onClick={async () => {
-                const ok = await handleSave();
-                if (ok) setSettingsDrawerOpen(false);
-              }}
-              className={btnPrimaryCls}
-            >
-              {busy === 'save' ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              {t('common.save')}
-            </button>
-          </>
-        }
-      >
-        <div className="animate-page-enter space-y-5 text-xs">
-          {/* 1. General Card */}
-          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
-            <div>
-              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
-                {t('profiles.fieldName')}
-              </label>
-              <input value={name} onChange={(e) => setName(e.target.value)} className={fieldCls} />
-            </div>
-
-            <div>
-              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
-                {t('profiles.fieldFormat')}
-              </label>
-              <FormatPicker value={format} onChange={setFormat} />
-            </div>
-          </div>
-
-          {/* 2. Default Variables Card */}
-          <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#eceef2]">
-                {t('profiles.defaultVars')}{' '}
-                <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
-                  {definedVarsCount}
-                </span>
-              </span>
-              <button
-                type="button"
-                onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
-                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
-              >
-                <Plus className="h-3 w-3" />
-                {t('common.add')}
-              </button>
-            </div>
-
-            <VarsEditor
-              rows={varsList}
-              onChange={setVarsList}
-              orderKey={activeProfile ? `profile:${activeProfile.id}` : undefined}
-              emptyText={t('profiles.defaultVarsEmpty')}
-            />
-
-            {missingTemplateVars.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                {missingTemplateVars.map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    onClick={() => setVarsList((prev) => [...prev, { key: v, value: '' }])}
-                    className="inline-flex items-center gap-1 rounded-lg border border-dashed border-indigo-400/25 bg-indigo-500/[0.07] px-2 py-1 text-[11px] text-indigo-300 transition-colors hover:border-indigo-400/45 hover:bg-indigo-500/15 hover:text-indigo-200"
-                  >
-                    <Plus className="h-2.5 w-2.5" />
-                    <span>{v}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        </div>
-      </Drawer>
-
-      {/* Create New Profile Drawer */}
+      {/* Create Profile Drawer */}
       <Drawer
         open={createDrawerOpen}
         onClose={() => setCreateDrawerOpen(false)}
         widthClass="max-w-[460px]"
+        title={t('profiles.newProfile')}
+        subtitle={newFormat === 'json' ? 'raddy.json' : 'Raddyfile'}
         headerLeading={<ProfileIcon format={newFormat} size="md" />}
-        title={t('profiles.createTitle')}
-        subtitle={t('profiles.createSubtitle')}
         footer={
           <>
             <button
@@ -891,8 +944,12 @@ export function ProfilesPage({
           </>
         }
       >
-        <form id="create-profile-form" onSubmit={handleCreate} className="animate-page-enter space-y-5 text-xs">
-          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+        <form
+          id="create-profile-form"
+          onSubmit={handleCreate}
+          className="animate-page-enter space-y-5 text-xs"
+        >
+          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
             <div>
               <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                 {t('profiles.fieldNameReq')}
@@ -903,6 +960,7 @@ export function ProfilesPage({
                 onChange={(e) => setNewName(e.target.value)}
                 required
                 autoFocus
+                spellCheck={false}
                 className={fieldCls}
               />
             </div>
@@ -916,14 +974,59 @@ export function ProfilesPage({
           </div>
         </form>
       </Drawer>
+    </div>
+  );
+}
 
-      <ActiveNodesModal
-        profile={deployOpen ? activeProfile : null}
-        nodes={nodes}
-        onClose={() => setDeployOpen(false)}
-        onDeployed={onRefresh}
-        notify={notify}
+function StudioTabSwitcher({
+  value,
+  onChange,
+  varsCount,
+  nodesCount,
+}: {
+  value: StudioTab;
+  onChange: (next: StudioTab) => void;
+  varsCount: number;
+  nodesCount: number;
+}) {
+  const { t } = useI18n();
+  const { containerRef, pillRef, registerItem } = useLiquidPill<StudioTab>(value);
+
+  const tabs: Array<{ id: StudioTab; label: string; count?: number }> = [
+    { id: 'code', label: t('profiles.tabCode') },
+    { id: 'vars', label: t('profiles.tabVars'), count: varsCount },
+    { id: 'nodes', label: t('profiles.tabNodes'), count: nodesCount },
+  ];
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#10131a] p-0.5"
+    >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[10px] bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
       />
+      {tabs.map((tab) => {
+        const active = value === tab.id;
+        return (
+          <button
+            key={tab.id}
+            ref={registerItem(tab.id)}
+            type="button"
+            onClick={() => onChange(tab.id)}
+            className={`relative z-10 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors duration-200 ${
+              active ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
+            }`}
+          >
+            <span>{tab.label}</span>
+            {tab.count !== undefined && tab.count > 0 && (
+              <span className="text-[10.5px] opacity-65 tabular-nums">{tab.count}</span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }
@@ -933,21 +1036,25 @@ function ProfileListSidebar({
   nodes,
   activeProfileId,
   isDirty,
-  locale,
   onSelect,
-  nodesCountLabel,
 }: {
   templates: TemplateRow[];
   nodes: NodeRow[];
   activeProfileId: string | null;
   isDirty: boolean;
-  locale: 'ru' | 'en';
   onSelect: (id: string) => void;
-  nodesCountLabel: (count: number) => string;
 }) {
+  const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [query, setQuery] = useState('');
   const [fadeTop, setFadeTop] = useState(false);
   const [fadeBottom, setFadeBottom] = useState(false);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return templates;
+    return templates.filter((tpl) => tpl.name.toLowerCase().includes(q));
+  }, [templates, query]);
 
   const updateFades = useCallback(() => {
     const el = scrollRef.current;
@@ -963,66 +1070,86 @@ function ProfileListSidebar({
     const ro = new ResizeObserver(updateFades);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [templates.length, updateFades]);
+  }, [filtered.length, updateFades]);
 
   return (
-    <aside className="relative max-h-[320px] w-full shrink-0 md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[460px] md:w-[232px]">
-      <div
-        ref={scrollRef}
-        onScroll={updateFades}
-        className="h-full space-y-2 overflow-y-auto overscroll-contain pr-1 pb-3"
-      >
-        {templates.map((tpl) => {
-          const active = tpl.id === activeProfileId;
-          const count = nodes.filter((n) => n.template_id === tpl.id).length;
-          return (
+    <aside className="flex max-h-[300px] w-full shrink-0 flex-col md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[480px] md:w-[244px]">
+      {templates.length > 5 && (
+        <div className="relative mb-2.5 shrink-0">
+          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
+          <input
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={t('profiles.filterPlaceholder', { count: templates.length })}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            autoComplete="off"
+            className="w-full rounded-xl border border-white/[0.06] bg-[#151820] py-2 pr-8 pl-8.5 text-xs text-white placeholder:text-[#697084] transition-colors focus:border-indigo-400/45 focus:outline-none"
+          />
+          {query && (
             <button
-              key={tpl.id}
               type="button"
-              onClick={() => onSelect(tpl.id)}
-              className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
-                active
-                  ? 'border-indigo-400/40 bg-[#1a1e29]'
-                  : 'border-white/[0.06] bg-[#171a21] hover:border-white/[0.12] hover:bg-[#191d26]'
-              }`}
+              onClick={() => setQuery('')}
+              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#697084] hover:text-white"
             >
-              <ProfileIcon format={tpl.format} />
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span
-                    className={`truncate text-[13px] font-medium ${
-                      active ? 'text-white' : 'text-[#d1d5db]'
-                    }`}
-                  >
-                    {tpl.name}
-                  </span>
-                  {active && isDirty && (
-                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
-                  )}
-                </div>
-                <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
-                  <span>{nodesCountLabel(count)}</span>
-                  <span>{formatRelativeTime(tpl.updated_at, locale)}</span>
-                </div>
-              </div>
+              <X className="h-3.5 w-3.5" />
             </button>
-          );
-        })}
-      </div>
+          )}
+        </div>
+      )}
 
-      {/* Smooth dynamic edge fades so cards never clip harshly */}
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-[#111318] via-[#111318]/75 to-transparent transition-opacity duration-200 ${
-          fadeTop ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
-      <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#111318] via-[#111318]/80 to-transparent transition-opacity duration-200 ${
-          fadeBottom ? 'opacity-100' : 'opacity-0'
-        }`}
-      />
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onScroll={updateFades}
+          className="h-full space-y-1 overflow-y-auto overscroll-contain pr-1 pb-4"
+        >
+          {filtered.map((tpl) => {
+            const active = tpl.id === activeProfileId;
+            const count = nodes.filter((n) => n.template_id === tpl.id).length;
+            return (
+              <button
+                key={tpl.id}
+                type="button"
+                onClick={() => onSelect(tpl.id)}
+                className={`flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all ${
+                  active
+                    ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm'
+                    : 'border-transparent bg-transparent text-[#a8afbf] hover:bg-white/[0.035] hover:text-white'
+                }`}
+              >
+                <ProfileIcon format={tpl.format} size="sm" />
+                <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
+                  {tpl.name}
+                </span>
+                {active && isDirty && (
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+                )}
+                {count > 0 && (
+                  <span className="shrink-0 rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-300 tabular-nums">
+                    {count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Smooth dynamic edge fades */}
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 top-0 h-7 bg-gradient-to-b from-[#111318] via-[#111318]/75 to-transparent transition-opacity duration-200 ${
+            fadeTop ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+        <div
+          aria-hidden="true"
+          className={`pointer-events-none absolute inset-x-0 bottom-0 h-10 bg-gradient-to-t from-[#111318] via-[#111318]/80 to-transparent transition-opacity duration-200 ${
+            fadeBottom ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+      </div>
     </aside>
   );
 }
@@ -1034,7 +1161,12 @@ function FormatPicker({
   value: 'caddyfile' | 'json';
   onChange: (next: 'caddyfile' | 'json') => void;
 }) {
-  const options: Array<{ id: 'caddyfile' | 'json'; label: string; activeCls: string; checkCls: string }> = [
+  const options: Array<{
+    id: 'caddyfile' | 'json';
+    label: string;
+    activeCls: string;
+    checkCls: string;
+  }> = [
     {
       id: 'caddyfile',
       label: 'Raddyfile',
