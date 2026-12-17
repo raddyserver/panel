@@ -156,7 +156,6 @@ export function FilesPage({
     <div className="animate-page-enter space-y-5">
       <PageHeader
         title="Файлы"
-        description="Списки IP, сертификаты, правила WAF и фрагменты (синхронизируются в managed/<path>)"
         actions={
           <button type="button" onClick={openCreate} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" />

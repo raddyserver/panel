@@ -89,7 +89,6 @@ export function HomePage({
     <div className="animate-page-enter space-y-5">
       <PageHeader
         title="Обзор"
-        description="Сводка кластера Raddy"
         actions={
           <button type="button" onClick={onAddNode} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" />

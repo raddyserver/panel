@@ -330,7 +330,6 @@ export function NodesPage({
     <div className="animate-page-enter space-y-5">
       <PageHeader
         title="Ноды"
-        description="Живое состояние кластера Raddy"
         actions={
           <>
             <button

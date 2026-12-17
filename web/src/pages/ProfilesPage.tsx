@@ -345,7 +345,6 @@ export function ProfilesPage({
       {!fullscreen && (
         <PageHeader
           title="Профили конфигов"
-          description="Шаблоны Raddyfile с переменными и массовым деплоем"
           actions={
             <button
               type="button"
