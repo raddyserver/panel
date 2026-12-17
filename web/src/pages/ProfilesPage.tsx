@@ -5,7 +5,6 @@ import {
   ChevronRight,
   Code2,
   Copy,
-  Eye,
   Loader2,
   Maximize2,
   Minimize2,
@@ -67,41 +66,6 @@ https://{{domain}} {
 }
 `;
 
-function flattenVars(obj: unknown, prefix: string, out: Map<string, string>) {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
-  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-    const key = prefix ? `${prefix}.${k}` : k;
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      flattenVars(v, key, out);
-    } else if (v !== undefined && v !== null) {
-      out.set(key, typeof v === 'string' ? v : JSON.stringify(v));
-    }
-  }
-}
-
-function renderProfileForNode(
-  raw: string,
-  node: NodeRow,
-  profileDefaults: Array<{ key: string; value: string }>,
-): string {
-  const vars = new Map<string, string>();
-  vars.set('node.name', node.name);
-  vars.set('node.host', node.host);
-  vars.set('node.region', node.region ?? '');
-  for (const row of profileDefaults) {
-    const k = row.key.trim();
-    if (k) vars.set(k, row.value);
-  }
-  flattenVars(node.vars, '', vars);
-
-  return raw.replace(/\{\{([\s\S]*?)\}\}/g, (full, expr: string) => {
-    const key = expr.trim();
-    if (!key) return full;
-    const val = vars.get(key);
-    return val !== undefined ? val : full;
-  });
-}
-
 export function ProfilesPage({
   templates,
   nodes,
@@ -141,7 +105,6 @@ export function ProfilesPage({
   const [busy, setBusy] = useState<'save' | 'validate' | 'deploy' | 'create' | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [createDrawerOpen, setCreateDrawerOpen] = useState(false);
-  const [previewNodeId, setPreviewNodeId] = useState<string | null>(null);
   const [deployResults, setDeployResults] = useState<DeployItemResult[] | null>(null);
 
   const [newName, setNewName] = useState('');
@@ -158,7 +121,6 @@ export function ProfilesPage({
     setName(activeProfile.name);
     setFormat(activeProfile.format);
     setBody(activeProfile.body);
-    setPreviewNodeId(null);
     setDeployResults(null);
     setVarsList(
       applySavedVarsOrder(
@@ -202,16 +164,6 @@ export function ProfilesPage({
   const onlineAttachedNode = useMemo(
     () => attachedNodes.find((n) => n.status === 'online') ?? null,
     [attachedNodes],
-  );
-
-  const previewNode = useMemo(
-    () => (previewNodeId ? attachedNodes.find((n) => n.id === previewNodeId) ?? null : null),
-    [previewNodeId, attachedNodes],
-  );
-
-  const renderedPreviewBody = useMemo(
-    () => (previewNode ? renderProfileForNode(body, previewNode, varsList) : null),
-    [previewNode, body, varsList],
   );
 
   const orderedVarEntries = useMemo(() => {
@@ -444,20 +396,6 @@ export function ProfilesPage({
     });
   };
 
-  const cyclePreviewNode = () => {
-    if (attachedNodes.length === 0) return;
-    if (!previewNodeId) {
-      setPreviewNodeId(attachedNodes[0].id);
-      return;
-    }
-    const idx = attachedNodes.findIndex((n) => n.id === previewNodeId);
-    if (idx === -1 || idx === attachedNodes.length - 1) {
-      setPreviewNodeId(null);
-    } else {
-      setPreviewNodeId(attachedNodes[idx + 1].id);
-    }
-  };
-
   return (
     <div
       className={
@@ -588,12 +526,11 @@ export function ProfilesPage({
               {/* TAB 1: CODE — Line 1 starts flush right beneath the unified header */}
               {studioTab === 'code' && (
                 <>
-                  <div className="min-h-0 flex-1">
+                  <div className="min-h-0 flex-1 bg-[#11141b]">
                     <CodeEditor
-                      value={renderedPreviewBody ?? body}
-                      onChange={previewNode ? undefined : setBody}
+                      value={body}
+                      onChange={setBody}
                       format={format}
-                      readOnly={Boolean(previewNode)}
                       height="100%"
                     />
                   </div>
@@ -605,42 +542,18 @@ export function ProfilesPage({
                         statusLine.kind === 'err' ? 'text-rose-300' : 'text-[#7e8599]'
                       }`}
                     >
-                      {previewNode
-                        ? `${regionFlag(previewNode.region)} ${previewNode.name} · read-only preview`
-                        : statusLine.text}
+                      {statusLine.text}
                     </span>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {attachedNodes.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={cyclePreviewNode}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                            previewNode
-                              ? 'border-emerald-400/30 bg-emerald-500/12 text-emerald-300 hover:bg-emerald-500/20'
-                              : 'border-white/[0.06] bg-white/[0.03] text-[#8c93a6] hover:border-white/[0.12] hover:text-white'
-                          }`}
-                        >
-                          <Eye className="h-3 w-3" />
-                          <span>
-                            {previewNode
-                              ? t('profiles.exitPreview')
-                              : t('profiles.previewAs', {
-                                  name: `${regionFlag(attachedNodes[0].region) ? `${regionFlag(attachedNodes[0].region)} ` : ''}${attachedNodes[0].name}`,
-                                })}
-                          </span>
-                        </button>
-                      )}
-                      {!previewNode && (
-                        <button
-                          type="button"
-                          onClick={handleFormat}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#838a9c] transition-colors hover:bg-white/[0.06] hover:text-white"
-                        >
-                          <Code2 className="h-3 w-3" />
-                          <span>{t('profiles.format')}</span>
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={handleFormat}
+                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#838a9c] transition-colors hover:bg-white/[0.06] hover:text-white"
+                      >
+                        <Code2 className="h-3 w-3" />
+                        <span>{t('profiles.format')}</span>
+                      </button>
                       <IconBtn
                         size="sm"
                         title={fullscreen ? t('profiles.exitFullscreen') : t('profiles.fullscreen')}
@@ -769,7 +682,7 @@ export function ProfilesPage({
                           value={name}
                           onChange={(e) => setName(e.target.value)}
                           spellCheck={false}
-                          className={fieldCls}
+                          className="h-[46px] w-full rounded-xl border border-white/[0.07] bg-[#0e1118] px-3.5 text-[13px] font-medium text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
                         />
                       </div>
 
@@ -1190,14 +1103,14 @@ function FormatPicker({
             key={opt.id}
             type="button"
             onClick={() => onChange(opt.id)}
-            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 ${
+            className={`flex h-[46px] items-center justify-between gap-2 rounded-xl border px-3 text-left transition-all duration-150 ${
               active
                 ? opt.activeCls
                 : 'border-white/[0.06] bg-[#0e1118] text-[#98a0b4] hover:border-white/[0.12] hover:bg-[#10141d] hover:text-white'
             }`}
           >
             <span className="flex min-w-0 items-center gap-2.5">
-              <ProfileIcon format={opt.id} />
+              <ProfileIcon format={opt.id} size="sm" />
               <span className="truncate text-xs font-medium">{opt.label}</span>
             </span>
             {active && <Check className={`h-3.5 w-3.5 shrink-0 ${opt.checkCls}`} />}

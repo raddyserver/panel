@@ -72,6 +72,7 @@ export function CodeEditor({
     <CodeMirror
       value={value}
       height={height}
+      className={height === '100%' ? 'h-full' : undefined}
       theme="dark"
       readOnly={readOnly}
       extensions={extensions}
