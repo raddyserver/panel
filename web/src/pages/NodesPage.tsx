@@ -719,24 +719,18 @@ function ViewSwitcher({
   view: NodesView;
   onChange: (next: NodesView) => void;
 }) {
-  const { containerRef, registerItem, style } = useLiquidPill<NodesView>(view);
+  const { containerRef, pillRef, registerItem } = useLiquidPill<NodesView>(view);
 
   return (
     <div
       ref={containerRef}
       className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#171a21] p-1"
     >
-      {style.ready && (
-        <span
-          aria-hidden="true"
-          style={{
-            width: `${style.width}px`,
-            transform: `translate3d(${style.left}px, 0, 0)`,
-            transition: style.transition,
-          }}
-          className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg bg-white/[0.09] will-change-transform"
-        />
-      )}
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg bg-white/[0.09] opacity-0 will-change-transform"
+      />
       {(
         [
           ['cards', LayoutGrid, 'Карточки'],

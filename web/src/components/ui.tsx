@@ -35,42 +35,49 @@ function useBodyScrollLock(locked: boolean) {
   }, [locked]);
 }
 
-/** Liquid stretch sliding pill indicator (A2) — stretches toward target then contracts tail. */
+/** Liquid stretch sliding pill indicator (A2) — direct DOM ref for silky 60fps in WebKit/Chrome. */
 export function useLiquidPill<T extends string>(activeKey: T) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const pillRef = useRef<HTMLSpanElement | null>(null);
   const itemRefs = useRef<Partial<Record<T, HTMLButtonElement | null>>>({});
+  const activeKeyRef = useRef<T>(activeKey);
   const prevRectRef = useRef<{ left: number; width: number } | null>(null);
   const timerRef = useRef<number | null>(null);
 
-  const [style, setStyle] = useState<{
-    left: number;
-    width: number;
-    transition: string;
-    ready: boolean;
-  }>({ left: 0, width: 0, transition: 'none', ready: false });
+  activeKeyRef.current = activeKey;
 
-  const snap = useCallback(() => {
-    const el = itemRefs.current[activeKey];
-    if (!el) return;
+  const snapCurrent = useCallback(() => {
+    const el = itemRefs.current[activeKeyRef.current];
+    const pill = pillRef.current;
+    if (!el || !pill) return;
     if (timerRef.current) {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
-    const next = { left: el.offsetLeft, width: el.offsetWidth };
-    prevRectRef.current = next;
-    setStyle({ left: next.left, width: next.width, transition: 'none', ready: true });
-  }, [activeKey]);
+    const left = el.offsetLeft;
+    const width = el.offsetWidth;
+    prevRectRef.current = { left, width };
+    pill.style.transition = 'none';
+    pill.style.width = `${width}px`;
+    pill.style.transform = `translate3d(${left}px, 0, 0)`;
+    pill.style.opacity = '1';
+  }, []);
 
   useLayoutEffect(() => {
     const el = itemRefs.current[activeKey];
-    if (!el) return;
+    const pill = pillRef.current;
+    if (!el || !pill) return;
+
     const toLeft = el.offsetLeft;
     const toWidth = el.offsetWidth;
     const prev = prevRectRef.current;
 
     if (!prev) {
       prevRectRef.current = { left: toLeft, width: toWidth };
-      setStyle({ left: toLeft, width: toWidth, transition: 'none', ready: true });
+      pill.style.transition = 'none';
+      pill.style.width = `${toWidth}px`;
+      pill.style.transform = `translate3d(${toLeft}px, 0, 0)`;
+      pill.style.opacity = '1';
       return;
     }
 
@@ -94,45 +101,54 @@ export function useLiquidPill<T extends string>(activeKey: T) {
 
     prevRectRef.current = { left: toLeft, width: toWidth };
 
-    setStyle({
-      left: bridgeLeft,
-      width: bridgeWidth,
-      transition:
-        'transform 135ms cubic-bezier(0.32, 0, 0.67, 0), width 135ms cubic-bezier(0.32, 0, 0.67, 0)',
-      ready: true,
-    });
+    // Ensure WebKit commits starting frame before beginning transition
+    void pill.offsetWidth;
+
+    pill.style.transition =
+      'transform 135ms cubic-bezier(0.32, 0, 0.67, 0), width 135ms cubic-bezier(0.32, 0, 0.67, 0)';
+    pill.style.width = `${bridgeWidth}px`;
+    pill.style.transform = `translate3d(${bridgeLeft}px, 0, 0)`;
+    pill.style.opacity = '1';
 
     timerRef.current = window.setTimeout(() => {
       timerRef.current = null;
-      setStyle({
-        left: toLeft,
-        width: toWidth,
-        transition:
-          'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)',
-        ready: true,
-      });
+      const p = pillRef.current;
+      if (!p) return;
+      p.style.transition =
+        'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)';
+      p.style.width = `${toWidth}px`;
+      p.style.transform = `translate3d(${toLeft}px, 0, 0)`;
     }, 105);
   }, [activeKey]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
-    const ro = new ResizeObserver(() => snap());
+    let lastWidth = container.offsetWidth;
+    const ro = new ResizeObserver(() => {
+      const nextWidth = container.offsetWidth;
+      if (nextWidth !== lastWidth) {
+        lastWidth = nextWidth;
+        snapCurrent();
+      }
+    });
     ro.observe(container);
-    window.addEventListener('resize', snap);
-    document.fonts?.ready.then(() => snap());
+    window.addEventListener('resize', snapCurrent);
+    document.fonts?.ready.then(() => {
+      if (!timerRef.current) snapCurrent();
+    });
     return () => {
       ro.disconnect();
-      window.removeEventListener('resize', snap);
+      window.removeEventListener('resize', snapCurrent);
       if (timerRef.current) window.clearTimeout(timerRef.current);
     };
-  }, [snap]);
+  }, [snapCurrent]);
 
   const registerItem = (key: T) => (el: HTMLButtonElement | null) => {
     itemRefs.current[key] = el;
   };
 
-  return { containerRef, registerItem, style };
+  return { containerRef, pillRef, registerItem };
 }
 
 export function IconBtn({

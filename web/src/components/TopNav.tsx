@@ -29,7 +29,7 @@ export function TopNav({
   onOpenSearch: () => void;
   onLogout: () => void;
 }) {
-  const { containerRef, registerItem, style } = useLiquidPill<NavRoute>(route);
+  const { containerRef, pillRef, registerItem } = useLiquidPill<NavRoute>(route);
 
   return (
     <header className="relative z-40 mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-5 pt-5 pb-2 sm:px-8">
@@ -51,17 +51,11 @@ export function TopNav({
           ref={containerRef}
           className="relative flex items-center gap-0.5 rounded-full border border-white/[0.06] bg-[#181b22] p-1 shadow-sm"
         >
-          {style.ready && (
-            <span
-              aria-hidden="true"
-              style={{
-                width: `${style.width}px`,
-                transform: `translate3d(${style.left}px, 0, 0)`,
-                transition: style.transition,
-              }}
-              className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
-            />
-          )}
+          <span
+            ref={pillRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
+          />
 
           {NAV_ITEMS.map((item) => {
             const active = route === item.id;
