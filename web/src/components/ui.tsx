@@ -605,6 +605,7 @@ export function Drawer({
   title,
   subtitle,
   subtitleNode,
+  headerLeading,
   headerExtra,
   headerActions,
   headerBottom,
@@ -618,6 +619,7 @@ export function Drawer({
   title: string;
   subtitle?: string;
   subtitleNode?: ReactNode;
+  headerLeading?: ReactNode;
   headerExtra?: ReactNode;
   headerActions?: ReactNode;
   headerBottom?: ReactNode;
@@ -656,20 +658,23 @@ export function Drawer({
       >
         <div className="shrink-0 border-b border-white/[0.06] bg-white/[0.015]">
           <div className="flex items-start justify-between gap-3 px-6 pt-5 pb-4">
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="truncate text-[16px] font-medium tracking-tight text-white">
-                  {title}
-                </h2>
-                {headerExtra}
+            <div className="flex min-w-0 flex-1 items-center gap-3.5">
+              {headerLeading}
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="truncate text-[16px] font-medium tracking-tight text-white">
+                    {title}
+                  </h2>
+                  {headerExtra}
+                </div>
+                {subtitleNode ? (
+                  <div className="mt-0.5">{subtitleNode}</div>
+                ) : (
+                  subtitle && (
+                    <p className="mt-1 truncate text-xs text-[#7e8599] tabular-nums">{subtitle}</p>
+                  )
+                )}
               </div>
-              {subtitleNode ? (
-                <div className="mt-1.5">{subtitleNode}</div>
-              ) : (
-                subtitle && (
-                  <p className="mt-1 truncate text-xs text-[#7e8599] tabular-nums">{subtitle}</p>
-                )
-              )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               {headerActions}

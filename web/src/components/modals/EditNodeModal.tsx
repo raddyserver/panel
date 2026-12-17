@@ -33,7 +33,6 @@ import {
   ProgressBar,
   RegionSelect,
   Sparkline,
-  StatusBadge,
   btnGhostCls,
   btnPrimaryCls,
   formatUptime,
@@ -402,27 +401,49 @@ export function EditNodeModal({
       open={Boolean(node)}
       onClose={requestClose}
       widthClass="max-w-[560px]"
-      title={activeNode ? `${flag ? `${flag} ` : ''}${activeNode.name}` : ''}
+      title={activeNode?.name ?? ''}
+      headerLeading={
+        activeNode && (
+          <div
+            title={
+              activeNode.status === 'online'
+                ? 'Онлайн'
+                : activeNode.status === 'offline'
+                  ? 'Офлайн'
+                  : 'Проблема'
+            }
+            className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-2xl border border-white/[0.08] bg-white/[0.04] text-lg shadow-inner"
+          >
+            {flag ? <span>{flag}</span> : <Server className="h-4 w-4 text-[#8b93a7]" />}
+            <span
+              className={`absolute -right-0.5 -bottom-0.5 h-3 w-3 rounded-full border-2 border-[#161922] ${
+                activeNode.status === 'online'
+                  ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.55)]'
+                  : activeNode.status === 'offline'
+                    ? 'bg-rose-400'
+                    : 'bg-amber-400'
+              }`}
+            />
+          </div>
+        )
+      }
       headerExtra={
         activeNode && (
-          <div className="flex items-center gap-2">
-            <StatusBadge status={activeNode.status} />
-            <span
-              aria-hidden={!isDirty}
-              className={`inline-flex items-center overflow-hidden whitespace-nowrap rounded-full border text-[10.5px] font-medium text-indigo-200 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                isDirty
-                  ? 'max-w-[110px] scale-100 border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 opacity-100'
-                  : 'pointer-events-none max-w-0 scale-90 border-transparent bg-transparent px-0 py-0.5 opacity-0'
-              }`}
-            >
-              Изменено
-            </span>
-          </div>
+          <span
+            aria-hidden={!isDirty}
+            className={`inline-flex items-center overflow-hidden whitespace-nowrap rounded-full border text-[10.5px] font-medium text-indigo-200 transition-all duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              isDirty
+                ? 'max-w-[110px] scale-100 border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 opacity-100'
+                : 'pointer-events-none max-w-0 scale-90 border-transparent bg-transparent px-0 py-0.5 opacity-0'
+            }`}
+          >
+            Изменено
+          </span>
         )
       }
       subtitleNode={
         activeNode && (
-          <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#7e8599] tabular-nums">
             <button
               type="button"
               onClick={() => {
@@ -431,7 +452,7 @@ export function EditNodeModal({
                 setTimeout(() => setCopiedAddr(false), 1500);
               }}
               title="Скопировать адрес"
-              className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#98a0b4] transition-colors hover:bg-white/[0.08] hover:text-white"
+              className="group inline-flex items-center gap-1 transition-colors hover:text-white"
             >
               <span>
                 {activeNode.host}:{activeNode.agent_port}
@@ -439,17 +460,17 @@ export function EditNodeModal({
               {copiedAddr ? (
                 <Check className="h-3 w-3 text-emerald-400" />
               ) : (
-                <Copy className="h-3 w-3 opacity-60" />
+                <Copy className="h-3 w-3 opacity-0 transition-opacity group-hover:opacity-75" />
               )}
             </button>
             {shortVersion && (
-              <span className="rounded-lg bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#838a9c]">
-                {shortVersion}
-              </span>
+              <>
+                <span className="text-[#4b5263]">·</span>
+                <span>{shortVersion}</span>
+              </>
             )}
-            <span className="text-[11px] text-[#697084]">
-              up {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
-            </span>
+            <span className="text-[#4b5263]">·</span>
+            <span>{formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}</span>
           </div>
         )
       }
@@ -504,7 +525,7 @@ export function EditNodeModal({
           )}
         </div>
       }
-      headerBottom={<DrawerTabs tab={tab} varsCount={varsCount} onChange={setTab} />}
+      headerBottom={<DrawerTabs tab={tab} onChange={setTab} />}
       footer={
         <>
           <div className="flex items-center gap-1.5">
@@ -1070,11 +1091,9 @@ function ProfileDropdown({
 
 function DrawerTabs({
   tab,
-  varsCount,
   onChange,
 }: {
   tab: NodeDrawerTab;
-  varsCount: number;
   onChange: (next: NodeDrawerTab) => void;
 }) {
   const { containerRef, pillRef, registerItem } = useLiquidPill<NodeDrawerTab>(tab);
@@ -1092,7 +1111,7 @@ function DrawerTabs({
       {(
         [
           ['overview', 'Нода'],
-          ['config', varsCount > 0 ? `Конфигурация (${varsCount})` : 'Конфигурация'],
+          ['config', 'Конфигурация'],
         ] as const
       ).map(([id, label]) => (
         <button
