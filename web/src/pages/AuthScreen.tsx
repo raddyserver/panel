@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { api } from '../api';
-import { btnPrimaryCls, inputCls } from '../components/ui';
+import { LangSwitcher, btnPrimaryCls, inputCls } from '../components/ui';
+import { useI18n } from '../i18n';
 
 export function AuthScreen({
   needsSetup,
@@ -11,6 +12,7 @@ export function AuthScreen({
   onSuccess: () => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { t } = useI18n();
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
@@ -33,7 +35,11 @@ export function AuthScreen({
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-[#111318] p-4">
+    <div className="relative flex min-h-screen items-center justify-center bg-[#111318] p-4">
+      <div className="fixed top-5 right-5">
+        <LangSwitcher />
+      </div>
+
       <form
         onSubmit={submit}
         className="w-full max-w-[360px] space-y-5 rounded-2xl border border-white/[0.07] bg-[#171a21] p-6 shadow-2xl shadow-black/50"
@@ -44,17 +50,17 @@ export function AuthScreen({
           </span>
           <div>
             <h1 className="text-sm font-medium text-white">
-              {needsSetup ? 'Настройка Raddy Panel' : 'Вход в Raddy'}
+              {needsSetup ? t('auth.setupTitle') : t('auth.loginTitle')}
             </h1>
             <p className="mt-0.5 text-xs text-[#7e8599]">
-              {needsSetup ? 'Создайте учётную запись администратора' : 'Введите данные для входа'}
+              {needsSetup ? t('auth.setupSubtitle') : t('auth.loginSubtitle')}
             </p>
           </div>
         </div>
 
         <div className="space-y-3">
           <div>
-            <label className="mb-1 block text-[11px] text-[#8b93a7]">Логин</label>
+            <label className="mb-1 block text-[11px] text-[#8b93a7]">{t('auth.username')}</label>
             <input
               value={username}
               onChange={(e) => setUsername(e.target.value)}
@@ -65,7 +71,7 @@ export function AuthScreen({
           </div>
           <div>
             <label className="mb-1 block text-[11px] text-[#8b93a7]">
-              Пароль {needsSetup && '(минимум 8 символов)'}
+              {t('auth.password')} {needsSetup && t('auth.passwordHint')}
             </label>
             <input
               type="password"
@@ -79,7 +85,11 @@ export function AuthScreen({
         </div>
 
         <button disabled={busy} className={`${btnPrimaryCls} w-full py-2.5`}>
-          {busy ? 'Вход...' : needsSetup ? 'Создать аккаунт' : 'Войти'}
+          {busy
+            ? t('auth.signingIn')
+            : needsSetup
+              ? t('auth.createAccount')
+              : t('auth.signIn')}
         </button>
       </form>
     </div>

@@ -1,13 +1,14 @@
 import { FileCode2, FolderOpen, Home, LogOut, RefreshCw, Search, Server } from 'lucide-react';
-import { IconBtn, useLiquidPill } from './ui';
+import { useI18n, type TranslationKey } from '../i18n';
+import { IconBtn, LangSwitcher, useLiquidPill } from './ui';
 
 export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files';
 
-const NAV_ITEMS: Array<{ id: NavRoute; label: string; icon: React.ReactNode }> = [
-  { id: 'home', label: 'Обзор', icon: <Home className="h-3.5 w-3.5" /> },
-  { id: 'nodes', label: 'Ноды', icon: <Server className="h-3.5 w-3.5" /> },
-  { id: 'profiles', label: 'Профили', icon: <FileCode2 className="h-3.5 w-3.5" /> },
-  { id: 'files', label: 'Файлы', icon: <FolderOpen className="h-3.5 w-3.5" /> },
+const NAV_ITEMS: Array<{ id: NavRoute; labelKey: TranslationKey; icon: React.ReactNode }> = [
+  { id: 'home', labelKey: 'nav.home', icon: <Home className="h-3.5 w-3.5" /> },
+  { id: 'nodes', labelKey: 'nav.nodes', icon: <Server className="h-3.5 w-3.5" /> },
+  { id: 'profiles', labelKey: 'nav.profiles', icon: <FileCode2 className="h-3.5 w-3.5" /> },
+  { id: 'files', labelKey: 'nav.files', icon: <FolderOpen className="h-3.5 w-3.5" /> },
 ];
 
 export function TopNav({
@@ -29,6 +30,7 @@ export function TopNav({
   onOpenSearch: () => void;
   onLogout: () => void;
 }) {
+  const { t } = useI18n();
   const { containerRef, pillRef, registerItem } = useLiquidPill<NavRoute>(route);
 
   return (
@@ -46,7 +48,7 @@ export function TopNav({
       </button>
 
       {/* Floating Capsule Nav with A2 Liquid Stretch Pill */}
-      <nav aria-label="Основная навигация">
+      <nav aria-label={t('nav.aria')}>
         <div
           ref={containerRef}
           className="relative flex items-center gap-0.5 rounded-full border border-white/[0.06] bg-[#181b22] p-1 shadow-sm"
@@ -76,7 +78,7 @@ export function TopNav({
                 >
                   {item.icon}
                 </span>
-                <span>{item.label}</span>
+                <span>{t(item.labelKey)}</span>
               </button>
             );
           })}
@@ -88,7 +90,7 @@ export function TopNav({
         <button
           type="button"
           onClick={onOpenSearch}
-          title="Быстрый переход (⌘K)"
+          title={t('nav.quickJump')}
           className="hidden items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 py-1.5 text-xs text-[#838a9c] transition-colors hover:border-white/[0.12] hover:text-white sm:inline-flex"
         >
           <Search className="h-3.5 w-3.5" />
@@ -97,17 +99,19 @@ export function TopNav({
 
         <IconBtn
           size="sm"
-          title="Обновить данные"
+          title={t('nav.refresh')}
           onClick={onRefresh}
           icon={<RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
         />
+
+        <LangSwitcher />
 
         <span className="hidden text-xs text-[#6f7688] tabular-nums lg:inline">v{version}</span>
 
         <button
           type="button"
           onClick={onLogout}
-          title={`Выйти (${username})`}
+          title={t('nav.logout', { username })}
           className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs text-[#98a0b4] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white"
         >
           <span className="hidden max-w-[80px] truncate md:inline">{username}</span>

@@ -17,6 +17,7 @@ import {
   btnPrimaryCls,
   regionFlag,
 } from '../components/ui';
+import { useI18n } from '../i18n';
 
 export function HomePage({
   data,
@@ -35,6 +36,7 @@ export function HomePage({
   onOpenNode: (nodeId: string) => void;
   onAddNode: () => void;
 }) {
+  const { t } = useI18n();
   const { fleet } = data;
   const [seriesPrimary, setSeriesPrimary] = useState<number[]>([]);
   const [seriesSecondary, setSeriesSecondary] = useState<number[]>([]);
@@ -88,45 +90,45 @@ export function HomePage({
   return (
     <div className="animate-page-enter space-y-5">
       <PageHeader
-        title="Обзор"
+        title={t('home.title')}
         actions={
           <button type="button" onClick={onAddNode} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" />
-            Добавить ноду
+            {t('home.addNode')}
           </button>
         }
       />
 
       <div className="grid grid-cols-2 gap-3.5 lg:grid-cols-4">
         <MetricTile
-          label="Ноды онлайн"
+          label={t('home.nodesOnline')}
           value={`${fleet.online} / ${fleet.total}`}
           hint={
             fleet.offline > 0
-              ? `${fleet.offline} офлайн`
+              ? t('home.offlineCount', { count: fleet.offline })
               : fleet.total > 0
-                ? 'Все на связи'
-                : 'Нет нод'
+                ? t('home.allOnline')
+                : t('home.noNodes')
           }
           tone={fleet.offline > 0 ? 'warn' : 'default'}
           onClick={() => onNavigate('nodes')}
         />
         <MetricTile
-          label="Потоки"
+          label={t('home.streams')}
           value={(fleet.pool_active_streams || fleet.active_connections).toLocaleString()}
-          hint={`${fleet.active_connections} соединений`}
+          hint={t('home.connectionsCount', { count: fleet.active_connections })}
           onClick={() => onNavigate('nodes')}
         />
         <MetricTile
-          label="Трафик"
+          label={t('home.traffic')}
           value={formatBytes(fleet.stream_bytes_in + fleet.stream_bytes_out)}
           hint={`↓ ${formatBytes(fleet.stream_bytes_in)} · ↑ ${formatBytes(fleet.stream_bytes_out)}`}
           onClick={() => onNavigate('nodes')}
         />
         <MetricTile
-          label="Конфигурация"
-          value={`${templates.length} проф.`}
-          hint={`${files.length} файлов`}
+          label={t('home.config')}
+          value={t('home.profilesShort', { count: templates.length })}
+          hint={t('home.filesCount', { count: files.length })}
           onClick={() => onNavigate('profiles')}
         />
       </div>
@@ -134,10 +136,8 @@ export function HomePage({
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         <div className="rounded-2xl border border-white/[0.06] bg-[#171a21] p-5 lg:col-span-2">
           <div className="mb-3">
-            <h2 className="text-sm font-medium text-white">Нагрузка кластера</h2>
-            <p className="mt-0.5 text-[11px] text-[#7e8599]">
-              Потоки и средняя загрузка CPU за последний час
-            </p>
+            <h2 className="text-sm font-medium text-white">{t('home.clusterLoad')}</h2>
+            <p className="mt-0.5 text-[11px] text-[#7e8599]">{t('home.clusterLoadSub')}</p>
           </div>
           <AreaChart
             primary={seriesPrimary.length >= 2 ? seriesPrimary : [0, 0]}
@@ -148,20 +148,20 @@ export function HomePage({
 
         <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21]">
           <div className="flex items-center justify-between border-b border-white/[0.05] px-5 py-3.5">
-            <h2 className="text-sm font-medium text-white">Ноды</h2>
+            <h2 className="text-sm font-medium text-white">{t('home.nodesTitle')}</h2>
             <button
               type="button"
               onClick={() => onNavigate('nodes')}
               className="inline-flex items-center gap-1 text-xs text-[#838a9c] transition-colors hover:text-white"
             >
-              Все
+              {t('common.all')}
               <ArrowRight className="h-3.5 w-3.5" />
             </button>
           </div>
           <div className="divide-y divide-white/[0.05]">
             {nodes.length === 0 ? (
               <div className="px-5 py-10 text-center text-xs text-[#6f7688]">
-                Нод пока нет — добавьте первый сервер.
+                {t('home.noNodesEmpty')}
               </div>
             ) : (
               nodes.slice(0, 6).map((n) => {

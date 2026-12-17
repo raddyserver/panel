@@ -27,6 +27,7 @@ import {
   type TemplateRow,
 } from '../../api';
 import { CodeEditor } from '../CodeEditor';
+import { useI18n } from '../../i18n';
 import {
   CopyBox,
   Drawer,
@@ -116,6 +117,7 @@ export function EditNodeModal({
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { locale, t } = useI18n();
   const lastNodeRef = useRef<NodeRow | null>(null);
   if (node) lastNodeRef.current = node;
   const activeNode = node ?? lastNodeRef.current;
@@ -279,11 +281,13 @@ export function EditNodeModal({
           notify(
             res.ok ? 'ok' : 'err',
             res.ok
-              ? `Конфиг задеплоен на ${updated.name}`
-              : `Ошибка деплоя (${res.result.rolled_back ? 'авто-откат' : res.result.stage})`,
+              ? t('editNode.deployedToast', { name: updated.name })
+              : t('editNode.deployErrToast', {
+                  reason: res.result.rolled_back ? t('editNode.autoRollback') : res.result.stage,
+                }),
           );
         } else {
-          notify('ok', `Сохранено: ${updated.name}`);
+          notify('ok', t('editNode.savedToast', { name: updated.name }));
         }
         await onRefresh();
         await fetchSecondaryData(activeNode.id, false);
@@ -293,7 +297,7 @@ export function EditNodeModal({
         setBusyAction(null);
       }
     },
-    [activeNode, buildPayload, currentSig, fetchSecondaryData, notify, onRefresh],
+    [activeNode, buildPayload, currentSig, fetchSecondaryData, notify, onRefresh, t],
   );
 
   useEffect(() => {
@@ -321,7 +325,7 @@ export function EditNodeModal({
       await fetchSecondaryData(activeNode.id, false);
       notify(
         res.result.ok ? 'ok' : 'err',
-        res.result.ok ? 'Конфиг валиден (raddy validate)' : 'Ошибка валидации',
+        res.result.ok ? t('editNode.validToast') : t('editNode.invalidToast'),
       );
     } catch (e) {
       notify('err', (e as Error).message);
@@ -337,7 +341,9 @@ export function EditNodeModal({
       const res = await api.reloadNode(activeNode.id);
       notify(
         res.ok ? 'ok' : 'err',
-        res.ok ? `Reload (SIGUSR1) выполнен на ${activeNode.name}` : (res.error ?? 'Ошибка reload'),
+        res.ok
+          ? t('editNode.reloadOkToast', { name: activeNode.name })
+          : (res.error ?? t('editNode.reloadErrToast')),
       );
     } catch (e) {
       notify('err', (e as Error).message);
@@ -353,7 +359,7 @@ export function EditNodeModal({
       await api.pollNode(activeNode.id);
       await onRefresh();
       await fetchSecondaryData(activeNode.id, false);
-      notify('ok', 'Статус обновлён');
+      notify('ok', t('editNode.statusRefreshed'));
     } catch (e) {
       notify('err', (e as Error).message);
     } finally {
@@ -365,16 +371,15 @@ export function EditNodeModal({
     setHeaderMenuOpen(false);
     if (!activeNode) return;
     onConfirm({
-      title: `Перевыпустить ключ агента для «${activeNode.name}»?`,
-      description:
-        'Будет выпущен новый mTLS-сертификат. Его потребуется обновить в /etc/raddy/agent.env на сервере.',
-      confirmLabel: 'Перевыпустить',
+      title: t('editNode.rotateConfirmTitle', { name: activeNode.name }),
+      description: t('editNode.rotateConfirmDesc'),
+      confirmLabel: t('editNode.rotateConfirmBtn'),
       danger: true,
       onConfirm: async () => {
         const res = await api.rotateCert(activeNode.id);
         setRotatedEnv(res.agent_env_snippet);
         setTab('overview');
-        notify('ok', 'Выпущен новый ключ агента');
+        notify('ok', t('editNode.rotateOkToast'));
       },
     });
   };
@@ -383,16 +388,16 @@ export function EditNodeModal({
     setHeaderMenuOpen(false);
     if (!activeNode) return;
     onConfirm({
-      title: `Удалить ноду «${activeNode.name}»?`,
-      description: 'Нода будет удалена из панели.',
-      confirmLabel: 'Удалить',
+      title: t('nodes.deleteConfirmTitle', { name: activeNode.name }),
+      description: t('editNode.deleteConfirmDesc'),
+      confirmLabel: t('common.delete'),
       danger: true,
       onConfirm: async () => {
         await api.deleteNode(activeNode.id);
         setBaselineSig('');
         onClose();
         await onRefresh();
-        notify('ok', `Удалена нода ${activeNode.name}`);
+        notify('ok', t('nodes.deletedNode', { name: activeNode.name }));
       },
     });
   };
@@ -400,9 +405,9 @@ export function EditNodeModal({
   const requestClose = () => {
     if (isDirty) {
       onConfirm({
-        title: 'Закрыть без сохранения?',
-        description: `На ноде «${activeNode?.name}» есть несохранённые изменения.`,
-        confirmLabel: 'Отбросить',
+        title: t('editNode.discardTitle'),
+        description: t('editNode.discardDesc', { name: activeNode?.name ?? '' }),
+        confirmLabel: t('editNode.discardBtn'),
         danger: true,
         onConfirm: () => {
           setBaselineSig('');
@@ -457,10 +462,10 @@ export function EditNodeModal({
           <div
             title={
               activeNode.status === 'online'
-                ? 'Онлайн'
+                ? t('status.online')
                 : activeNode.status === 'offline'
-                  ? 'Офлайн'
-                  : 'Проблема'
+                  ? t('status.offline')
+                  : t('status.degraded')
             }
             className="relative flex h-9 w-9 shrink-0 items-center justify-center text-2xl leading-none"
           >
@@ -484,7 +489,7 @@ export function EditNodeModal({
             data-visible={isDirty ? 'true' : 'false'}
             className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
           >
-            Изменено
+            {t('editNode.modified')}
           </span>
         )
       }
@@ -498,7 +503,7 @@ export function EditNodeModal({
                 setCopiedAddr(true);
                 setTimeout(() => setCopiedAddr(false), 1500);
               }}
-              title="Скопировать адрес"
+              title={t('editNode.copyAddr')}
               className="group inline-flex items-center gap-1 transition-colors hover:text-white"
             >
               <span>
@@ -517,7 +522,7 @@ export function EditNodeModal({
               </>
             )}
             <span className="text-[#4b5263]">·</span>
-            <span>{formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}</span>
+            <span>{formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale)}</span>
           </div>
         )
       }
@@ -527,7 +532,7 @@ export function EditNodeModal({
             type="button"
             disabled={busy}
             onClick={() => void handlePoll()}
-            title="Обновить метрики"
+            title={t('editNode.refreshMetrics')}
             className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
           >
             <RefreshCw className={`h-4 w-4 ${busyAction === 'poll' ? 'animate-spin' : ''}`} />
@@ -536,7 +541,7 @@ export function EditNodeModal({
           <button
             type="button"
             onClick={() => setHeaderMenuOpen((v) => !v)}
-            title="Дополнительно"
+            title={t('editNode.more')}
             className={`rounded-xl p-2 transition-colors ${
               headerMenuOpen
                 ? 'bg-white/[0.1] text-white'
@@ -556,7 +561,7 @@ export function EditNodeModal({
                   className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.06] hover:text-white"
                 >
                   <KeyRound className="h-3.5 w-3.5 text-[#7e8599]" />
-                  Перевыпустить ключ
+                  {t('editNode.rotateKey')}
                 </button>
                 <div className="my-1 border-t border-white/[0.06]" />
                 <button
@@ -565,7 +570,7 @@ export function EditNodeModal({
                   className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
                 >
                   <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-                  Удалить ноду
+                  {t('editNode.deleteNode')}
                 </button>
               </div>
             </>
@@ -593,7 +598,7 @@ export function EditNodeModal({
               type="button"
               disabled={busy}
               onClick={() => void handleReload()}
-              title="Reload без обрыва туннелей (SIGUSR1)"
+              title={t('editNode.reloadTitle')}
               className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#d1d5db] transition-colors hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:opacity-45"
             >
               <RotateCw className={`h-3.5 w-3.5 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />
@@ -613,7 +618,7 @@ export function EditNodeModal({
               ) : (
                 <Save className="h-3.5 w-3.5" />
               )}
-              Сохранить
+              {t('common.save')}
             </button>
             <button
               type="button"
@@ -645,9 +650,12 @@ export function EditNodeModal({
             <span className="font-medium">
               {actionResult.ok
                 ? actionResult.dry_run
-                  ? 'Проверка прошла успешно'
-                  : 'Конфигурация применена'
-                : `Ошибка на этапе ${actionResult.stage}${actionResult.rolled_back ? ' (выполнен откат)' : ''}`}
+                  ? t('editNode.validateOk')
+                  : t('editNode.appliedOk')
+                : t('editNode.stageError', {
+                    stage: actionResult.stage,
+                    rollback: actionResult.rolled_back ? t('editNode.rolledBackSuffix') : '',
+                  })}
             </span>
             <button
               type="button"
@@ -671,9 +679,9 @@ export function EditNodeModal({
       {rotatedEnv && (
         <div className="mb-4">
           <CopyBox
-            label="Новый /etc/raddy/agent.env (показывается один раз)"
+            label={t('editNode.newEnvLabel')}
             value={rotatedEnv}
-            onCopy={() => notify('ok', 'Скопирован новый agent.env')}
+            onCopy={() => notify('ok', t('editNode.newEnvCopied'))}
           />
         </div>
       )}
@@ -707,7 +715,9 @@ export function EditNodeModal({
               {/* RAM Tile */}
               <div className="flex flex-col justify-between gap-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[11px] font-medium text-[#7e8599]">Память</span>
+                  <span className="text-[11px] font-medium text-[#7e8599]">
+                    {t('editNode.memory')}
+                  </span>
                   {memSeries.length >= 2 && (
                     <Sparkline data={memSeries} color="#34D399" width={62} height={18} />
                   )}
@@ -729,7 +739,7 @@ export function EditNodeModal({
             {/* Unified 3-column live metrics bar (V1 inline pairs) */}
             <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-4 tabular-nums">
               <div className="px-4">
-                <div className="text-xs text-[#7e8599]">Потоки</div>
+                <div className="text-xs text-[#7e8599]">{t('editNode.streams')}</div>
                 <div className="mt-2 flex items-baseline gap-1.5 whitespace-nowrap">
                   <span className="text-base font-medium tracking-tight text-white">
                     {streams.toLocaleString()}
@@ -740,7 +750,7 @@ export function EditNodeModal({
                 </div>
               </div>
               <div className="px-4">
-                <div className="text-xs text-[#7e8599]">Трафик</div>
+                <div className="text-xs text-[#7e8599]">{t('editNode.traffic')}</div>
                 <div className="mt-2 flex items-baseline gap-2.5 whitespace-nowrap text-[15px] font-medium tracking-tight text-white">
                   <span>
                     <span className="font-normal text-emerald-400/90">↓</span>
@@ -753,13 +763,13 @@ export function EditNodeModal({
                 </div>
               </div>
               <div className="px-4">
-                <div className="text-xs text-[#7e8599]">Агент</div>
+                <div className="text-xs text-[#7e8599]">{t('editNode.agent')}</div>
                 <div className="mt-2 flex items-baseline gap-1.5 whitespace-nowrap">
                   <span className="text-base font-medium tracking-tight text-white">
                     {activeNode.agent_version ? `v${activeNode.agent_version}` : '—'}
                   </span>
                   <span className="text-xs text-[#697084]">
-                    · {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs)}
+                    · {formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale)}
                   </span>
                 </div>
               </div>
@@ -776,23 +786,29 @@ export function EditNodeModal({
           <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
               <Server className="h-3.5 w-3.5 text-[#7e8599]" />
-              <span>Подключение</span>
+              <span>{t('editNode.connection')}</span>
             </div>
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Имя ноды</label>
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                  {t('editNode.nodeName')}
+                </label>
                 <input value={name} onChange={(e) => setName(e.target.value)} className={fieldCls} />
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Страна / Регион</label>
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                  {t('createNode.regionLabel')}
+                </label>
                 <RegionSelect value={region} onChange={setRegion} />
               </div>
             </div>
 
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
-                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Адрес хоста</label>
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                  {t('editNode.hostAddr')}
+                </label>
                 <input
                   value={host}
                   onChange={(e) => setHost(e.target.value)}
@@ -800,7 +816,9 @@ export function EditNodeModal({
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] text-[#7e8599]">Порт агента</label>
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                  {t('createNode.portLabel')}
+                </label>
                 <input
                   type="number"
                   value={port}
@@ -820,7 +838,7 @@ export function EditNodeModal({
             <div className="flex min-h-[28px] items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
                 <FileCode2 className="h-3.5 w-3.5 text-indigo-300" />
-                <span>Профиль конфига</span>
+                <span>{t('editNode.profileTitle')}</span>
               </div>
               <button
                 type="button"
@@ -833,7 +851,7 @@ export function EditNodeModal({
                     : 'pointer-events-none scale-95 opacity-0'
                 }`}
               >
-                В редактор
+                {t('editNode.openEditor')}
                 <ExternalLink className="h-3 w-3" />
               </button>
             </div>
@@ -849,7 +867,7 @@ export function EditNodeModal({
           <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="flex items-center justify-between">
               <span className="text-xs font-medium text-[#eceef2]">
-                Переменные ноды{' '}
+                {t('editNode.nodeVars')}{' '}
                 <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
                   {varsCount}
                 </span>
@@ -860,14 +878,14 @@ export function EditNodeModal({
                 className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
               >
                 <Plus className="h-3 w-3" />
-                Добавить
+                {t('common.add')}
               </button>
             </div>
 
             <VarsEditor
               rows={varsList}
               onChange={setVarsList}
-              emptyText="Переопределений нет — применяются значения по умолчанию из профиля."
+              emptyText={t('editNode.varsEmpty')}
             />
           </div>
 
@@ -875,7 +893,7 @@ export function EditNodeModal({
           {files.length > 0 && (
             <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
               <div className="text-xs font-medium text-[#eceef2]">
-                Файлы{' '}
+                {t('editNode.files')}{' '}
                 <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
                   {attachedFiles.length} / {files.length}
                 </span>
@@ -921,7 +939,7 @@ export function EditNodeModal({
               <div>
                 {livePreview.unresolved.length > 0 && (
                   <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 text-[11px] text-amber-200">
-                    Незаданные переменные: {livePreview.unresolved.join(', ')}
+                    {t('editNode.unresolvedVars', { vars: livePreview.unresolved.join(', ') })}
                   </div>
                 )}
                 <CodeEditor
@@ -955,6 +973,7 @@ function ProfileDropdown({
   value: string;
   onChange: (next: string) => void;
 }) {
+  const { t } = useI18n();
   const [open, setOpen] = useState(false);
   const selected = templates.find((t) => t.id === value) ?? null;
 
@@ -988,7 +1007,7 @@ function ProfileDropdown({
               selected ? 'text-[#f3f4f6]' : 'text-[#7e8599]'
             }`}
           >
-            {selected ? selected.name : 'Без профиля (свой конфиг)'}
+            {selected ? selected.name : t('editNode.noProfileCustom')}
           </span>
           {selected && (
             <span className="shrink-0 rounded-md bg-white/[0.06] px-1.5 py-0.5 text-[10.5px] text-[#98a0b4]">
@@ -1060,7 +1079,7 @@ function ProfileDropdown({
             >
               <span className="flex items-center gap-2.5">
                 <ProfileIcon format="none" />
-                <span>Без профиля (свой конфиг)</span>
+                <span>{t('editNode.noProfileCustom')}</span>
               </span>
               {value === '' && <Check className="h-3.5 w-3.5 shrink-0 text-indigo-300" />}
             </button>
@@ -1078,6 +1097,7 @@ function DrawerTabs({
   tab: NodeDrawerTab;
   onChange: (next: NodeDrawerTab) => void;
 }) {
+  const { t } = useI18n();
   const { containerRef, pillRef, registerItem } = useLiquidPill<NodeDrawerTab>(tab);
 
   return (
@@ -1092,8 +1112,8 @@ function DrawerTabs({
       />
       {(
         [
-          ['overview', 'Нода'],
-          ['config', 'Конфигурация'],
+          ['overview', t('editNode.tabOverview')],
+          ['config', t('editNode.tabConfig')],
         ] as const
       ).map(([id, label]) => (
         <button

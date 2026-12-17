@@ -31,6 +31,7 @@ import {
   regionFlag,
   type ConfirmOptions,
 } from '../components/ui';
+import { useI18n } from '../i18n';
 
 const STARTER_BODY = `{
   profile nginx-1.28-openssl-3
@@ -69,6 +70,7 @@ export function ProfilesPage({
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { locale, t } = useI18n();
   const activeProfile = useMemo(() => {
     if (selectedProfileId) {
       const found = templates.find((t) => t.id === selectedProfileId);
@@ -93,10 +95,10 @@ export function ProfilesPage({
   const [newDesc, setNewDesc] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
 
-  const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>({
+  const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>(() => ({
     kind: 'ok',
-    text: 'Готов к редактированию',
-  });
+    text: t('profiles.readyToEdit'),
+  }));
 
   useEffect(() => {
     if (!activeProfile) return;
@@ -112,8 +114,11 @@ export function ProfilesPage({
     );
     setStatusLine({
       kind: 'ok',
-      text: `${new Date().toLocaleTimeString()} · ${activeProfile.format === 'json' ? 'raddy.json' : 'Raddyfile'} загружен`,
+      text: `${new Date().toLocaleTimeString()} · ${t('profiles.loaded', {
+        format: activeProfile.format === 'json' ? 'raddy.json' : 'Raddyfile',
+      })}`,
     });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeProfile]);
 
   const isDirty = useMemo(() => {
@@ -163,9 +168,9 @@ export function ProfilesPage({
       try {
         JSON.parse(body);
       } catch (e) {
-        const msg = `${new Date().toLocaleTimeString()} · Ошибка JSON: ${(e as Error).message}`;
+        const msg = `${new Date().toLocaleTimeString()} · ${t('profiles.jsonError', { msg: (e as Error).message })}`;
         setStatusLine({ kind: 'err', text: msg });
-        notify('err', 'Некорректный JSON');
+        notify('err', t('profiles.invalidJson'));
         return false;
       }
     }
@@ -184,8 +189,11 @@ export function ProfilesPage({
         default_vars,
       });
       await onRefresh();
-      setStatusLine({ kind: 'ok', text: `${new Date().toLocaleTimeString()} · Профиль сохранён` });
-      notify('ok', `Сохранён профиль «${name.trim()}»`);
+      setStatusLine({
+        kind: 'ok',
+        text: `${new Date().toLocaleTimeString()} · ${t('profiles.savedStatus')}`,
+      });
+      notify('ok', t('profiles.savedToast', { name: name.trim() }));
       return true;
     } catch (e) {
       const errMsg = (e as Error).message;
@@ -195,7 +203,7 @@ export function ProfilesPage({
     } finally {
       setBusy(null);
     }
-  }, [activeProfile, body, desc, format, name, notify, onRefresh, varsList]);
+  }, [activeProfile, body, desc, format, name, notify, onRefresh, t, varsList]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -210,7 +218,7 @@ export function ProfilesPage({
 
   const handleValidateOnNode = async () => {
     if (!onlineAttachedNode) {
-      notify('err', 'Привяжите хотя бы одну онлайн-ноду к профилю для удалённой проверки');
+      notify('err', t('profiles.attachOnlineToValidate'));
       return;
     }
     if (isDirty) {
@@ -221,21 +229,21 @@ export function ProfilesPage({
     try {
       const res = await api.validateNode(onlineAttachedNode.id);
       if (res.result.ok) {
-        const msg = res.result.stdout.trim() || 'Конфиг Raddy валиден';
+        const msg = res.result.stdout.trim() || t('profiles.validDefaultMsg');
         setStatusLine({
           kind: 'ok',
           text: `${new Date().toLocaleTimeString()} · [${onlineAttachedNode.name}] ${msg}`,
         });
-        notify('ok', `Валидация пройдена на ${onlineAttachedNode.name}`);
+        notify('ok', t('profiles.validateOkToast', { name: onlineAttachedNode.name }));
       } else {
         const msg =
           [res.result.stderr, res.result.error].filter(Boolean).join(' ').trim() ||
-          'Ошибка валидации';
+          t('editNode.invalidToast');
         setStatusLine({
           kind: 'err',
           text: `${new Date().toLocaleTimeString()} · [${onlineAttachedNode.name}] ${msg}`,
         });
-        notify('err', `Ошибка валидации на ${onlineAttachedNode.name}`);
+        notify('err', t('profiles.validateErrToast', { name: onlineAttachedNode.name }));
       }
     } catch (e) {
       const errMsg = (e as Error).message;
@@ -250,11 +258,14 @@ export function ProfilesPage({
     if (format === 'json') {
       try {
         setBody(JSON.stringify(JSON.parse(body), null, 2) + '\n');
-        setStatusLine({ kind: 'ok', text: `${new Date().toLocaleTimeString()} · JSON отформатирован` });
+        setStatusLine({
+          kind: 'ok',
+          text: `${new Date().toLocaleTimeString()} · ${t('profiles.jsonFormatted')}`,
+        });
       } catch (e) {
         setStatusLine({
           kind: 'err',
-          text: `${new Date().toLocaleTimeString()} · Ошибка формата: ${(e as Error).message}`,
+          text: `${new Date().toLocaleTimeString()} · ${t('profiles.formatError', { msg: (e as Error).message })}`,
         });
       }
     } else {
@@ -267,7 +278,7 @@ export function ProfilesPage({
       setBody(cleaned);
       setStatusLine({
         kind: 'ok',
-        text: `${new Date().toLocaleTimeString()} · Форматирование Raddyfile очищено`,
+        text: `${new Date().toLocaleTimeString()} · ${t('profiles.raddyfileFormatted')}`,
       });
     }
   };
@@ -291,7 +302,7 @@ export function ProfilesPage({
       setNewDesc('');
       await onRefresh();
       onSelectProfile(created.id);
-      notify('ok', `Создан профиль «${created.name}»`);
+      notify('ok', t('profiles.createdToast', { name: created.name }));
     } catch (err) {
       notify('err', (err as Error).message);
     } finally {
@@ -303,9 +314,9 @@ export function ProfilesPage({
     if (activeProfile && nextId === activeProfile.id) return;
     if (isDirty) {
       onConfirm({
-        title: 'Переключить профиль без сохранения?',
-        description: `Несохранённые правки в «${name || activeProfile?.name}» будут потеряны.`,
-        confirmLabel: 'Переключить',
+        title: t('profiles.switchUnsavedTitle'),
+        description: t('profiles.switchUnsavedDesc', { name: name || activeProfile?.name || '' }),
+        confirmLabel: t('profiles.switchBtn'),
         danger: true,
         onConfirm: () => onSelectProfile(nextId),
       });
@@ -317,18 +328,18 @@ export function ProfilesPage({
   const requestDeleteProfile = (tpl: TemplateRow) => {
     const count = nodes.filter((n) => n.template_id === tpl.id).length;
     onConfirm({
-      title: `Удалить профиль «${tpl.name}»?`,
+      title: t('profiles.deleteTitle', { name: tpl.name }),
       description:
         count > 0
-          ? `К профилю привязано нод: ${count}. Они будут отвязаны.`
-          : 'Профиль будет удалён без возможности восстановления.',
-      confirmLabel: 'Удалить',
+          ? t('profiles.deleteWithNodes', { count })
+          : t('profiles.deletePermanent'),
+      confirmLabel: t('common.delete'),
       danger: true,
       onConfirm: async () => {
         await api.deleteTemplate(tpl.id);
         await onRefresh();
         onSelectProfile(null);
-        notify('ok', `Удалён профиль «${tpl.name}»`);
+        notify('ok', t('profiles.deletedToast', { name: tpl.name }));
       },
     });
   };
@@ -345,7 +356,7 @@ export function ProfilesPage({
     >
       {!fullscreen && (
         <PageHeader
-          title="Профили конфигов"
+          title={t('profiles.title')}
           actions={
             <button
               type="button"
@@ -353,7 +364,7 @@ export function ProfilesPage({
               className={btnPrimaryCls}
             >
               <Plus className="h-3.5 w-3.5" />
-              Новый профиль
+              {t('profiles.newProfile')}
             </button>
           }
         />
@@ -361,8 +372,8 @@ export function ProfilesPage({
 
       {templates.length === 0 ? (
         <EmptyState
-          title="Профилей пока нет"
-          description="Создайте первый шаблон Raddyfile или JSON и назначьте его нодам."
+          title={t('profiles.emptyTitle')}
+          description={t('profiles.emptyDesc')}
           action={
             <button
               type="button"
@@ -370,7 +381,7 @@ export function ProfilesPage({
               className={btnPrimaryCls}
             >
               <Plus className="h-3.5 w-3.5" />
-              Новый профиль
+              {t('profiles.newProfile')}
             </button>
           }
         />
@@ -409,8 +420,8 @@ export function ProfilesPage({
                         )}
                       </div>
                       <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
-                        <span>{count} нод</span>
-                        <span>{formatRelativeTime(tpl.updated_at)}</span>
+                        <span>{t('profiles.nodesCount', { count })}</span>
+                        <span>{formatRelativeTime(tpl.updated_at, locale)}</span>
                       </div>
                     </div>
                   </button>
@@ -441,11 +452,15 @@ export function ProfilesPage({
                           data-visible={isDirty ? 'true' : 'false'}
                           className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
                         >
-                          Не сохранено
+                          {t('profiles.unsaved')}
                         </span>
                       </div>
                       <div className="mt-0.5 truncate text-[11px] text-[#7e8599]">
-                        {desc || `${attachedNodes.length} нод · обновлён ${formatRelativeTime(activeProfile.updated_at)}`}
+                        {desc ||
+                          t('profiles.updatedMeta', {
+                            count: attachedNodes.length,
+                            time: formatRelativeTime(activeProfile.updated_at, locale),
+                          })}
                       </div>
                     </div>
                   </div>
@@ -457,12 +472,12 @@ export function ProfilesPage({
                       className="inline-flex items-center gap-1.5 rounded-xl bg-white/[0.04] px-2.5 py-1.5 text-xs text-[#c8cdd8] transition-colors hover:bg-white/[0.08] hover:text-white"
                     >
                       <SlidersHorizontal className="h-3.5 w-3.5" />
-                      <span>Настройки</span>
+                      <span>{t('common.settings')}</span>
                     </button>
                     <IconBtn
                       size="sm"
                       danger
-                      title="Удалить профиль"
+                      title={t('profiles.deleteProfile')}
                       onClick={() => requestDeleteProfile(activeProfile)}
                       icon={<Trash2 className="h-3.5 w-3.5" />}
                     />
@@ -490,7 +505,7 @@ export function ProfilesPage({
                     <span className="truncate">{statusLine.text}</span>
                   </span>
                   <span className="hidden shrink-0 text-[#697084] sm:inline">
-                    Переменных: {detectedVars.length}
+                    {t('profiles.varsCount', { count: detectedVars.length })}
                   </span>
                 </div>
 
@@ -499,7 +514,7 @@ export function ProfilesPage({
                   <div className="flex flex-wrap items-center gap-2">
                     <IconBtn
                       size="sm"
-                      title={fullscreen ? 'Выйти из полноэкранного режима' : 'На весь экран'}
+                      title={fullscreen ? t('profiles.exitFullscreen') : t('profiles.fullscreen')}
                       onClick={() => setFullscreen((v) => !v)}
                       icon={
                         fullscreen ? (
@@ -514,8 +529,8 @@ export function ProfilesPage({
                       disabled={busy !== null || !onlineAttachedNode}
                       title={
                         onlineAttachedNode
-                          ? `Проверить конфиг на ${onlineAttachedNode.name}`
-                          : 'Привяжите онлайн-ноду для проверки'
+                          ? t('profiles.validateOnNodeTitle', { name: onlineAttachedNode.name })
+                          : t('profiles.attachOnlineHint')
                       }
                       onClick={() => void handleValidateOnNode()}
                       className={btnGhostCls}
@@ -525,11 +540,11 @@ export function ProfilesPage({
                       ) : (
                         <Play className="h-3.5 w-3.5" />
                       )}
-                      Проверить
+                      {t('profiles.validate')}
                     </button>
                     <button type="button" onClick={handleFormat} className={btnGhostCls}>
                       <Code2 className="h-3.5 w-3.5" />
-                      Формат
+                      {t('profiles.format')}
                     </button>
                   </div>
 
@@ -545,7 +560,7 @@ export function ProfilesPage({
                       ) : (
                         <Save className="h-3.5 w-3.5" />
                       )}
-                      Сохранить
+                      {t('common.save')}
                     </button>
                     <button
                       type="button"
@@ -571,19 +586,19 @@ export function ProfilesPage({
                   <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                        Переменные шаблона
+                        {t('profiles.templateVars')}
                       </span>
                       <button
                         type="button"
                         onClick={() => setSettingsDrawerOpen(true)}
                         className="text-[11px] text-indigo-300 hover:text-indigo-200"
                       >
-                        Изм.
+                        {t('common.edit')}
                       </button>
                     </div>
                     {detectedVars.length === 0 ? (
                       <p className="text-[11px] text-[#697084]">
-                        Используйте {'{{name}}'} в конфиге, чтобы задавать значения для каждой ноды.
+                        {t('profiles.varsPlaceholderHint')}
                       </p>
                     ) : (
                       <div className="flex flex-wrap gap-1.5">
@@ -593,7 +608,7 @@ export function ProfilesPage({
                             type="button"
                             onClick={() => {
                               void navigator.clipboard.writeText(`{{${v}}}`);
-                              notify('ok', `Скопировано {{${v}}}`);
+                              notify('ok', t('profiles.copiedVar', { name: v }));
                             }}
                             className="rounded-lg border border-indigo-400/20 bg-indigo-500/12 px-2 py-1 text-[11px] text-indigo-200 transition-colors hover:bg-indigo-500/20"
                           >
@@ -603,14 +618,14 @@ export function ProfilesPage({
                       </div>
                     )}
                     <p className="text-[11px] leading-relaxed text-[#697084]">
-                      Значения по умолчанию задаются в настройках профиля, переопределения — в ноде.
+                      {t('profiles.varsDefaultsNote')}
                     </p>
                   </div>
 
                   <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
                     <div className="flex items-center justify-between">
                       <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                        Ноды ({attachedNodes.length})
+                        {t('profiles.nodesCardTitle', { count: attachedNodes.length })}
                       </span>
                       {attachedNodes.length > 0 && (
                         <button
@@ -618,12 +633,12 @@ export function ProfilesPage({
                           onClick={() => setDeployOpen(true)}
                           className="text-[11px] text-indigo-300 hover:text-indigo-200"
                         >
-                          Деплой →
+                          {t('profiles.deployArrow')}
                         </button>
                       )}
                     </div>
                     {attachedNodes.length === 0 ? (
-                      <div className="text-xs text-[#697084]">Не назначен ни на одну ноду</div>
+                      <div className="text-xs text-[#697084]">{t('profiles.noAttachedNodes')}</div>
                     ) : (
                       <div className="space-y-1.5">
                         {attachedNodes.map((n) => {
@@ -652,7 +667,7 @@ export function ProfilesPage({
                   {files.length > 0 && (
                     <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
                       <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                        Файлы ({files.length})
+                        {t('profiles.filesCardTitle', { count: files.length })}
                       </div>
                       <div className="space-y-1.5">
                         {files.slice(0, 5).map((f) => {
@@ -663,9 +678,9 @@ export function ProfilesPage({
                               type="button"
                               onClick={() => {
                                 void navigator.clipboard.writeText(fullPath);
-                                notify('ok', `Скопирован путь ${fullPath}`);
+                                notify('ok', t('profiles.copiedPath', { path: fullPath }));
                               }}
-                              title="Нажмите, чтобы скопировать путь"
+                              title={t('profiles.copyPathTitle')}
                               className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.04] bg-[#12151c] px-3 py-2 text-left text-xs transition-colors hover:border-white/[0.1]"
                             >
                               <div className="min-w-0">
@@ -693,7 +708,7 @@ export function ProfilesPage({
         open={settingsDrawerOpen}
         onClose={() => setSettingsDrawerOpen(false)}
         widthClass="max-w-[460px]"
-        title="Настройки профиля"
+        title={t('profiles.settingsTitle')}
         subtitle={activeProfile?.name}
         footer={
           <>
@@ -702,7 +717,7 @@ export function ProfilesPage({
               onClick={() => setSettingsDrawerOpen(false)}
               className={btnGhostCls}
             >
-              Закрыть
+              {t('common.close')}
             </button>
             <button
               type="button"
@@ -713,7 +728,7 @@ export function ProfilesPage({
               }}
               className={btnPrimaryCls}
             >
-              Сохранить
+              {t('common.save')}
             </button>
           </>
         }
@@ -721,20 +736,26 @@ export function ProfilesPage({
         <div className="space-y-4">
           <div className="space-y-3">
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Название</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('profiles.fieldName')}
+              </label>
               <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Описание</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('profiles.fieldDesc')}
+              </label>
               <input
                 value={desc}
                 onChange={(e) => setDesc(e.target.value)}
-                placeholder="Краткая заметка"
+                placeholder={t('profiles.fieldDescPlaceholder')}
                 className={inputCls}
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Формат</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('profiles.fieldFormat')}
+              </label>
               <select
                 value={format}
                 onChange={(e) => setFormat(e.target.value as 'caddyfile' | 'json')}
@@ -748,20 +769,22 @@ export function ProfilesPage({
 
           <div className="space-y-2.5 border-t border-white/[0.06] pt-4">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#d1d5db]">Переменные по умолчанию</span>
+              <span className="text-xs font-medium text-[#d1d5db]">
+                {t('profiles.defaultVars')}
+              </span>
               <button
                 type="button"
                 onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
                 className="inline-flex items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200"
               >
                 <Plus className="h-3.5 w-3.5" />
-                Добавить
+                {t('common.add')}
               </button>
             </div>
             <VarsEditor
               rows={varsList}
               onChange={setVarsList}
-              emptyText="Значений по умолчанию нет."
+              emptyText={t('profiles.defaultVarsEmpty')}
             />
           </div>
         </div>
@@ -772,8 +795,8 @@ export function ProfilesPage({
         open={createDrawerOpen}
         onClose={() => setCreateDrawerOpen(false)}
         widthClass="max-w-[440px]"
-        title="Новый профиль конфига"
-        subtitle="Создать шаблон Raddyfile или JSON"
+        title={t('profiles.createTitle')}
+        subtitle={t('profiles.createSubtitle')}
         footer={
           <>
             <button
@@ -781,7 +804,7 @@ export function ProfilesPage({
               onClick={() => setCreateDrawerOpen(false)}
               className={btnGhostCls}
             >
-              Отмена
+              {t('common.cancel')}
             </button>
             <button
               type="submit"
@@ -790,14 +813,16 @@ export function ProfilesPage({
               className={btnPrimaryCls}
             >
               {busy === 'create' && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              Создать профиль
+              {t('profiles.createBtn')}
             </button>
           </>
         }
       >
         <form id="create-profile-form" onSubmit={handleCreate} className="space-y-3.5">
           <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">Название *</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">
+              {t('profiles.fieldNameReq')}
+            </label>
             <input
               placeholder="xhttp-edge-nginx"
               value={newName}
@@ -808,16 +833,20 @@ export function ProfilesPage({
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">Описание</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">
+              {t('profiles.fieldDesc')}
+            </label>
             <input
-              placeholder="Назначение профиля"
+              placeholder={t('profiles.newDescPlaceholder')}
               value={newDesc}
               onChange={(e) => setNewDesc(e.target.value)}
               className={inputCls}
             />
           </div>
           <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">Формат</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">
+              {t('profiles.fieldFormat')}
+            </label>
             <select
               value={newFormat}
               onChange={(e) => setNewFormat(e.target.value as 'caddyfile' | 'json')}

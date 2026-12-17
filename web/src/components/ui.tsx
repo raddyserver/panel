@@ -12,6 +12,7 @@ import {
   Sparkle,
   X,
 } from 'lucide-react';
+import { useI18n, type Locale, type TranslationKey } from '../i18n';
 
 /** Keeps an overlay mounted briefly while playing its close animation. */
 function usePresence(open: boolean, durationMs = 200) {
@@ -48,6 +49,7 @@ function useBodyScrollLock(locked: boolean) {
 
 /** Liquid stretch sliding pill indicator (A2) — direct DOM ref for silky 60fps in WebKit/Chrome. */
 export function useLiquidPill<T extends string>(activeKey: T) {
+  const { locale } = useI18n();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const pillRef = useRef<HTMLSpanElement | null>(null);
   const itemRefs = useRef<Partial<Record<T, HTMLButtonElement | null>>>({});
@@ -155,6 +157,13 @@ export function useLiquidPill<T extends string>(activeKey: T) {
     };
   }, [snapCurrent]);
 
+  // Re-measure active pill cleanly whenever locale switches button label widths
+  useLayoutEffect(() => {
+    if (prevRectRef.current) {
+      snapCurrent();
+    }
+  }, [locale, snapCurrent]);
+
   const registerItem = (key: T) => (el: HTMLButtonElement | null) => {
     itemRefs.current[key] = el;
   };
@@ -220,7 +229,23 @@ export function StatusDot({ status, glow = false }: { status: string; glow?: boo
   );
 }
 
+export function LangSwitcher() {
+  const { locale, toggleLocale, t } = useI18n();
+  return (
+    <button
+      type="button"
+      onClick={toggleLocale}
+      title={t('nav.switchLang')}
+      className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs font-medium text-[#98a0b4] transition-colors hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white"
+    >
+      <Globe className="h-3.5 w-3.5 text-[#7e8599]" />
+      <span>{locale.toUpperCase()}</span>
+    </button>
+  );
+}
+
 export function StatusBadge({ status, label }: { status: string; label?: string }) {
+  const { t } = useI18n();
   const styles: Record<string, string> = {
     online: 'bg-emerald-500/12 text-emerald-300 border-emerald-400/20',
     applied: 'bg-emerald-500/12 text-emerald-300 border-emerald-400/20',
@@ -233,16 +258,17 @@ export function StatusBadge({ status, label }: { status: string; label?: string 
     failed: 'bg-rose-500/14 text-rose-300 border-rose-400/25',
     unknown: 'bg-white/[0.05] text-[#98a0b4] border-white/[0.08]',
   };
-  const labels: Record<string, string> = {
-    online: 'Онлайн',
-    offline: 'Офлайн',
-    degraded: 'Проблема',
-    unknown: 'Неизвестно',
-    applied: 'Применено',
-    failed: 'Ошибка',
-    pending: 'Ожидание',
-    rolled_back: 'Откат',
+  const statusKeys: Record<string, TranslationKey> = {
+    online: 'status.online',
+    offline: 'status.offline',
+    degraded: 'status.degraded',
+    unknown: 'status.unknown',
+    applied: 'status.applied',
+    failed: 'status.failed',
+    pending: 'status.pending',
+    rolled_back: 'status.rolled_back',
   };
+  const resolvedLabel = label ?? (statusKeys[status] ? t(statusKeys[status]) : status.replace('_', ' '));
   return (
     <span
       className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium ${
@@ -250,7 +276,7 @@ export function StatusBadge({ status, label }: { status: string; label?: string 
       }`}
     >
       <StatusDot status={status} />
-      {label ?? labels[status] ?? status.replace('_', ' ')}
+      {resolvedLabel}
     </span>
   );
 }
@@ -540,6 +566,7 @@ export function Modal({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const { rendered, visible } = usePresence(open, 170);
   useBodyScrollLock(rendered);
 
@@ -590,7 +617,7 @@ export function Modal({
             <button
               type="button"
               onClick={onClose}
-              aria-label="Закрыть"
+              aria-label={t('common.close')}
               className="shrink-0 rounded-xl bg-white/[0.04] p-2 text-[#9ca3b5] transition-colors hover:bg-white/[0.09] hover:text-white"
             >
               <X className="h-4 w-4" />
@@ -639,6 +666,7 @@ export function Drawer({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const { t } = useI18n();
   const { rendered, visible } = usePresence(open, 240);
   useBodyScrollLock(rendered);
 
@@ -692,7 +720,7 @@ export function Drawer({
               <button
                 type="button"
                 onClick={onClose}
-                aria-label="Закрыть"
+                aria-label={t('common.close')}
                 className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white"
               >
                 <X className="h-4 w-4" />
@@ -730,6 +758,7 @@ export function ConfirmDialog({
   options: ConfirmOptions | null;
   onClose: () => void;
 }) {
+  const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const lastOptionsRef = useRef<ConfirmOptions | null>(null);
   if (options) lastOptionsRef.current = options;
@@ -758,7 +787,7 @@ export function ConfirmDialog({
       footer={
         <>
           <button type="button" disabled={busy} onClick={onClose} className={btnGhostCls}>
-            Отмена
+            {t('common.cancel')}
           </button>
           <button
             type="button"
@@ -767,7 +796,7 @@ export function ConfirmDialog({
             className={active?.danger ? btnDangerCls : btnPrimaryCls}
           >
             {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-            {active?.confirmLabel ?? 'Подтвердить'}
+            {active?.confirmLabel ?? t('common.confirm')}
           </button>
         </>
       }
@@ -786,6 +815,7 @@ export function CopyBox({
   value: string;
   onCopy?: () => void;
 }) {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const copy = () => {
     void navigator.clipboard.writeText(value);
@@ -796,14 +826,16 @@ export function CopyBox({
   return (
     <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#101319]">
       <div className="flex items-center justify-between border-b border-white/[0.05] px-4 py-2.5">
-        <span className="text-[11px] font-medium text-[#8b93a7]">{label ?? 'Фрагмент'}</span>
+        <span className="text-[11px] font-medium text-[#8b93a7]">
+          {label ?? t('common.snippet')}
+        </span>
         <button
           type="button"
           onClick={copy}
           className="inline-flex items-center gap-1.5 rounded-lg bg-white/[0.05] px-2.5 py-1 text-[11px] font-medium text-[#d1d5db] transition-colors hover:bg-white/[0.1] hover:text-white"
         >
           {copied ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-          {copied ? 'Скопировано' : 'Копировать'}
+          {copied ? t('common.copied') : t('common.copy')}
         </button>
       </div>
       <pre className="code-font max-h-56 overflow-auto p-4 text-[11.5px] leading-relaxed text-[#c8cdd8]">
@@ -831,19 +863,31 @@ export function EmptyState({
   );
 }
 
-export function formatUptime(secs?: number): string {
+export function formatUptime(secs?: number, locale: Locale = 'ru'): string {
   if (!secs || secs <= 0) return '—';
   const d = Math.floor(secs / 86400);
   const h = Math.floor((secs % 86400) / 3600);
   const m = Math.floor((secs % 3600) / 60);
+  if (locale === 'en') {
+    if (d > 0) return `${d}d ${h}h`;
+    if (h > 0) return `${h}h ${m}m`;
+    return `${Math.max(1, m)}m`;
+  }
   if (d > 0) return `${d}д ${h}ч`;
   if (h > 0) return `${h}ч ${m}м`;
   return `${Math.max(1, m)}м`;
 }
 
-export function formatRelativeTime(iso: string | null): string {
-  if (!iso) return 'никогда';
+export function formatRelativeTime(iso: string | null, locale: Locale = 'ru'): string {
+  if (!iso) return locale === 'en' ? 'never' : 'никогда';
   const diff = Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 1000));
+  if (locale === 'en') {
+    if (diff < 10) return 'just now';
+    if (diff < 60) return `${diff}s ago`;
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    return `${Math.floor(diff / 86400)}d ago`;
+  }
   if (diff < 10) return 'только что';
   if (diff < 60) return `${diff}с назад`;
   if (diff < 3600) return `${Math.floor(diff / 60)}м назад`;
@@ -913,18 +957,22 @@ export function regionFlag(region?: string): string {
 export function RegionSelect({
   value,
   onChange,
-  placeholder = 'Выберите страну',
+  placeholder,
 }: {
   value: string;
   onChange: (code: string) => void;
   placeholder?: string;
 }) {
+  const { locale, t } = useI18n();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [pos, setPos] = useState<{ top: number; left: number; width: number; up: boolean } | null>(
     null,
   );
+
+  const resolvedPlaceholder = placeholder ?? t('region.placeholder');
+  const countryName = (c: CountryOption) => (locale === 'en' ? c.en : c.name);
 
   const normalized = value.trim().toUpperCase();
   const selected = COUNTRY_BY_CODE.get(normalized === 'UK' ? 'GB' : normalized) ?? null;
@@ -991,7 +1039,7 @@ export function RegionSelect({
           {selected ? (
             <>
               <span className="text-sm leading-none">{selected.flag}</span>
-              <span className="truncate text-[#f3f4f6]">{selected.name}</span>
+              <span className="truncate text-[#f3f4f6]">{countryName(selected)}</span>
             </>
           ) : value.trim() ? (
             <>
@@ -1001,7 +1049,7 @@ export function RegionSelect({
           ) : (
             <>
               <Globe className="h-3.5 w-3.5 shrink-0 text-[#5c6378]" />
-              <span className="truncate text-[#62697d]">{placeholder}</span>
+              <span className="truncate text-[#62697d]">{resolvedPlaceholder}</span>
             </>
           )}
         </span>
@@ -1031,7 +1079,7 @@ export function RegionSelect({
                 <input
                   value={query}
                   onChange={(e) => setQuery(e.target.value)}
-                  placeholder="Поиск страны..."
+                  placeholder={t('region.search')}
                   autoFocus
                   className="w-full bg-transparent text-xs text-white placeholder:text-[#62697d] focus:outline-none"
                 />
@@ -1048,7 +1096,9 @@ export function RegionSelect({
 
               <div className="max-h-56 overflow-y-auto p-1.5">
                 {filtered.length === 0 ? (
-                  <div className="px-3 py-4 text-center text-xs text-[#697084]">Не найдено</div>
+                  <div className="px-3 py-4 text-center text-xs text-[#697084]">
+                    {t('common.notFound')}
+                  </div>
                 ) : (
                   filtered.map((c) => {
                     const active = selected?.code === c.code;
@@ -1068,7 +1118,7 @@ export function RegionSelect({
                       >
                         <span className="flex min-w-0 items-center gap-2.5">
                           <span className="text-sm leading-none">{c.flag}</span>
-                          <span className="truncate">{c.name}</span>
+                          <span className="truncate">{countryName(c)}</span>
                         </span>
                         <span className="flex shrink-0 items-center gap-2">
                           <span className="text-[10.5px] text-[#697084]">{c.code}</span>
@@ -1091,7 +1141,7 @@ export function RegionSelect({
                       className="flex w-full items-center gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs text-[#8b93a7] transition-colors hover:bg-white/[0.06] hover:text-white"
                     >
                       <X className="h-3.5 w-3.5" />
-                      <span>Очистить регион</span>
+                      <span>{t('region.clear')}</span>
                     </button>
                   </>
                 )}
@@ -1144,16 +1194,17 @@ export function ProfileIcon({
 export function VarsEditor({
   rows,
   onChange,
-  emptyText = 'Переменных пока нет.',
+  emptyText,
 }: {
   rows: Array<{ key: string; value: string }>;
   onChange: (next: Array<{ key: string; value: string }>) => void;
   emptyText?: string;
 }) {
+  const { t } = useI18n();
   if (rows.length === 0) {
     return (
       <div className="rounded-xl border border-dashed border-white/[0.07] px-4 py-4 text-center text-[11px] text-[#697084]">
-        {emptyText}
+        {emptyText ?? t('vars.empty')}
       </div>
     );
   }
@@ -1161,8 +1212,8 @@ export function VarsEditor({
   return (
     <div className="overflow-hidden rounded-xl border border-white/[0.07] bg-[#0e1118]">
       <div className="grid grid-cols-[minmax(110px,38%)_1fr_34px] border-b border-white/[0.05] bg-white/[0.02] text-[10.5px] font-medium text-[#697084]">
-        <div className="border-r border-white/[0.05] px-3 py-1.5">Ключ</div>
-        <div className="px-3 py-1.5">Значение</div>
+        <div className="border-r border-white/[0.05] px-3 py-1.5">{t('vars.keyHeader')}</div>
+        <div className="px-3 py-1.5">{t('vars.valueHeader')}</div>
         <div />
       </div>
 
@@ -1173,7 +1224,7 @@ export function VarsEditor({
             className="group grid grid-cols-[minmax(110px,38%)_1fr_34px] items-center transition-colors focus-within:bg-indigo-500/[0.04]"
           >
             <input
-              placeholder="имя_ключа"
+              placeholder={t('vars.keyPlaceholder')}
               value={row.key}
               onChange={(e) =>
                 onChange(rows.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))
@@ -1181,7 +1232,7 @@ export function VarsEditor({
               className="w-full min-w-0 border-r border-white/[0.05] bg-transparent px-3 py-2 text-xs font-medium text-indigo-200 placeholder:text-[#4e5568] focus:outline-none"
             />
             <input
-              placeholder="значение"
+              placeholder={t('vars.valuePlaceholder')}
               value={row.value}
               onChange={(e) =>
                 onChange(rows.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))
@@ -1190,7 +1241,7 @@ export function VarsEditor({
             />
             <button
               type="button"
-              title="Удалить переменную"
+              title={t('vars.deleteTitle')}
               onClick={() => onChange(rows.filter((_, i) => i !== idx))}
               className="flex h-full items-center justify-center text-[#5c6378] opacity-60 transition-all hover:text-rose-300 group-hover:opacity-100"
             >

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ArrowLeft, CheckCircle2, Loader2, Plus, RefreshCw } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
+import { useI18n } from '../../i18n';
 import {
   CopyBox,
   Drawer,
@@ -25,6 +26,7 @@ export function CreateNodeModal({
   onCreated: () => Promise<void>;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { t } = useI18n();
   const [step, setStep] = useState<1 | 2>(1);
   const [name, setName] = useState('');
   const [region, setRegion] = useState('');
@@ -100,7 +102,7 @@ export function CreateNodeModal({
       setIssuedEnv(res.agent_env_snippet);
       setStep(2);
       await onCreated();
-      notify('ok', `Нода «${res.node.name}» создана`);
+      notify('ok', t('createNode.createdToast', { name: res.node.name }));
     } catch (e) {
       notify('err', (e as Error).message);
     } finally {
@@ -115,13 +117,16 @@ export function CreateNodeModal({
       open={open}
       onClose={onClose}
       widthClass="max-w-[480px]"
-      title="Добавить ноду"
-      subtitle={`Шаг ${step} из 2 · ${step === 1 ? 'Параметры сервера и профиль' : 'Подключение raddy-agent'}`}
+      title={t('createNode.title')}
+      subtitle={t('createNode.stepSubtitle', {
+        step,
+        desc: step === 1 ? t('createNode.step1Desc') : t('createNode.step2Desc'),
+      })}
       footer={
         step === 1 ? (
           <>
             <button type="button" onClick={onClose} className={btnGhostCls}>
-              Отмена
+              {t('common.cancel')}
             </button>
             <button
               type="button"
@@ -130,7 +135,7 @@ export function CreateNodeModal({
               className={btnPrimaryCls}
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {busy ? 'Создание...' : 'Создать и получить ключ →'}
+              {busy ? t('createNode.creating') : t('createNode.createAndGetKey')}
             </button>
           </>
         ) : (
@@ -143,16 +148,16 @@ export function CreateNodeModal({
                 className={btnGhostCls}
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${checking ? 'animate-spin' : ''}`} />
-                Проверить сейчас
+                {t('createNode.checkNow')}
               </button>
             ) : (
               <button type="button" onClick={() => setStep(1)} className={btnGhostCls}>
                 <ArrowLeft className="h-3.5 w-3.5" />
-                Назад
+                {t('common.back')}
               </button>
             )}
             <button type="button" onClick={onClose} className={btnPrimaryCls}>
-              Готово
+              {t('common.done')}
             </button>
           </>
         )
@@ -162,7 +167,9 @@ export function CreateNodeModal({
         <div className="animate-page-enter space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Имя ноды *</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('createNode.nameLabel')}
+              </label>
               <input
                 placeholder="de-edge-1"
                 value={name}
@@ -172,14 +179,18 @@ export function CreateNodeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Страна / Регион</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('createNode.regionLabel')}
+              </label>
               <RegionSelect value={region} onChange={setRegion} />
             </div>
           </div>
 
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
-              <label className="mb-1 block text-[11px] text-[#838a9c]">IP или домен *</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('createNode.hostLabel')}
+              </label>
               <input
                 placeholder="203.0.113.10"
                 value={host}
@@ -188,7 +199,9 @@ export function CreateNodeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Порт агента</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('createNode.portLabel')}
+              </label>
               <input
                 type="number"
                 value={port}
@@ -199,13 +212,15 @@ export function CreateNodeModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">Профиль конфига</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">
+              {t('createNode.profileLabel')}
+            </label>
             <select
               value={templateId}
               onChange={(e) => {
                 const nextId = e.target.value;
                 setTemplateId(nextId);
-                const tpl = templates.find((t) => t.id === nextId);
+                const tpl = templates.find((item) => item.id === nextId);
                 if (tpl) {
                   setVarsList(
                     Object.entries(tpl.default_vars ?? {}).map(([k, v]) => ({
@@ -217,10 +232,10 @@ export function CreateNodeModal({
               }}
               className={inputCls}
             >
-              <option value="">Без профиля (назначить позже)</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.format === 'caddyfile' ? 'Raddyfile' : 'JSON'})
+              <option value="">{t('createNode.noProfileLater')}</option>
+              {templates.map((tpl) => (
+                <option key={tpl.id} value={tpl.id}>
+                  {tpl.name} ({tpl.format === 'caddyfile' ? 'Raddyfile' : 'JSON'})
                 </option>
               ))}
             </select>
@@ -228,14 +243,14 @@ export function CreateNodeModal({
 
           <div className="space-y-2 border-t border-white/[0.06] pt-4">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#838a9c]">Переменные ноды (необязательно)</span>
+              <span className="text-[11px] text-[#838a9c]">{t('createNode.varsLabel')}</span>
               <button
                 type="button"
                 onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
                 className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
               >
                 <Plus className="h-3 w-3" />
-                Добавить
+                {t('common.add')}
               </button>
             </div>
             {varsList.length > 0 && (
@@ -255,22 +270,28 @@ export function CreateNodeModal({
                 )}
                 <span className="text-[#eceef2]">
                   {createdNode.status === 'online'
-                    ? `Агент подключён (${createdNode.raddy_version ?? 'raddy'})`
-                    : `Ожидание ответа агента (${createdNode.host}:${createdNode.agent_port})...`}
+                    ? t('createNode.agentConnected', {
+                        version: createdNode.raddy_version ?? 'raddy',
+                      })
+                    : t('createNode.agentWaiting', {
+                        host: createdNode.host,
+                        port: createdNode.agent_port,
+                      })}
                 </span>
               </div>
               <StatusBadge status={createdNode.status} />
             </div>
 
             <CopyBox
-              label="/etc/raddy/agent.env (показывается один раз)"
+              label={t('createNode.envLabel')}
               value={issuedEnv}
-              onCopy={() => notify('ok', 'Скопирован agent.env')}
+              onCopy={() => notify('ok', t('createNode.envCopied'))}
             />
 
             <p className="text-xs leading-relaxed text-[#7e8599]">
-              Сохраните файл в <span className="text-[#d1d5db]">/etc/raddy/agent.env</span> (права
-              0600) и запустите{' '}
+              {t('createNode.envInstructionsPre')}{' '}
+              <span className="text-[#d1d5db]">/etc/raddy/agent.env</span>{' '}
+              {t('createNode.envInstructionsMid')}{' '}
               <span className="text-[#d1d5db]">systemctl enable --now raddy-agent</span>.
             </p>
           </div>

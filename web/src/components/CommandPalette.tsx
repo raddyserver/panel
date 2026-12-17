@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server } from 'lucide-react';
 import type { ManagedFileRow, NodeRow, TemplateRow } from '../api';
+import { useI18n } from '../i18n';
 import type { NavRoute } from './TopNav';
 import { StatusDot } from './ui';
 
@@ -35,6 +36,7 @@ export function CommandPalette({
   onOpenProfile: (profileId: string) => void;
   onOpenFile: (fileId: string) => void;
 }) {
+  const { t } = useI18n();
   const [query, setQuery] = useState('');
   const [selected, setSelected] = useState(0);
 
@@ -42,33 +44,33 @@ export function CommandPalette({
     const pages: CommandItem[] = [
       {
         id: 'nav-home',
-        group: 'Разделы',
-        label: 'Обзор',
-        sub: 'Сводка кластера',
+        group: t('palette.groupPages'),
+        label: t('nav.home'),
+        sub: t('palette.homeSub'),
         icon: <Home className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('home'),
       },
       {
         id: 'nav-nodes',
-        group: 'Разделы',
-        label: 'Ноды',
-        sub: `${nodes.length} серверов`,
+        group: t('palette.groupPages'),
+        label: t('nav.nodes'),
+        sub: t('palette.nodesSub', { count: nodes.length }),
         icon: <Server className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('nodes'),
       },
       {
         id: 'nav-profiles',
-        group: 'Разделы',
-        label: 'Профили',
-        sub: `${templates.length} профилей`,
+        group: t('palette.groupPages'),
+        label: t('nav.profiles'),
+        sub: t('palette.profilesSub', { count: templates.length }),
         icon: <FileCode2 className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('profiles'),
       },
       {
         id: 'nav-files',
-        group: 'Разделы',
-        label: 'Файлы',
-        sub: `${files.length} файлов`,
+        group: t('palette.groupPages'),
+        label: t('nav.files'),
+        sub: t('palette.filesSub', { count: files.length }),
         icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('files'),
       },
@@ -76,25 +78,25 @@ export function CommandPalette({
 
     const nodeItems: CommandItem[] = nodes.map((n) => ({
       id: `node-${n.id}`,
-      group: 'Ноды',
+      group: t('nav.nodes'),
       label: n.name,
       sub: `${n.host}:${n.agent_port}${n.region ? ` · ${n.region}` : ''}`,
       icon: <StatusDot status={n.status} />,
       run: () => onOpenNode(n.id),
     }));
 
-    const profileItems: CommandItem[] = templates.map((t) => ({
-      id: `profile-${t.id}`,
-      group: 'Профили',
-      label: t.name,
-      sub: t.format === 'json' ? 'raddy.json' : 'Raddyfile',
+    const profileItems: CommandItem[] = templates.map((tpl) => ({
+      id: `profile-${tpl.id}`,
+      group: t('nav.profiles'),
+      label: tpl.name,
+      sub: tpl.format === 'json' ? 'raddy.json' : 'Raddyfile',
       icon: <FileCode2 className="h-3.5 w-3.5 text-[#7e8599]" />,
-      run: () => onOpenProfile(t.id),
+      run: () => onOpenProfile(tpl.id),
     }));
 
     const fileItems: CommandItem[] = files.map((f) => ({
       id: `file-${f.id}`,
-      group: 'Файлы',
+      group: t('nav.files'),
       label: f.name,
       sub: `managed/${f.rel_path}`,
       icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
@@ -110,7 +112,7 @@ export function CommandPalette({
         (item.sub?.toLowerCase().includes(q) ?? false) ||
         item.group.toLowerCase().includes(q),
     );
-  }, [nodes, templates, files, query, onNavigate, onOpenNode, onOpenProfile, onOpenFile]);
+  }, [nodes, templates, files, query, onNavigate, onOpenNode, onOpenProfile, onOpenFile, t]);
 
   useEffect(() => {
     if (open) {
@@ -160,7 +162,7 @@ export function CommandPalette({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Перейти к ноде, профилю, файлу или разделу..."
+            placeholder={t('palette.placeholder')}
             autoFocus
             className="w-full bg-transparent text-xs text-white placeholder:text-[#6f7688] focus:outline-none"
           />
@@ -171,7 +173,9 @@ export function CommandPalette({
 
         <div className="max-h-80 overflow-y-auto p-1.5">
           {items.length === 0 ? (
-            <div className="py-8 text-center text-xs text-[#6f7688]">Ничего не найдено</div>
+            <div className="py-8 text-center text-xs text-[#6f7688]">
+              {t('common.nothingFound')}
+            </div>
           ) : (
             items.map((item, idx) => {
               const active = idx === selected;

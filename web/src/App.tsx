@@ -11,6 +11,7 @@ import {
 import { CommandPalette } from './components/CommandPalette';
 import { TopNav, type NavRoute } from './components/TopNav';
 import { ConfirmDialog, type ConfirmOptions } from './components/ui';
+import { useI18n } from './i18n';
 import { AuthScreen } from './pages/AuthScreen';
 import { FilesPage } from './pages/FilesPage';
 import { HomePage } from './pages/HomePage';
@@ -34,6 +35,7 @@ function buildHash(route: NavRoute, profileId: string | null): string {
 }
 
 export default function App() {
+  const { t } = useI18n();
   const initial = parseHash();
   const [auth, setAuth] = useState<AuthStatus | null>(null);
   const [route, setRoute] = useState<NavRoute>(initial.route);
@@ -159,7 +161,7 @@ export default function App() {
   if (!auth) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#111318] text-xs text-[#7e8599]">
-        Загрузка...
+        {t('common.loading')}
       </div>
     );
   }

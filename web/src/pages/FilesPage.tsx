@@ -14,13 +14,14 @@ import {
   inputCls,
   type ConfirmOptions,
 } from '../components/ui';
+import { useI18n, type TranslationKey } from '../i18n';
 
-const KIND_LABELS: Record<ManagedFileRow['kind'], string> = {
-  cidr_list: 'Списки IP',
-  waf_rules: 'Правила WAF',
-  tls_cert: 'Сертификат',
-  tls_key: 'Ключ TLS',
-  snippet: 'Фрагмент',
+const KIND_KEYS: Record<ManagedFileRow['kind'], TranslationKey> = {
+  cidr_list: 'files.kind.cidr_list',
+  waf_rules: 'files.kind.waf_rules',
+  tls_cert: 'files.kind.tls_cert',
+  tls_key: 'files.kind.tls_key',
+  snippet: 'files.kind.snippet',
 };
 
 export function FilesPage({
@@ -38,6 +39,7 @@ export function FilesPage({
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { locale, t } = useI18n();
   const [kindFilter, setKindFilter] = useState<string>('all');
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<ManagedFileRow | null>(null);
@@ -109,7 +111,7 @@ export function FilesPage({
   const save = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!content.trim()) {
-      notify('err', 'Содержимое файла не может быть пустым');
+      notify('err', t('files.emptyContentErr'));
       return;
     }
     setBusy(true);
@@ -123,10 +125,10 @@ export function FilesPage({
       };
       if (editing) {
         await api.updateFile(editing.id, payload);
-        notify('ok', `Обновлён файл «${payload.name}»`);
+        notify('ok', t('files.updatedToast', { name: payload.name }));
       } else {
         await api.createFile(payload);
-        notify('ok', `Создан файл «${payload.name}»`);
+        notify('ok', t('files.createdToast', { name: payload.name }));
       }
       setDrawerOpen(false);
       await onRefresh();
@@ -139,15 +141,15 @@ export function FilesPage({
 
   const requestDelete = (f: ManagedFileRow) => {
     onConfirm({
-      title: `Удалить файл «${f.name}»?`,
-      description: `managed/${f.rel_path} будет удалён из панели и отвязан от нод.`,
-      confirmLabel: 'Удалить',
+      title: t('files.deleteTitle', { name: f.name }),
+      description: t('files.deleteDesc', { path: f.rel_path }),
+      confirmLabel: t('common.delete'),
       danger: true,
       onConfirm: async () => {
         await api.deleteFile(f.id);
         setDrawerOpen(false);
         await onRefresh();
-        notify('ok', `Удалён файл «${f.name}»`);
+        notify('ok', t('files.deletedToast', { name: f.name }));
       },
     });
   };
@@ -155,11 +157,11 @@ export function FilesPage({
   return (
     <div className="animate-page-enter space-y-5">
       <PageHeader
-        title="Файлы"
+        title={t('files.title')}
         actions={
           <button type="button" onClick={openCreate} className={btnPrimaryCls}>
             <Plus className="h-3.5 w-3.5" />
-            Добавить файл
+            {t('files.addFile')}
           </button>
         }
       />
@@ -180,12 +182,8 @@ export function FilesPage({
             <CloudUpload className="h-4 w-4" />
           </span>
           <div>
-            <div className="font-medium text-[#eceef2]">
-              Перетащите файл сюда или нажмите для загрузки
-            </div>
-            <div className="mt-0.5 text-[11px] text-[#6f7688]">
-              Файлы доставляются агентом рядом с Raddyfile при деплое
-            </div>
+            <div className="font-medium text-[#eceef2]">{t('files.dropTitle')}</div>
+            <div className="mt-0.5 text-[11px] text-[#6f7688]">{t('files.dropSub')}</div>
           </div>
         </div>
         <input
@@ -218,7 +216,7 @@ export function FilesPage({
                       : 'border-white/[0.06] bg-[#171a21] text-[#8b93a7] hover:text-white'
                   }`}
                 >
-                  <span>{k === 'all' ? 'Все' : KIND_LABELS[k]}</span>
+                  <span>{k === 'all' ? t('common.all') : t(KIND_KEYS[k])}</span>
                   <span className="text-[11px] opacity-70 tabular-nums">{count}</span>
                 </button>
               );
@@ -229,12 +227,12 @@ export function FilesPage({
 
       {filtered.length === 0 ? (
         <EmptyState
-          title="Файлов пока нет"
-          description="Добавьте списки CIDR, правила WAF, сертификаты или фрагменты для доставки на ноды."
+          title={t('files.emptyTitle')}
+          description={t('files.emptyDesc')}
           action={
             <button type="button" onClick={openCreate} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" />
-              Добавить файл
+              {t('files.addFile')}
             </button>
           }
         />
@@ -243,11 +241,11 @@ export function FilesPage({
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-white/[0.06] text-[10.5px] uppercase tracking-wider text-[#6f768a]">
-                <th className="px-4 py-3 font-medium">Файл</th>
-                <th className="px-4 py-3 font-medium">Путь на ноде</th>
-                <th className="px-4 py-3 text-right font-medium">Размер</th>
-                <th className="px-4 py-3 text-right font-medium">Права</th>
-                <th className="px-4 py-3 text-right font-medium">Обновлён</th>
+                <th className="px-4 py-3 font-medium">{t('files.colFile')}</th>
+                <th className="px-4 py-3 font-medium">{t('files.colPath')}</th>
+                <th className="px-4 py-3 text-right font-medium">{t('files.colSize')}</th>
+                <th className="px-4 py-3 text-right font-medium">{t('files.colMode')}</th>
+                <th className="px-4 py-3 text-right font-medium">{t('files.colUpdated')}</th>
                 <th className="px-4 py-3 text-right font-medium" />
               </tr>
             </thead>
@@ -268,36 +266,36 @@ export function FilesPage({
                       <div>
                         <div className="font-medium text-[#f3f4f6]">{f.name}</div>
                         <div className="mt-0.5 text-[11px] text-[#697084]">
-                          {KIND_LABELS[f.kind] ?? f.kind}
+                          {KIND_KEYS[f.kind] ? t(KIND_KEYS[f.kind]) : f.kind}
                         </div>
                       </div>
                     </div>
                   </td>
                   <td className="px-4 py-3.5 text-[#98a0b4]">managed/{f.rel_path}</td>
                   <td className="px-4 py-3.5 text-right text-[#c8cdd8]">
-                    {f.is_secret ? 'скрыт' : formatBytes(new Blob([f.content]).size)}
+                    {f.is_secret ? t('files.hidden') : formatBytes(new Blob([f.content]).size)}
                   </td>
                   <td className="px-4 py-3.5 text-right text-[#7e8599]">
                     {f.is_secret ? '0600' : '0644'}
                   </td>
                   <td className="px-4 py-3.5 text-right text-[#7e8599]">
-                    {formatRelativeTime(f.updated_at)}
+                    {formatRelativeTime(f.updated_at, locale)}
                   </td>
                   <td className="px-4 py-3.5 text-right" onClick={(e) => e.stopPropagation()}>
                     <div className="inline-flex items-center gap-1">
                       <IconBtn
                         size="sm"
-                        title="Копировать путь"
+                        title={t('files.copyPath')}
                         onClick={() => {
                           void navigator.clipboard.writeText(`managed/${f.rel_path}`);
-                          notify('ok', `Скопирован путь managed/${f.rel_path}`);
+                          notify('ok', t('profiles.copiedPath', { path: `managed/${f.rel_path}` }));
                         }}
                         icon={<Copy className="h-3.5 w-3.5" />}
                       />
                       <IconBtn
                         size="sm"
                         danger
-                        title="Удалить файл"
+                        title={t('files.deleteFile')}
                         onClick={() => requestDelete(f)}
                         icon={<Trash2 className="h-3.5 w-3.5" />}
                       />
@@ -314,19 +312,19 @@ export function FilesPage({
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         widthClass="max-w-[540px]"
-        title={editing ? editing.name : 'Новый файл'}
-        subtitle={editing ? `managed/${editing.rel_path}` : 'Синхронизируется в managed/<path>'}
+        title={editing ? editing.name : t('files.newFileTitle')}
+        subtitle={editing ? `managed/${editing.rel_path}` : t('files.newFileSub')}
         footer={
           <>
             <button type="button" onClick={() => setDrawerOpen(false)} className={btnGhostCls}>
-              Отмена
+              {t('common.cancel')}
             </button>
             <div className="flex items-center gap-2">
               {editing && (
                 <IconBtn
                   size="sm"
                   danger
-                  title="Удалить файл"
+                  title={t('files.deleteFile')}
                   onClick={() => requestDelete(editing)}
                   icon={<Trash2 className="h-3.5 w-3.5" />}
                 />
@@ -342,7 +340,7 @@ export function FilesPage({
                 ) : (
                   <Save className="h-3.5 w-3.5" />
                 )}
-                Сохранить
+                {t('common.save')}
               </button>
             </div>
           </>
@@ -351,16 +349,16 @@ export function FilesPage({
         <form id="file-drawer-form" onSubmit={save} className="space-y-4">
           <div className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-[#12151c] px-4 py-3">
             <div>
-              <div className="text-xs font-medium text-[#eceef2]">Секретный файл (0600)</div>
-              <div className="text-[11px] text-[#6f7688]">
-                Ограниченные права на ноде и скрытие содержимого в интерфейсе
-              </div>
+              <div className="text-xs font-medium text-[#eceef2]">{t('files.secretTitle')}</div>
+              <div className="text-[11px] text-[#6f7688]">{t('files.secretDesc')}</div>
             </div>
             <ToggleSwitch checked={isSecret} onChange={setIsSecret} />
           </div>
 
           <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">Название *</label>
+            <label className="mb-1 block text-[11px] text-[#838a9c]">
+              {t('profiles.fieldNameReq')}
+            </label>
             <input
               placeholder="ru-mobile.cidr"
               value={name}
@@ -372,7 +370,9 @@ export function FilesPage({
 
           <div className="grid grid-cols-3 gap-3">
             <div className="col-span-2">
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Относительный путь *</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('files.relPathLabel')}
+              </label>
               <input
                 placeholder="cidrs/ru-mobile.cidr"
                 value={relPath}
@@ -382,24 +382,26 @@ export function FilesPage({
               />
             </div>
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">Тип</label>
+              <label className="mb-1 block text-[11px] text-[#838a9c]">
+                {t('files.typeLabel')}
+              </label>
               <select
                 value={kind}
                 onChange={(e) => setKind(e.target.value as ManagedFileRow['kind'])}
                 className={inputCls}
               >
-                <option value="cidr_list">Списки IP</option>
-                <option value="waf_rules">Правила WAF</option>
-                <option value="tls_cert">Сертификат</option>
-                <option value="tls_key">Ключ TLS</option>
-                <option value="snippet">Фрагмент</option>
+                <option value="cidr_list">{t('files.kind.cidr_list')}</option>
+                <option value="waf_rules">{t('files.kind.waf_rules')}</option>
+                <option value="tls_cert">{t('files.kind.tls_cert')}</option>
+                <option value="tls_key">{t('files.kind.tls_key')}</option>
+                <option value="snippet">{t('files.kind.snippet')}</option>
               </select>
             </div>
           </div>
 
           <div>
             <label className="mb-1 block text-[11px] text-[#838a9c]">
-              Содержимое {editing?.is_secret && '(введите новое значение для замены)'}
+              {t('files.contentLabel')} {editing?.is_secret && t('files.secretReplaceHint')}
             </label>
             <div className="overflow-hidden rounded-xl border border-white/[0.06]">
               <CodeEditor

@@ -1,6 +1,7 @@
 import { useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Upload, XCircle } from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
+import { useI18n } from '../../i18n';
 import { Drawer, StatusBadge, StatusDot, btnGhostCls, btnPrimaryCls, regionFlag } from '../ui';
 
 export function ActiveNodesModal({
@@ -16,6 +17,7 @@ export function ActiveNodesModal({
   onDeployed: () => Promise<void>;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { t } = useI18n();
   const lastProfileRef = useRef<TemplateRow | null>(null);
   if (profile) lastProfileRef.current = profile;
   const active = profile ?? lastProfileRef.current;
@@ -37,7 +39,10 @@ export function ActiveNodesModal({
       const failed = res.results.filter((r) => !r.outcome.ok).length;
       notify(
         failed === 0 ? 'ok' : 'err',
-        `Задеплоено на ${res.deployed} нод${failed ? `, ошибок: ${failed}` : ''}`,
+        t('deployProfile.deployedToast', {
+          count: res.deployed,
+          failed: failed ? t('deployProfile.failedSuffix', { count: failed }) : '',
+        }),
       );
       await onDeployed();
     } catch (e) {
@@ -58,12 +63,12 @@ export function ActiveNodesModal({
       open={Boolean(profile)}
       onClose={handleClose}
       widthClass="max-w-[440px]"
-      title={active ? `Деплой «${active.name}»` : 'Деплой'}
-      subtitle={`${attached.length} привязанных нод · без обрыва туннелей`}
+      title={active ? t('deployProfile.title', { name: active.name }) : t('deployProfile.titleDefault')}
+      subtitle={t('deployProfile.subtitle', { count: attached.length })}
       footer={
         <>
           <button type="button" disabled={busy} onClick={handleClose} className={btnGhostCls}>
-            Закрыть
+            {t('common.close')}
           </button>
           <button
             type="button"
@@ -76,20 +81,20 @@ export function ActiveNodesModal({
             ) : (
               <Upload className="h-3.5 w-3.5" />
             )}
-            {busy ? 'Деплой...' : `Задеплоить (${attached.length})`}
+            {busy ? t('deployProfile.deploying') : t('deployProfile.deployCount', { count: attached.length })}
           </button>
         </>
       }
     >
       {attached.length === 0 ? (
         <div className="rounded-2xl border border-white/[0.05] bg-[#12151c] p-6 text-center text-xs text-[#7e8599]">
-          К этому профилю пока не привязана ни одна нода. Назначьте профиль в шторке ноды.
+          {t('deployProfile.empty')}
         </div>
       ) : (
         <div className="space-y-4 text-xs">
           <div className="space-y-2">
             <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-              Целевые ноды ({attached.length})
+              {t('deployProfile.targetNodes', { count: attached.length })}
             </div>
             {attached.map((n) => {
               const res = results?.find((r) => r.node_name === n.name);
@@ -116,7 +121,7 @@ export function ActiveNodesModal({
                       res.outcome.ok ? (
                         <span className="inline-flex items-center gap-1 text-emerald-400">
                           <CheckCircle2 className="h-3.5 w-3.5" />
-                          Применено
+                          {t('status.applied')}
                         </span>
                       ) : (
                         <span
@@ -124,7 +129,7 @@ export function ActiveNodesModal({
                           className="inline-flex items-center gap-1 text-rose-300"
                         >
                           <XCircle className="h-3.5 w-3.5" />
-                          Ошибка
+                          {t('status.failed')}
                         </span>
                       )
                     ) : (
@@ -137,8 +142,9 @@ export function ActiveNodesModal({
           </div>
 
           <div className="rounded-xl border border-white/[0.05] bg-[#12151c] p-3.5 text-[11px] leading-relaxed text-[#7e8599]">
-            Перед перезагрузкой агент автоматически проверяет итоговый конфиг через{' '}
-            <span className="text-[#c8cdd8]">raddy validate</span> и откатывается при ошибке.
+            {t('deployProfile.validateNotePre')}{' '}
+            <span className="text-[#c8cdd8]">raddy validate</span>{' '}
+            {t('deployProfile.validateNotePost')}
           </div>
         </div>
       )}

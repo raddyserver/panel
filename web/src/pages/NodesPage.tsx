@@ -37,6 +37,7 @@ import {
   useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
+import { useI18n } from '../i18n';
 
 type NodesView = 'cards' | 'rows' | 'table';
 
@@ -77,6 +78,7 @@ export function NodesPage({
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
+  const { locale, t } = useI18n();
   const [view, setView] = useState<NodesView>(loadSavedView);
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
@@ -170,13 +172,13 @@ export function NodesPage({
   const requestReloadAll = () => {
     const online = nodes.filter((n) => n.status === 'online');
     if (online.length === 0) {
-      notify('err', 'Нет онлайн-нод для перезагрузки');
+      notify('err', t('nodes.noOnlineToReload'));
       return;
     }
     onConfirm({
-      title: `Перезагрузить ${online.length} онлайн-нод?`,
-      description: 'Каждая онлайн-нода получит сигнал SIGUSR1 без обрыва активных туннелей.',
-      confirmLabel: 'Reload всех',
+      title: t('nodes.reloadAllConfirmTitle', { count: online.length }),
+      description: t('nodes.reloadAllConfirmDesc'),
+      confirmLabel: t('nodes.reloadAll'),
       onConfirm: async () => {
         setReloadingAll(true);
         let ok = 0;
@@ -189,7 +191,7 @@ export function NodesPage({
           }
         }
         setReloadingAll(false);
-        notify('ok', `Перезагружено ${ok} из ${online.length} нод`);
+        notify('ok', t('nodes.reloadedResult', { ok, total: online.length }));
         await onRefresh();
       },
     });
@@ -212,9 +214,11 @@ export function NodesPage({
     const poolWaiters = r?.pool?.waiters ?? 0;
     const bytesIn = r?.stream?.bytes_in ?? 0;
     const bytesOut = r?.stream?.bytes_out ?? 0;
-    const profileName = node.template_id ? (tplById.get(node.template_id) ?? '—') : 'Пользовательский';
+    const profileName = node.template_id
+      ? (tplById.get(node.template_id) ?? '—')
+      : t('nodes.customProfile');
     const version = node.raddy_version?.replace(/^raddy\s+/i, 'v') ?? '—';
-    const uptime = formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs);
+    const uptime = formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale);
     const flag = regionFlag(node.region);
     const sparkData = sparksByNode[node.id] ?? [cpu ?? 0, cpu ?? 0];
     return {
@@ -239,7 +243,7 @@ export function NodesPage({
       <div className="relative flex justify-end" onClick={(e) => e.stopPropagation()}>
         <button
           type="button"
-          title="Действия"
+          title={t('nodes.actions')}
           onClick={() => setRowMenuId(menuOpen ? null : node.id)}
           className={`rounded-xl p-1.5 transition-colors ${
             menuOpen
@@ -255,18 +259,18 @@ export function NodesPage({
             <div className="animate-toast-enter absolute right-0 top-full z-40 mt-1.5 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c25]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
               <MenuBtn
                 icon={<Pencil className="h-3.5 w-3.5" />}
-                label="Открыть ноду"
+                label={t('nodes.openNode')}
                 onClick={() => openNode(node.id, 'overview')}
               />
               <MenuBtn
                 icon={<Sliders className="h-3.5 w-3.5" />}
-                label="Конфигурация"
+                label={t('nodes.configuration')}
                 onClick={() => openNode(node.id, 'config')}
               />
               <div className="my-1 border-t border-white/[0.06]" />
               <MenuBtn
                 icon={<Upload className="h-3.5 w-3.5" />}
-                label="Deploy конфига"
+                label={t('nodes.deployConfig')}
                 onClick={async () => {
                   setRowMenuId(null);
                   try {
@@ -274,8 +278,8 @@ export function NodesPage({
                     notify(
                       res.ok ? 'ok' : 'err',
                       res.ok
-                        ? `Задеплоена ревизия #${res.revision_num} на ${node.name}`
-                        : `Ошибка деплоя на ${node.name}`,
+                        ? t('nodes.deployedRevision', { rev: res.revision_num, name: node.name })
+                        : t('nodes.deployFailed', { name: node.name }),
                     );
                     await onRefresh();
                   } catch (err) {
@@ -292,7 +296,9 @@ export function NodesPage({
                     const res = await api.reloadNode(node.id);
                     notify(
                       res.ok ? 'ok' : 'err',
-                      res.ok ? `Перезагружена ${node.name}` : (res.error ?? 'Ошибка перезагрузки'),
+                      res.ok
+                        ? t('nodes.reloadedNode', { name: node.name })
+                        : (res.error ?? t('nodes.reloadFailed')),
                     );
                   } catch (err) {
                     notify('err', (err as Error).message);
@@ -303,18 +309,18 @@ export function NodesPage({
               <MenuBtn
                 danger
                 icon={<Trash2 className="h-3.5 w-3.5" />}
-                label="Удалить"
+                label={t('common.delete')}
                 onClick={() => {
                   setRowMenuId(null);
                   onConfirm({
-                    title: `Удалить ноду «${node.name}»?`,
-                    description: 'Нода и вся история её ревизий будут удалены из панели.',
-                    confirmLabel: 'Удалить',
+                    title: t('nodes.deleteConfirmTitle', { name: node.name }),
+                    description: t('nodes.deleteConfirmDesc'),
+                    confirmLabel: t('common.delete'),
                     danger: true,
                     onConfirm: async () => {
                       await api.deleteNode(node.id);
                       await onRefresh();
-                      notify('ok', `Удалена нода ${node.name}`);
+                      notify('ok', t('nodes.deletedNode', { name: node.name }));
                     },
                   });
                 }}
@@ -329,7 +335,7 @@ export function NodesPage({
   return (
     <div className="animate-page-enter space-y-5">
       <PageHeader
-        title="Ноды"
+        title={t('nodes.title')}
         actions={
           <>
             <button
@@ -339,11 +345,11 @@ export function NodesPage({
               className={btnGhostCls}
             >
               <RefreshCw className={`h-3.5 w-3.5 ${reloadingAll ? 'animate-spin' : ''}`} />
-              Reload всех
+              {t('nodes.reloadAll')}
             </button>
             <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" />
-              Добавить ноду
+              {t('nodes.addNode')}
             </button>
           </>
         }
@@ -354,13 +360,13 @@ export function NodesPage({
         <div className="mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-5 gap-y-1.5 rounded-2xl border border-white/[0.06] bg-[#161922]/85 px-5 py-2.5 text-xs text-[#98a0b4] tabular-nums">
           <span className="flex items-center gap-2 font-medium text-[#f3f4f6]">
             <StatusDot status={fleet.online > 0 ? 'online' : 'unknown'} glow={fleet.online > 0} />
-            {fleet.online} / {fleet.total} нод онлайн
+            {t('nodes.summaryOnline', { online: fleet.online, total: fleet.total })}
           </span>
           <span>
             <span className="font-medium text-[#f3f4f6]">
               {(fleet.pool_active_streams || fleet.active_connections).toLocaleString()}
             </span>{' '}
-            потоков
+            {t('nodes.summaryStreams')}
           </span>
           <span className="flex items-center gap-1.5">
             <span className="text-emerald-400">↓</span>
@@ -379,7 +385,7 @@ export function NodesPage({
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Поиск по имени или профилю..."
+              placeholder={t('nodes.searchPlaceholder')}
               className="w-full rounded-xl border border-white/[0.07] bg-[#171a21] py-2 pl-9 pr-8 text-xs text-[#eceef2] placeholder:text-[#697084] transition-colors focus:border-indigo-400/45 focus:outline-none"
             />
             {query && (
@@ -399,17 +405,13 @@ export function NodesPage({
 
       {filtered.length === 0 ? (
         <EmptyState
-          title={nodes.length === 0 ? 'Нод пока нет' : 'Ноды не найдены'}
-          description={
-            nodes.length === 0
-              ? 'Добавьте первый сервер Raddy, чтобы выпустить mTLS-сертификат агента.'
-              : 'Попробуйте изменить запрос поиска.'
-          }
+          title={nodes.length === 0 ? t('nodes.emptyTitle') : t('nodes.notFoundTitle')}
+          description={nodes.length === 0 ? t('nodes.emptyDesc') : t('nodes.notFoundDesc')}
           action={
             nodes.length === 0 ? (
               <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
                 <Plus className="h-3.5 w-3.5" />
-                Добавить ноду
+                {t('nodes.addNode')}
               </button>
             ) : undefined
           }
@@ -449,7 +451,7 @@ export function NodesPage({
                 <div className="flex items-end justify-between gap-4">
                   <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2 tabular-nums">
                     <div>
-                      <div className="text-[11px] text-[#697084]">Потоки / пул</div>
+                      <div className="text-[11px] text-[#697084]">{t('nodes.streamsPool')}</div>
                       <div className="mt-0.5 flex items-baseline gap-1.5">
                         <span className="text-base font-medium text-[#f3f4f6]">
                           {m.streams.toLocaleString()}
@@ -464,7 +466,7 @@ export function NodesPage({
                       </div>
                     </div>
                     <div>
-                      <div className="text-[11px] text-[#697084]">Трафик ↓ / ↑</div>
+                      <div className="text-[11px] text-[#697084]">{t('nodes.trafficDir')}</div>
                       <div className="mt-0.5 text-[13px] text-[#dce0ea]">
                         <span className="text-emerald-400/90">↓</span>
                         {formatBytes(m.bytesIn)} <span className="text-[#5c6378]">/</span>{' '}
@@ -544,7 +546,9 @@ export function NodesPage({
 
                   <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs tabular-nums">
                     <div className="min-w-[88px]">
-                      <span className="block text-[10px] text-[#697084]">Потоки / пул</span>
+                      <span className="block text-[10px] text-[#697084]">
+                        {t('nodes.streamsPool')}
+                      </span>
                       <span className="font-medium text-[#f3f4f6]">
                         {m.streams.toLocaleString()}
                       </span>
@@ -558,7 +562,9 @@ export function NodesPage({
                     </div>
 
                     <div className="min-w-[138px]">
-                      <span className="block text-[10px] text-[#697084]">Трафик ↓ / ↑</span>
+                      <span className="block text-[10px] text-[#697084]">
+                        {t('nodes.trafficDir')}
+                      </span>
                       <span className="text-[#dce0ea]">
                         <span className="text-emerald-400/90">↓</span>
                         {formatBytes(m.bytesIn)} <span className="text-[#5c6378]">/</span>{' '}
@@ -576,7 +582,9 @@ export function NodesPage({
                     </div>
 
                     <div className="min-w-[96px]">
-                      <span className="block text-[10px] text-[#697084]">Версия · Up</span>
+                      <span className="block text-[10px] text-[#697084]">
+                        {t('nodes.versionUp')}
+                      </span>
                       <span className="text-[#98a0b4]">
                         {m.version} · {m.uptime}
                       </span>
@@ -605,12 +613,14 @@ export function NodesPage({
           <table className="w-full border-collapse text-left">
             <thead>
               <tr className="border-b border-white/[0.06] text-[10.5px] uppercase tracking-wider text-[#6f768a]">
-                <th className="px-4 py-3 font-medium">Нода</th>
-                <th className="px-4 py-3 font-medium">Профиль / Версия</th>
-                <th className="px-4 py-3 text-right font-medium">Потоки / Пул</th>
-                <th className="px-4 py-3 text-right font-medium">Трафик ↓ / ↑</th>
+                <th className="px-4 py-3 font-medium">{t('nodes.colNode')}</th>
+                <th className="px-4 py-3 font-medium">{t('nodes.colProfileVersion')}</th>
+                <th className="px-4 py-3 text-right font-medium">{t('nodes.colStreamsPool')}</th>
+                <th className="px-4 py-3 text-right font-medium">{t('nodes.colTraffic')}</th>
                 <th className="px-4 py-3 text-right font-medium">CPU · RAM</th>
-                <th className="hidden px-4 py-3 text-right font-medium xl:table-cell">Тренд</th>
+                <th className="hidden px-4 py-3 text-right font-medium xl:table-cell">
+                  {t('nodes.colTrend')}
+                </th>
                 <th className="px-4 py-3 text-right font-medium" />
               </tr>
             </thead>
@@ -718,6 +728,7 @@ function ViewSwitcher({
   view: NodesView;
   onChange: (next: NodesView) => void;
 }) {
+  const { t } = useI18n();
   const { containerRef, pillRef, registerItem } = useLiquidPill<NodesView>(view);
 
   return (
@@ -732,9 +743,9 @@ function ViewSwitcher({
       />
       {(
         [
-          ['cards', LayoutGrid, 'Карточки'],
-          ['rows', Rows3, 'Строки'],
-          ['table', Table2, 'Таблица'],
+          ['cards', LayoutGrid, t('nodes.viewCards')],
+          ['rows', Rows3, t('nodes.viewRows')],
+          ['table', Table2, t('nodes.viewTable')],
         ] as const
       ).map(([id, Icon, label]) => (
         <button
