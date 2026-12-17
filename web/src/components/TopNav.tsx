@@ -1,6 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FileCode2, FolderOpen, Home, LogOut, RefreshCw, Search, Server } from 'lucide-react';
-import { IconBtn } from './ui';
+import { IconBtn, useLiquidPill } from './ui';
 
 export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files';
 
@@ -30,47 +29,7 @@ export function TopNav({
   onOpenSearch: () => void;
   onLogout: () => void;
 }) {
-  const navRef = useRef<HTMLElement | null>(null);
-  const btnRefs = useRef<Partial<Record<NavRoute, HTMLButtonElement | null>>>({});
-  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
-    left: 0,
-    width: 0,
-    ready: false,
-  });
-  const [animate, setAnimate] = useState(false);
-
-  const measure = useCallback(() => {
-    const el = btnRefs.current[route];
-    if (!el) return;
-    setPill((prev) => {
-      if (prev.ready && prev.left === el.offsetLeft && prev.width === el.offsetWidth) {
-        return prev;
-      }
-      return { left: el.offsetLeft, width: el.offsetWidth, ready: true };
-    });
-  }, [route]);
-
-  useLayoutEffect(() => {
-    measure();
-    // Enable smooth glide after initial measurement is committed
-    if (!animate) {
-      const raf = requestAnimationFrame(() => setAnimate(true));
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [measure, animate]);
-
-  useEffect(() => {
-    const nav = navRef.current;
-    if (!nav) return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(nav);
-    window.addEventListener('resize', measure);
-    document.fonts?.ready.then(() => measure());
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', measure);
-    };
-  }, [measure]);
+  const { containerRef, registerItem, style } = useLiquidPill<NavRoute>(route);
 
   return (
     <header className="relative z-40 mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-5 pt-5 pb-2 sm:px-8">
@@ -86,50 +45,48 @@ export function TopNav({
         <span className="text-sm font-medium tracking-tight text-white">raddy</span>
       </button>
 
-      {/* Floating Capsule Nav with Sliding Oval Pill */}
-      <nav
-        ref={navRef}
-        className="relative flex items-center gap-0.5 rounded-full border border-white/[0.06] bg-[#181b22] p-1 shadow-sm"
-      >
-        {pill.ready && (
-          <span
-            aria-hidden="true"
-            style={{
-              width: `${pill.width}px`,
-              transform: `translate3d(${pill.left}px, 0, 0)`,
-              transition: animate
-                ? 'transform 300ms cubic-bezier(0.22, 1, 0.36, 1), width 300ms cubic-bezier(0.22, 1, 0.36, 1)'
-                : 'none',
-            }}
-            className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
-          />
-        )}
-
-        {NAV_ITEMS.map((item) => {
-          const active = route === item.id;
-          return (
-            <button
-              key={item.id}
-              ref={(el) => {
-                btnRefs.current[item.id] = el;
+      {/* Floating Capsule Nav with A2 Liquid Stretch Pill */}
+      <nav aria-label="Основная навигация">
+        <div
+          ref={containerRef}
+          className="relative flex items-center gap-0.5 rounded-full border border-white/[0.06] bg-[#181b22] p-1 shadow-sm"
+        >
+          {style.ready && (
+            <span
+              aria-hidden="true"
+              style={{
+                width: `${style.width}px`,
+                transform: `translate3d(${style.left}px, 0, 0)`,
+                transition: style.transition,
               }}
-              type="button"
-              onClick={() => onSelect(item.id)}
-              className={`relative z-10 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors duration-200 ${
-                active ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
-              }`}
-            >
-              <span
-                className={`transition-colors duration-200 ${
-                  active ? 'text-indigo-300' : 'opacity-70'
+              className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
+            />
+          )}
+
+          {NAV_ITEMS.map((item) => {
+            const active = route === item.id;
+            return (
+              <button
+                key={item.id}
+                ref={registerItem(item.id)}
+                type="button"
+                onClick={() => onSelect(item.id)}
+                className={`relative z-10 inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors duration-200 ${
+                  active ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
                 }`}
               >
-                {item.icon}
-              </span>
-              <span>{item.label}</span>
-            </button>
-          );
-        })}
+                <span
+                  className={`transition-colors duration-200 ${
+                    active ? 'text-indigo-300' : 'opacity-70'
+                  }`}
+                >
+                  {item.icon}
+                </span>
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </div>
       </nav>
 
       {/* Right utilities */}

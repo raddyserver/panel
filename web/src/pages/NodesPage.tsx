@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   LayoutGrid,
   MoreHorizontal,
@@ -34,6 +34,7 @@ import {
   btnPrimaryCls,
   formatUptime,
   regionFlag,
+  useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
 
@@ -718,58 +719,20 @@ function ViewSwitcher({
   view: NodesView;
   onChange: (next: NodesView) => void;
 }) {
-  const wrapRef = useRef<HTMLDivElement | null>(null);
-  const btnRefs = useRef<Partial<Record<NodesView, HTMLButtonElement | null>>>({});
-  const [pill, setPill] = useState<{ left: number; width: number; ready: boolean }>({
-    left: 0,
-    width: 0,
-    ready: false,
-  });
-  const [animate, setAnimate] = useState(false);
-
-  const measure = useCallback(() => {
-    const el = btnRefs.current[view];
-    if (!el) return;
-    setPill((prev) => {
-      if (prev.ready && prev.left === el.offsetLeft && prev.width === el.offsetWidth) return prev;
-      return { left: el.offsetLeft, width: el.offsetWidth, ready: true };
-    });
-  }, [view]);
-
-  useLayoutEffect(() => {
-    measure();
-    if (!animate) {
-      const raf = requestAnimationFrame(() => setAnimate(true));
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [measure, animate]);
-
-  useEffect(() => {
-    const wrap = wrapRef.current;
-    if (!wrap) return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(wrap);
-    window.addEventListener('resize', measure);
-    return () => {
-      ro.disconnect();
-      window.removeEventListener('resize', measure);
-    };
-  }, [measure]);
+  const { containerRef, registerItem, style } = useLiquidPill<NodesView>(view);
 
   return (
     <div
-      ref={wrapRef}
+      ref={containerRef}
       className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#171a21] p-1"
     >
-      {pill.ready && (
+      {style.ready && (
         <span
           aria-hidden="true"
           style={{
-            width: `${pill.width}px`,
-            transform: `translate3d(${pill.left}px, 0, 0)`,
-            transition: animate
-              ? 'transform 280ms cubic-bezier(0.22, 1, 0.36, 1), width 280ms cubic-bezier(0.22, 1, 0.36, 1)'
-              : 'none',
+            width: `${style.width}px`,
+            transform: `translate3d(${style.left}px, 0, 0)`,
+            transition: style.transition,
           }}
           className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-lg bg-white/[0.09] will-change-transform"
         />
@@ -783,9 +746,7 @@ function ViewSwitcher({
       ).map(([id, Icon, label]) => (
         <button
           key={id}
-          ref={(el) => {
-            btnRefs.current[id] = el;
-          }}
+          ref={registerItem(id)}
           type="button"
           onClick={() => onChange(id)}
           className={`relative z-10 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-xs transition-colors duration-200 ${

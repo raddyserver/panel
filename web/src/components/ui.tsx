@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Copy, Loader2, X } from 'lucide-react';
 
@@ -33,6 +33,106 @@ function useBodyScrollLock(locked: boolean) {
       document.body.style.overflow = prev;
     };
   }, [locked]);
+}
+
+/** Liquid stretch sliding pill indicator (A2) — stretches toward target then contracts tail. */
+export function useLiquidPill<T extends string>(activeKey: T) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const itemRefs = useRef<Partial<Record<T, HTMLButtonElement | null>>>({});
+  const prevRectRef = useRef<{ left: number; width: number } | null>(null);
+  const timerRef = useRef<number | null>(null);
+
+  const [style, setStyle] = useState<{
+    left: number;
+    width: number;
+    transition: string;
+    ready: boolean;
+  }>({ left: 0, width: 0, transition: 'none', ready: false });
+
+  const snap = useCallback(() => {
+    const el = itemRefs.current[activeKey];
+    if (!el) return;
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+    const next = { left: el.offsetLeft, width: el.offsetWidth };
+    prevRectRef.current = next;
+    setStyle({ left: next.left, width: next.width, transition: 'none', ready: true });
+  }, [activeKey]);
+
+  useLayoutEffect(() => {
+    const el = itemRefs.current[activeKey];
+    if (!el) return;
+    const toLeft = el.offsetLeft;
+    const toWidth = el.offsetWidth;
+    const prev = prevRectRef.current;
+
+    if (!prev) {
+      prevRectRef.current = { left: toLeft, width: toWidth };
+      setStyle({ left: toLeft, width: toWidth, transition: 'none', ready: true });
+      return;
+    }
+
+    if (prev.left === toLeft && prev.width === toWidth) return;
+
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+
+    const fromLeft = prev.left;
+    const fromRight = fromLeft + prev.width;
+    const toRight = toLeft + toWidth;
+    const movingRight = toLeft > fromLeft;
+
+    const bridgeLeft = movingRight ? fromLeft + (toLeft - fromLeft) * 0.15 : toLeft;
+    const bridgeWidth = Math.max(
+      toWidth,
+      movingRight ? toRight - bridgeLeft : fromRight - (fromRight - toRight) * 0.15 - toLeft,
+    );
+
+    prevRectRef.current = { left: toLeft, width: toWidth };
+
+    setStyle({
+      left: bridgeLeft,
+      width: bridgeWidth,
+      transition:
+        'transform 135ms cubic-bezier(0.32, 0, 0.67, 0), width 135ms cubic-bezier(0.32, 0, 0.67, 0)',
+      ready: true,
+    });
+
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setStyle({
+        left: toLeft,
+        width: toWidth,
+        transition:
+          'transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1)',
+        ready: true,
+      });
+    }, 105);
+  }, [activeKey]);
+
+  useEffect(() => {
+    const container = containerRef.current;
+    if (!container) return;
+    const ro = new ResizeObserver(() => snap());
+    ro.observe(container);
+    window.addEventListener('resize', snap);
+    document.fonts?.ready.then(() => snap());
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', snap);
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
+  }, [snap]);
+
+  const registerItem = (key: T) => (el: HTMLButtonElement | null) => {
+    itemRefs.current[key] = el;
+  };
+
+  return { containerRef, registerItem, style };
 }
 
 export function IconBtn({
