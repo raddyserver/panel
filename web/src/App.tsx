@@ -212,7 +212,6 @@ export default function App() {
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
         refreshing={refreshing}
-        liveTick={liveTick}
         onRefresh={() => void refreshAll(false)}
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={async () => {

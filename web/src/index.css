@@ -116,15 +116,6 @@
   pointer-events: none;
 }
 
-@keyframes liveRingSweep {
-  from {
-    stroke-dashoffset: 65.973;
-  }
-  to {
-    stroke-dashoffset: 0;
-  }
-}
-
 @keyframes liveRipple {
   0% {
     opacity: 0.65;
@@ -134,10 +125,6 @@
     opacity: 0;
     transform: translate3d(0, 0, 0) scale(2.8);
   }
-}
-
-.animate-live-ring {
-  animation: liveRingSweep 2000ms linear forwards;
 }
 
 .animate-live-ripple {

@@ -462,6 +462,139 @@ export function ProgressBar({
   );
 }
 
+type ChartPoint = [number, number];
+
+function resamplePoints(pts: ChartPoint[], count: number): ChartPoint[] {
+  if (pts.length === count) return pts;
+  if (pts.length < 2) {
+    const p = pts[0] ?? [0, 0];
+    return Array.from({ length: count }, () => [p[0], p[1]]);
+  }
+  const out: ChartPoint[] = [];
+  for (let i = 0; i < count; i++) {
+    const pos = (i / (count - 1)) * (pts.length - 1);
+    const lo = Math.floor(pos);
+    const hi = Math.min(pts.length - 1, lo + 1);
+    const frac = pos - lo;
+    out.push([
+      pts[lo][0] + (pts[hi][0] - pts[lo][0]) * frac,
+      pts[lo][1] + (pts[hi][1] - pts[lo][1]) * frac,
+    ]);
+  }
+  return out;
+}
+
+function buildSmoothPaths(pts: ChartPoint[], baseY: number): { line: string; area: string } {
+  if (pts.length === 0) return { line: '', area: '' };
+  if (pts.length === 1) {
+    const [x, y] = pts[0];
+    return {
+      line: `M ${x.toFixed(1)},${y.toFixed(1)}`,
+      area: `M ${x.toFixed(1)},${baseY} L ${x.toFixed(1)},${y.toFixed(1)} L ${x.toFixed(1)},${baseY} Z`,
+    };
+  }
+  let line = `M ${pts[0][0].toFixed(1)},${pts[0][1].toFixed(1)}`;
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[Math.max(0, i - 1)];
+    const p1 = pts[i];
+    const p2 = pts[i + 1];
+    const p3 = pts[Math.min(pts.length - 1, i + 2)];
+    const loY = Math.min(p1[1], p2[1]);
+    const hiY = Math.max(p1[1], p2[1]);
+    const cp1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const cp1y = Math.max(loY, Math.min(hiY, p1[1] + (p2[1] - p0[1]) / 6));
+    const cp2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const cp2y = Math.max(loY, Math.min(hiY, p2[1] - (p3[1] - p1[1]) / 6));
+    line += ` C ${cp1x.toFixed(1)},${cp1y.toFixed(1)} ${cp2x.toFixed(1)},${cp2y.toFixed(1)} ${p2[0].toFixed(1)},${p2[1].toFixed(1)}`;
+  }
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const area = `${line} L ${last[0].toFixed(1)},${baseY} L ${first[0].toFixed(1)},${baseY} Z`;
+  return { line, area };
+}
+
+function useAnimatedSvgSeries(
+  targetPts: ChartPoint[],
+  baseY: number,
+  duration = 560,
+) {
+  const lineRef = useRef<SVGPathElement | null>(null);
+  const areaRef = useRef<SVGPathElement | null>(null);
+  const dotRef = useRef<SVGCircleElement | null>(null);
+  const dotHaloRef = useRef<SVGCircleElement | null>(null);
+  const currentPtsRef = useRef<ChartPoint[] | null>(null);
+
+  const applyPts = useCallback(
+    (pts: ChartPoint[]) => {
+      const { line, area } = buildSmoothPaths(pts, baseY);
+      lineRef.current?.setAttribute('d', line);
+      areaRef.current?.setAttribute('d', area);
+      const last = pts[pts.length - 1];
+      if (last) {
+        dotRef.current?.setAttribute('cx', last[0].toFixed(1));
+        dotRef.current?.setAttribute('cy', last[1].toFixed(1));
+        dotHaloRef.current?.setAttribute('cx', last[0].toFixed(1));
+        dotHaloRef.current?.setAttribute('cy', last[1].toFixed(1));
+      }
+    },
+    [baseY],
+  );
+
+  const targetSig = targetPts.map((p) => `${p[0].toFixed(1)},${p[1].toFixed(1)}`).join(';');
+
+  useLayoutEffect(() => {
+    if (!currentPtsRef.current) {
+      currentPtsRef.current = targetPts;
+      applyPts(targetPts);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    const prev = currentPtsRef.current;
+    if (!prev || prev.length === 0) {
+      currentPtsRef.current = targetPts;
+      applyPts(targetPts);
+      return;
+    }
+
+    const from = resamplePoints(prev, targetPts.length);
+    const to = targetPts;
+    const unchanged = from.every(
+      (p, i) => Math.abs(p[0] - to[i][0]) < 0.05 && Math.abs(p[1] - to[i][1]) < 0.05,
+    );
+    if (unchanged) {
+      currentPtsRef.current = to;
+      applyPts(to);
+      return;
+    }
+
+    let rafId = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const t = Math.min(1, (now - start) / duration);
+      const eased = 1 - (1 - t) ** 3;
+      const cur: ChartPoint[] = to.map((p, i) => [
+        from[i][0] + (p[0] - from[i][0]) * eased,
+        from[i][1] + (p[1] - from[i][1]) * eased,
+      ]);
+      currentPtsRef.current = cur;
+      applyPts(cur);
+      if (t < 1) {
+        rafId = requestAnimationFrame(tick);
+      } else {
+        currentPtsRef.current = to;
+        applyPts(to);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [targetSig, duration, applyPts]);
+
+  return { lineRef, areaRef, dotRef, dotHaloRef };
+}
+
 export function Sparkline({
   data,
   color = '#818CF8',
@@ -479,14 +612,14 @@ export function Sparkline({
   const min = Math.min(...series);
   const range = max - min;
 
-  const pts = series
-    .map((v, i) => {
-      const x = (i / (series.length - 1)) * width;
-      const norm = range > 0 ? (v - min) / range : 0.35;
-      const y = height - 2 - norm * (height - 4);
-      return `${x.toFixed(1)},${y.toFixed(1)}`;
-    })
-    .join(' ');
+  const targetPts: ChartPoint[] = series.map((v, i) => {
+    const x = (i / (series.length - 1)) * width;
+    const norm = range > 0 ? (v - min) / range : 0.35;
+    const y = height - 2 - norm * (height - 4);
+    return [x, y];
+  });
+
+  const { lineRef, areaRef } = useAnimatedSvgSeries(targetPts, height, 520);
 
   return (
     <svg
@@ -501,9 +634,9 @@ export function Sparkline({
           <stop offset="100%" stopColor={color} stopOpacity="0" />
         </linearGradient>
       </defs>
-      <polygon points={`0,${height} ${pts} ${width},${height}`} fill={`url(#${gradId})`} />
-      <polyline
-        points={pts}
+      <path ref={areaRef} fill={`url(#${gradId})`} />
+      <path
+        ref={lineRef}
         fill="none"
         stroke={color}
         strokeWidth="1.5"
@@ -533,17 +666,18 @@ export function AreaChart({
   const allVals = s2 ? [...s1, ...s2] : s1;
   const max = Math.max(...allVals, 1);
 
-  const toPts = (arr: number[]) =>
-    arr
-      .map((v, i) => {
-        const x = (i / (arr.length - 1)) * w;
-        const y = h - 10 - (v / max) * (h - 24);
-        return `${x.toFixed(1)},${y.toFixed(1)}`;
-      })
-      .join(' ');
+  const toPts = (arr: number[]): ChartPoint[] =>
+    arr.map((v, i) => {
+      const x = (i / (arr.length - 1)) * w;
+      const y = h - 10 - (v / max) * (h - 24);
+      return [x, y];
+    });
 
-  const p1 = toPts(s1);
-  const p2 = s2 ? toPts(s2) : null;
+  const pts1 = toPts(s1);
+  const pts2 = s2 ? toPts(s2) : [];
+
+  const anim1 = useAnimatedSvgSeries(pts1, h, 580);
+  const anim2 = useAnimatedSvgSeries(pts2.length >= 2 ? pts2 : [[0, h], [w, h]], h, 580);
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full overflow-visible" style={{ height }}>
@@ -568,11 +702,11 @@ export function AreaChart({
           strokeDasharray="3 4"
         />
       ))}
-      {p2 && (
+      {s2 && (
         <>
-          <polygon points={`0,${h} ${p2} ${w},${h}`} fill={`url(#${idB})`} />
-          <polyline
-            points={p2}
+          <path ref={anim2.areaRef} fill={`url(#${idB})`} />
+          <path
+            ref={anim2.lineRef}
             fill="none"
             stroke="#34D399"
             strokeWidth="1.6"
@@ -580,17 +714,20 @@ export function AreaChart({
             strokeLinejoin="round"
             opacity="0.85"
           />
+          <circle ref={anim2.dotRef} r="2.6" fill="#34D399" opacity="0.9" />
         </>
       )}
-      <polygon points={`0,${h} ${p1} ${w},${h}`} fill={`url(#${idA})`} />
-      <polyline
-        points={p1}
+      <path ref={anim1.areaRef} fill={`url(#${idA})`} />
+      <path
+        ref={anim1.lineRef}
         fill="none"
         stroke="#818CF8"
         strokeWidth="1.8"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
+      <circle ref={anim1.dotHaloRef} r="6.5" fill="#818CF8" opacity="0.2" />
+      <circle ref={anim1.dotRef} r="3" fill="#A5B4FC" />
     </svg>
   );
 }

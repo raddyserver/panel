@@ -1,6 +1,6 @@
 import { FileCode2, FolderOpen, Home, LogOut, RefreshCw, Search, Server } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../i18n';
-import { LangSwitcher, useLiquidPill } from './ui';
+import { IconBtn, LangSwitcher, useLiquidPill } from './ui';
 
 export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files';
 
@@ -17,7 +17,6 @@ export function TopNav({
   version,
   username,
   refreshing,
-  liveTick,
   onRefresh,
   onOpenSearch,
   onLogout,
@@ -27,7 +26,6 @@ export function TopNav({
   version: string;
   username: string;
   refreshing: boolean;
-  liveTick: number;
   onRefresh: () => void;
   onOpenSearch: () => void;
   onLogout: () => void;
@@ -99,55 +97,12 @@ export function TopNav({
           <span className="text-[11px] text-[#6f7688]">⌘K</span>
         </button>
 
-        <button
-          type="button"
+        <IconBtn
+          size="sm"
+          title={t('nav.refresh')}
           onClick={onRefresh}
-          title={`${t('nav.refresh')} · Live 2s`}
-          className="group relative inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-white/[0.06] bg-white/[0.03] text-[#8b93a7] transition-all duration-150 hover:border-white/[0.12] hover:bg-white/[0.07] hover:text-white"
-        >
-          <svg
-            viewBox="0 0 24 24"
-            className="pointer-events-none absolute inset-0.5 h-7 w-7 -rotate-90"
-            aria-hidden="true"
-          >
-            <circle
-              cx="12"
-              cy="12"
-              r="10.5"
-              fill="none"
-              stroke="rgba(255,255,255,0.05)"
-              strokeWidth="1.25"
-            />
-            {liveTick > 0 && (
-              <circle
-                key={liveTick}
-                cx="12"
-                cy="12"
-                r="10.5"
-                fill="none"
-                stroke="rgba(129,140,248,0.65)"
-                strokeWidth="1.25"
-                strokeLinecap="round"
-                strokeDasharray="65.973"
-                className="animate-live-ring"
-              />
-            )}
-          </svg>
-          <RefreshCw
-            className={`relative h-3.5 w-3.5 transition-transform duration-300 ${
-              refreshing ? 'animate-spin text-indigo-300' : 'group-hover:rotate-45'
-            }`}
-          />
-          <span className="pointer-events-none absolute -top-0.5 -right-0.5 flex h-2 w-2 items-center justify-center">
-            {liveTick > 0 && (
-              <span
-                key={liveTick}
-                className="animate-live-ripple absolute inset-0 rounded-full bg-emerald-400/75"
-              />
-            )}
-            <span className="relative h-1.5 w-1.5 rounded-full bg-emerald-400 ring-2 ring-[#111318]" />
-          </span>
-        </button>
+          icon={<RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
+        />
 
         <LangSwitcher />
 
