@@ -27,11 +27,13 @@ import {
   btnGhostCls,
   btnPrimaryCls,
   formatRelativeTime,
-  inputCls,
   regionFlag,
   type ConfirmOptions,
 } from '../components/ui';
 import { useI18n } from '../i18n';
+
+const fieldCls =
+  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 const STARTER_BODY = `{
   profile nginx-1.28-openssl-3
@@ -157,6 +159,13 @@ export function ProfilesPage({
     }
     return Array.from(set);
   }, [body, varsList]);
+
+  const missingTemplateVars = useMemo(() => {
+    const existing = new Set(varsList.map((r) => r.key.trim()).filter(Boolean));
+    return detectedVars.filter((v) => !v.startsWith('node.') && !existing.has(v));
+  }, [detectedVars, varsList]);
+
+  const definedVarsCount = varsList.filter((r) => r.key.trim()).length;
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!activeProfile) return false;
@@ -693,9 +702,23 @@ export function ProfilesPage({
       <Drawer
         open={settingsDrawerOpen}
         onClose={() => setSettingsDrawerOpen(false)}
-        widthClass="max-w-[460px]"
+        widthClass="max-w-[480px]"
+        headerLeading={<ProfileIcon format={format} size="md" />}
         title={t('profiles.settingsTitle')}
-        subtitle={activeProfile?.name}
+        headerExtra={
+          <span
+            aria-hidden={!isDirty}
+            data-visible={isDirty ? 'true' : 'false'}
+            className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
+          >
+            {t('profiles.unsaved')}
+          </span>
+        }
+        subtitle={
+          activeProfile
+            ? `${activeProfile.name} · ${t('profiles.nodesCount', { count: attachedNodes.length })}`
+            : undefined
+        }
         footer={
           <>
             <button
@@ -714,53 +737,74 @@ export function ProfilesPage({
               }}
               className={btnPrimaryCls}
             >
+              {busy === 'save' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
               {t('common.save')}
             </button>
           </>
         }
       >
-        <div className="space-y-4">
-          <div className="space-y-3">
+        <div className="animate-page-enter space-y-5 text-xs">
+          {/* 1. General Card */}
+          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
+              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                 {t('profiles.fieldName')}
               </label>
-              <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
+              <input value={name} onChange={(e) => setName(e.target.value)} className={fieldCls} />
             </div>
+
             <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
+              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                 {t('profiles.fieldFormat')}
               </label>
-              <select
-                value={format}
-                onChange={(e) => setFormat(e.target.value as 'caddyfile' | 'json')}
-                className={inputCls}
-              >
-                <option value="caddyfile">Raddyfile</option>
-                <option value="json">raddy.json</option>
-              </select>
+              <FormatPicker value={format} onChange={setFormat} />
             </div>
           </div>
 
-          <div className="space-y-2.5 border-t border-white/[0.06] pt-4">
+          {/* 2. Default Variables Card */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-medium text-[#d1d5db]">
-                {t('profiles.defaultVars')}
+              <span className="text-xs font-medium text-[#eceef2]">
+                {t('profiles.defaultVars')}{' '}
+                <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
+                  {definedVarsCount}
+                </span>
               </span>
               <button
                 type="button"
                 onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
-                className="inline-flex items-center gap-1 text-xs text-indigo-300 hover:text-indigo-200"
+                className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
               >
-                <Plus className="h-3.5 w-3.5" />
+                <Plus className="h-3 w-3" />
                 {t('common.add')}
               </button>
             </div>
+
             <VarsEditor
               rows={varsList}
               onChange={setVarsList}
               emptyText={t('profiles.defaultVarsEmpty')}
             />
+
+            {missingTemplateVars.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                {missingTemplateVars.map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    onClick={() => setVarsList((prev) => [...prev, { key: v, value: '' }])}
+                    className="inline-flex items-center gap-1 rounded-lg border border-dashed border-indigo-400/25 bg-indigo-500/[0.07] px-2 py-1 text-[11px] text-indigo-300 transition-colors hover:border-indigo-400/45 hover:bg-indigo-500/15 hover:text-indigo-200"
+                  >
+                    <Plus className="h-2.5 w-2.5" />
+                    <span>{v}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </Drawer>
@@ -769,7 +813,8 @@ export function ProfilesPage({
       <Drawer
         open={createDrawerOpen}
         onClose={() => setCreateDrawerOpen(false)}
-        widthClass="max-w-[440px]"
+        widthClass="max-w-[460px]"
+        headerLeading={<ProfileIcon format={newFormat} size="md" />}
         title={t('profiles.createTitle')}
         subtitle={t('profiles.createSubtitle')}
         footer={
@@ -793,32 +838,28 @@ export function ProfilesPage({
           </>
         }
       >
-        <form id="create-profile-form" onSubmit={handleCreate} className="space-y-3.5">
-          <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">
-              {t('profiles.fieldNameReq')}
-            </label>
-            <input
-              placeholder="xhttp-edge-nginx"
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              required
-              autoFocus
-              className={inputCls}
-            />
-          </div>
-          <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">
-              {t('profiles.fieldFormat')}
-            </label>
-            <select
-              value={newFormat}
-              onChange={(e) => setNewFormat(e.target.value as 'caddyfile' | 'json')}
-              className={inputCls}
-            >
-              <option value="caddyfile">Raddyfile</option>
-              <option value="json">raddy.json</option>
-            </select>
+        <form id="create-profile-form" onSubmit={handleCreate} className="animate-page-enter space-y-5 text-xs">
+          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+            <div>
+              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                {t('profiles.fieldNameReq')}
+              </label>
+              <input
+                placeholder="xhttp-edge-nginx"
+                value={newName}
+                onChange={(e) => setNewName(e.target.value)}
+                required
+                autoFocus
+                className={fieldCls}
+              />
+            </div>
+
+            <div>
+              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                {t('profiles.fieldFormat')}
+              </label>
+              <FormatPicker value={newFormat} onChange={setNewFormat} />
+            </div>
           </div>
         </form>
       </Drawer>
@@ -830,6 +871,55 @@ export function ProfilesPage({
         onDeployed={onRefresh}
         notify={notify}
       />
+    </div>
+  );
+}
+
+function FormatPicker({
+  value,
+  onChange,
+}: {
+  value: 'caddyfile' | 'json';
+  onChange: (next: 'caddyfile' | 'json') => void;
+}) {
+  const options: Array<{ id: 'caddyfile' | 'json'; label: string; activeCls: string; checkCls: string }> = [
+    {
+      id: 'caddyfile',
+      label: 'Raddyfile',
+      activeCls: 'border-indigo-400/45 bg-indigo-500/[0.11] text-white',
+      checkCls: 'text-indigo-300',
+    },
+    {
+      id: 'json',
+      label: 'raddy.json',
+      activeCls: 'border-sky-400/45 bg-sky-500/[0.10] text-white',
+      checkCls: 'text-sky-300',
+    },
+  ];
+
+  return (
+    <div className="grid grid-cols-2 gap-2.5">
+      {options.map((opt) => {
+        const active = value === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => onChange(opt.id)}
+            className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2.5 text-left transition-all duration-150 ${
+              active
+                ? opt.activeCls
+                : 'border-white/[0.06] bg-[#0e1118] text-[#98a0b4] hover:border-white/[0.12] hover:bg-[#10141d] hover:text-white'
+            }`}
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              <ProfileIcon format={opt.id} />
+              <span className="truncate text-xs font-medium">{opt.label}</span>
+            </span>
+            {active && <Check className={`h-3.5 w-3.5 shrink-0 ${opt.checkCls}`} />}
+          </button>
+        );
+      })}
     </div>
   );
 }
