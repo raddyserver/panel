@@ -127,6 +127,7 @@ pub struct UpdateNodeReq {
     pub override_body: Option<Option<String>>,
     pub vars: Option<Value>,
     pub file_ids: Option<Vec<Uuid>>,
+    pub cert_ids: Option<Vec<Uuid>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,6 +180,7 @@ pub struct CertificateRow {
     pub auto_renew: bool,
     pub renew_before_days: i32,
     pub status: String,
+    pub issue_step: Option<String>,
     #[serde(skip_serializing)]
     pub cert_pem: Option<String>,
     #[serde(skip_serializing)]
@@ -212,6 +214,13 @@ pub struct CreateAcmeProviderReq {
     #[serde(default)]
     pub email: String,
     pub api_token: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateAcmeProviderReq {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub api_token: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

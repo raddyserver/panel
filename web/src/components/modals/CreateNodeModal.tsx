@@ -1,17 +1,28 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, CheckCircle2, Loader2, Plus, RefreshCw } from 'lucide-react';
+import {
+  ArrowLeft,
+  CheckCircle2,
+  FileCode2,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Server,
+  Terminal,
+} from 'lucide-react';
 import { api, type NodeRow, type TemplateRow } from '../../api';
 import { useI18n } from '../../i18n';
 import {
   CopyBox,
   Drawer,
   RegionSelect,
-  StatusBadge,
   VarsEditor,
   btnGhostCls,
   btnPrimaryCls,
-  inputCls,
 } from '../ui';
+import { ProfileDropdown } from './EditNodeModal';
+
+const fieldCls =
+  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 export function CreateNodeModal({
   open,
@@ -83,6 +94,19 @@ export function CreateNodeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step, createdNode?.id, createdNode?.status]);
 
+  const handleSelectProfile = (nextId: string) => {
+    setTemplateId(nextId);
+    const tpl = templates.find((item) => item.id === nextId);
+    if (tpl) {
+      setVarsList(
+        Object.entries(tpl.default_vars ?? {}).map(([k, v]) => ({
+          key: k,
+          value: typeof v === 'string' ? v : JSON.stringify(v),
+        })),
+      );
+    }
+  };
+
   const handleCreate = async () => {
     setBusy(true);
     try {
@@ -116,12 +140,19 @@ export function CreateNodeModal({
     <Drawer
       open={open}
       onClose={onClose}
-      widthClass="max-w-[480px]"
+      widthClass="max-w-[500px]"
       title={t('createNode.title')}
-      subtitle={t('createNode.stepSubtitle', {
-        step,
-        desc: step === 1 ? t('createNode.step1Desc') : t('createNode.step2Desc'),
-      })}
+      subtitle={step === 1 ? t('createNode.step1Desc') : t('createNode.step2Desc')}
+      headerLeading={
+        <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-indigo-400/20 bg-indigo-500/12 text-indigo-300">
+          <Server className="h-4 w-4" />
+        </span>
+      }
+      headerExtra={
+        <span className="rounded-full border border-white/[0.07] bg-white/[0.04] px-2 py-0.5 text-[10.5px] font-medium text-[#8c93a6] tabular-nums">
+          {step} / 2
+        </span>
+      }
       footer={
         step === 1 ? (
           <>
@@ -165,110 +196,116 @@ export function CreateNodeModal({
     >
       {step === 1 ? (
         <div className="animate-page-enter space-y-4">
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
-                {t('createNode.nameLabel')}
-              </label>
-              <input
-                placeholder="de-edge-1"
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                autoFocus
-                className={inputCls}
-              />
+          {/* 1. Connection Card */}
+          <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+            <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+              <Server className="h-3.5 w-3.5 text-[#7e8599]" />
+              <span>{t('editNode.connection')}</span>
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
-                {t('createNode.regionLabel')}
-              </label>
-              <RegionSelect value={region} onChange={setRegion} />
+
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                  {t('createNode.nameLabel')}
+                </label>
+                <input
+                  placeholder="de-edge-1"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  autoFocus
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  className={fieldCls}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                  {t('createNode.regionLabel')}
+                </label>
+                <RegionSelect value={region} onChange={setRegion} />
+              </div>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3">
+              <div className="col-span-2">
+                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                  {t('createNode.hostLabel')}
+                </label>
+                <input
+                  placeholder="203.0.113.10"
+                  value={host}
+                  onChange={(e) => setHost(e.target.value)}
+                  spellCheck={false}
+                  autoCorrect="off"
+                  autoCapitalize="off"
+                  className={`${fieldCls} tabular-nums`}
+                />
+              </div>
+              <div>
+                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                  {t('createNode.portLabel')}
+                </label>
+                <input
+                  type="number"
+                  value={port}
+                  onChange={(e) => setPort(Number(e.target.value))}
+                  className={`${fieldCls} tabular-nums`}
+                />
+              </div>
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
-            <div className="col-span-2">
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
-                {t('createNode.hostLabel')}
-              </label>
-              <input
-                placeholder="203.0.113.10"
-                value={host}
-                onChange={(e) => setHost(e.target.value)}
-                className={`${inputCls} tabular-nums`}
+          {/* 2. Profile & Variables Card */}
+          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+            <div className="space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+                <FileCode2 className="h-3.5 w-3.5 text-indigo-300" />
+                <span>{t('createNode.profileLabel')}</span>
+              </div>
+              <ProfileDropdown
+                templates={templates}
+                value={templateId}
+                onChange={handleSelectProfile}
               />
             </div>
-            <div>
-              <label className="mb-1 block text-[11px] text-[#838a9c]">
-                {t('createNode.portLabel')}
-              </label>
-              <input
-                type="number"
-                value={port}
-                onChange={(e) => setPort(Number(e.target.value))}
-                className={`${inputCls} tabular-nums`}
-              />
-            </div>
-          </div>
 
-          <div>
-            <label className="mb-1 block text-[11px] text-[#838a9c]">
-              {t('createNode.profileLabel')}
-            </label>
-            <select
-              value={templateId}
-              onChange={(e) => {
-                const nextId = e.target.value;
-                setTemplateId(nextId);
-                const tpl = templates.find((item) => item.id === nextId);
-                if (tpl) {
-                  setVarsList(
-                    Object.entries(tpl.default_vars ?? {}).map(([k, v]) => ({
-                      key: k,
-                      value: typeof v === 'string' ? v : JSON.stringify(v),
-                    })),
-                  );
-                }
-              }}
-              className={inputCls}
-            >
-              <option value="">{t('createNode.noProfileLater')}</option>
-              {templates.map((tpl) => (
-                <option key={tpl.id} value={tpl.id}>
-                  {tpl.name} ({tpl.format === 'caddyfile' ? 'Raddyfile' : 'JSON'})
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="space-y-2 border-t border-white/[0.06] pt-4">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#838a9c]">{t('createNode.varsLabel')}</span>
-              <button
-                type="button"
-                onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
-                className="inline-flex items-center gap-1 text-[11px] text-indigo-300 hover:text-indigo-200"
-              >
-                <Plus className="h-3 w-3" />
-                {t('common.add')}
-              </button>
+            <div className="space-y-2.5 border-t border-white/[0.06] pt-3.5">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-medium text-[#eceef2]">
+                  {t('createNode.varsLabel')}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setVarsList((prev) => [...prev, { key: '', value: '' }])}
+                  className="inline-flex items-center gap-1 rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
+                >
+                  <Plus className="h-3 w-3" />
+                  {t('common.add')}
+                </button>
+              </div>
+              {varsList.length > 0 && <VarsEditor rows={varsList} onChange={setVarsList} />}
             </div>
-            {varsList.length > 0 && (
-              <VarsEditor rows={varsList} onChange={setVarsList} />
-            )}
           </div>
         </div>
       ) : (
         createdNode && (
           <div className="animate-page-enter space-y-4">
-            <div className="flex items-center justify-between rounded-2xl border border-white/[0.06] bg-[#12151c] px-4 py-3 text-xs">
-              <div className="flex items-center gap-2.5">
-                {createdNode.status === 'online' ? (
-                  <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-                ) : (
-                  <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />
-                )}
-                <span className="text-[#eceef2]">
+            {/* Live agent connection status */}
+            <div
+              className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-xs transition-colors ${
+                createdNode.status === 'online'
+                  ? 'border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-100'
+                  : 'border-white/[0.06] bg-[#14171d] text-[#eceef2]'
+              }`}
+            >
+              {createdNode.status === 'online' ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              ) : (
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-300" />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">
                   {createdNode.status === 'online'
                     ? t('createNode.agentConnected', {
                         version: createdNode.raddy_version ?? 'raddy',
@@ -277,9 +314,8 @@ export function CreateNodeModal({
                         host: createdNode.host,
                         port: createdNode.agent_port,
                       })}
-                </span>
+                </div>
               </div>
-              <StatusBadge status={createdNode.status} />
             </div>
 
             <CopyBox
@@ -288,12 +324,19 @@ export function CreateNodeModal({
               onCopy={() => notify('ok', t('createNode.envCopied'))}
             />
 
-            <p className="text-xs leading-relaxed text-[#7e8599]">
-              {t('createNode.envInstructionsPre')}{' '}
-              <span className="text-[#d1d5db]">/etc/raddy/agent.env</span>{' '}
-              {t('createNode.envInstructionsMid')}{' '}
-              <span className="text-[#d1d5db]">systemctl enable --now raddy-agent</span>.
-            </p>
+            <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4 text-xs leading-relaxed text-[#8c93a6]">
+              <div className="flex items-center gap-2 font-medium text-[#eceef2]">
+                <Terminal className="h-3.5 w-3.5 text-[#7e8599]" />
+                <span>Setup</span>
+              </div>
+              <p>
+                {t('createNode.envInstructionsPre')}{' '}
+                <span className="text-[#e5e7eb]">/etc/raddy/agent.env</span>{' '}
+                {t('createNode.envInstructionsMid')}{' '}
+                <span className="text-[#e5e7eb]">systemctl enable --now raddy-agent</span>.
+              </p>
+              <p className="text-[11px] text-[#6f7688]">{t('createNode.capHint')}</p>
+            </div>
           </div>
         )
       )}

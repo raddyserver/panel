@@ -479,9 +479,20 @@ async fn load_or_create_acme_account(
     Ok(account)
 }
 
+async fn set_issue_step(state: &AppState, cert_id: Uuid, step: Option<&str>) {
+    let _ = sqlx::query(
+        "UPDATE certificates SET issue_step = $2, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(cert_id)
+    .bind(step)
+    .execute(&state.db)
+    .await;
+}
+
 /// Runs a full Let's Encrypt DNS-01 issuance via Cloudflare for the requested domains.
 pub async fn issue_certificate_dns01(
     state: &AppState,
+    cert_id: Uuid,
     provider: &AcmeProviderRow,
     environment: &str,
     domains: &[String],
@@ -489,6 +500,8 @@ pub async fn issue_certificate_dns01(
     if domains.is_empty() {
         bail!("at least one domain is required");
     }
+
+    set_issue_step(state, cert_id, Some("acme_order")).await;
 
     let cf_token = state
         .cipher
@@ -528,12 +541,14 @@ pub async fn issue_certificate_dns01(
             let txt_name = format!("_acme-challenge.{base}");
             let txt_value = challenge.key_authorization().dns_value();
 
+            set_issue_step(state, cert_id, Some("dns_txt")).await;
             let zone = find_cloudflare_zone(&http, &cf_token, base).await?;
             let record_id =
                 create_txt_record(&http, &cf_token, &zone.id, &txt_name, &txt_value).await?;
             created_records.push((zone.id.clone(), record_id));
 
             info!(%txt_name, zone = %zone.name, "created Cloudflare TXT record for DNS-01");
+            set_issue_step(state, cert_id, Some("dns_wait")).await;
             wait_for_txt_propagation(&http, &txt_name, &txt_value).await?;
 
             challenge
@@ -543,6 +558,7 @@ pub async fn issue_certificate_dns01(
         }
         drop(authorizations);
 
+        set_issue_step(state, cert_id, Some("finalizing")).await;
         let policy = RetryPolicy::default().timeout(Duration::from_secs(120));
         let status = order
             .poll_ready(&policy)
@@ -632,7 +648,7 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
 
     let _ = sqlx::query(
         "UPDATE certificates
-         SET status = 'issuing', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
+         SET status = 'issuing', issue_step = 'acme_order', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
          WHERE id = $1",
     )
     .bind(cert_id)
@@ -641,7 +657,9 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
 
     info!(cert = %cert.name, domains = ?cert.domains, env = %cert.environment, "starting ACME DNS-01 issuance");
 
-    match issue_certificate_dns01(&state, &provider, &cert.environment, &cert.domains).await {
+    match issue_certificate_dns01(&state, cert_id, &provider, &cert.environment, &cert.domains)
+        .await
+    {
         Ok(issued) => {
             let key_enc = match state.cipher.encrypt(&issued.key_pem) {
                 Ok(enc) => enc,
@@ -656,21 +674,20 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
             let status = compute_cert_status(issued.not_after, cert.renew_before_days);
             if let Err(err) = sqlx::query(
                 "UPDATE certificates
-                 SET status = $2,
-                     cert_pem = $3,
-                     key_pem_enc = $4,
-                     sha256 = $5,
-                     issuer = $6,
-                     serial = $7,
-                     not_before = $8,
-                     not_after = $9,
+                 SET cert_pem = $2,
+                     key_pem_enc = $3,
+                     sha256 = $4,
+                     issuer = $5,
+                     serial = $6,
+                     not_before = $7,
+                     not_after = $8,
+                     issue_step = 'pushing',
                      last_error = NULL,
                      last_issued_at = NOW(),
                      updated_at = NOW()
                  WHERE id = $1",
             )
             .bind(cert_id)
-            .bind(status)
             .bind(&issued.cert_pem)
             .bind(&key_enc)
             .bind(&issued.sha256)
@@ -687,6 +704,13 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
 
             info!(cert = %cert.name, issuer = %issued.issuer, "certificate issued; pushing to attached nodes");
             let _ = crate::api::push_certificate_to_nodes(&state, cert_id, &actor).await;
+            let _ = sqlx::query(
+                "UPDATE certificates SET status = $2, issue_step = NULL, updated_at = NOW() WHERE id = $1",
+            )
+            .bind(cert_id)
+            .bind(status)
+            .execute(&state.db)
+            .await;
         }
         Err(err) => {
             let msg = format!("{err:#}");
@@ -708,6 +732,7 @@ async fn mark_cert_error(state: &AppState, cert_id: Uuid, error: &str) -> Result
                      END
                  ELSE 'error'
              END,
+             issue_step = NULL,
              last_error = $2,
              updated_at = NOW()
          WHERE id = $1",
@@ -740,6 +765,7 @@ pub fn spawn_renewer(state: Arc<AppState>) {
         let _ = sqlx::query(
             "UPDATE certificates
              SET status = CASE WHEN cert_pem IS NOT NULL THEN 'valid' ELSE 'error' END,
+                 issue_step = NULL,
                  last_error = COALESCE(last_error, 'interrupted by panel restart'),
                  updated_at = NOW()
              WHERE status = 'issuing'",

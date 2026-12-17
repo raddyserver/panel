@@ -3,6 +3,7 @@ import { ArrowRight, Plus } from 'lucide-react';
 import {
   api,
   formatSpeed,
+  type CertificateRow,
   type DashboardData,
   type ManagedFileRow,
   type NodeRow,
@@ -44,6 +45,7 @@ export function HomePage({
   nodes,
   templates,
   files,
+  certificates,
   liveTick = 0,
   onNavigate,
   onOpenNode,
@@ -53,6 +55,7 @@ export function HomePage({
   nodes: NodeRow[];
   templates: TemplateRow[];
   files: ManagedFileRow[];
+  certificates: CertificateRow[];
   liveTick?: number;
   onNavigate: (route: NavRoute) => void;
   onOpenNode: (nodeId: string) => void;
@@ -419,10 +422,37 @@ export function HomePage({
           </div>
 
           <div className="flex items-center justify-between border-t border-white/[0.05] px-5 py-3 text-[11px] text-[#697084] tabular-nums">
-            <span>
-              {t('home.profilesCount', { count: templates.length })} ·{' '}
-              {t('home.filesCount', { count: files.length })}
-            </span>
+            <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+              <button
+                type="button"
+                onClick={() => onNavigate('profiles')}
+                className="transition-colors hover:text-[#c8cdd8]"
+              >
+                {t('home.profilesCount', { count: templates.length })}
+              </button>
+              <span className="text-[#3e4454]">·</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('files')}
+                className="transition-colors hover:text-[#c8cdd8]"
+              >
+                {t('home.filesCount', { count: files.length })}
+              </button>
+              <span className="text-[#3e4454]">·</span>
+              <button
+                type="button"
+                onClick={() => onNavigate('certs')}
+                className={`transition-colors ${
+                  certificates.some((c) => c.status === 'expired' || c.status === 'error')
+                    ? 'text-rose-300/90 hover:text-rose-200'
+                    : certificates.some((c) => c.status === 'expiring')
+                      ? 'text-amber-300/90 hover:text-amber-200'
+                      : 'hover:text-[#c8cdd8]'
+                }`}
+              >
+                {t('home.certsCount', { count: certificates.length })}
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => onNavigate('profiles')}

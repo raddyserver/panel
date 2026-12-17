@@ -17,6 +17,7 @@ import {
 import {
   api,
   formatSpeed,
+  type CertificateRow,
   type DashboardData,
   type ManagedFileRow,
   type NodeRow,
@@ -57,6 +58,7 @@ export function NodesPage({
   nodes,
   templates,
   files,
+  certificates,
   liveTick = 0,
   externalOpenNodeId,
   externalOpenCreate,
@@ -71,6 +73,7 @@ export function NodesPage({
   nodes: NodeRow[];
   templates: TemplateRow[];
   files: ManagedFileRow[];
+  certificates: CertificateRow[];
   liveTick?: number;
   externalOpenNodeId: string | null;
   externalOpenCreate?: boolean;
@@ -797,6 +800,7 @@ export function NodesPage({
         initialTab={drawerTab}
         templates={templates}
         files={files}
+        certificates={certificates}
         onClose={() => setEditingNodeId(null)}
         onOpenProfileEditor={(pid) => {
           setEditingNodeId(null);

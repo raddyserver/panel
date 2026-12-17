@@ -245,6 +245,7 @@ export default function App() {
             nodes={nodes}
             templates={templates}
             files={files}
+            certificates={certificates}
             liveTick={liveTick}
             onNavigate={(r) => navigate(r)}
             onOpenNode={openNodeById}
@@ -258,6 +259,7 @@ export default function App() {
             nodes={nodes}
             templates={templates}
             files={files}
+            certificates={certificates}
             liveTick={liveTick}
             externalOpenNodeId={pendingOpenNodeId}
             externalOpenCreate={pendingCreateNode}
@@ -338,7 +340,7 @@ function Toast({
   onClose: () => void;
 }) {
   return (
-    <div className="animate-toast-enter fixed bottom-5 right-5 z-[80] max-w-sm">
+    <div className="animate-toast-enter fixed top-20 right-6 z-[80] max-w-sm">
       <div
         className={`flex items-center gap-2.5 rounded-2xl border px-4 py-2.5 text-xs shadow-2xl shadow-black/75 backdrop-blur-xl ${
           toast.kind === 'ok'

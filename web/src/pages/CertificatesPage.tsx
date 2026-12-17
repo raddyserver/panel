@@ -10,6 +10,7 @@ import {
   Globe,
   KeyRound,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Search,
@@ -25,6 +26,7 @@ import {
 import {
   api,
   type AcmeProviderRow,
+  type CertificateIssueStep,
   type CertificateRow,
   type CertificateStatus,
   type NodeRow,
@@ -48,6 +50,74 @@ import {
 import { useI18n, type TranslationKey } from '../i18n';
 
 type StatusFilter = 'all' | 'valid' | 'expiring' | 'issues';
+
+const ISSUE_STEPS: Array<{ id: CertificateIssueStep; labelKey: TranslationKey }> = [
+  { id: 'acme_order', labelKey: 'certs.step.acme_order' },
+  { id: 'dns_txt', labelKey: 'certs.step.dns_txt' },
+  { id: 'dns_wait', labelKey: 'certs.step.dns_wait' },
+  { id: 'finalizing', labelKey: 'certs.step.finalizing' },
+  { id: 'pushing', labelKey: 'certs.step.pushing' },
+];
+
+function issueStepLabel(
+  step: CertificateIssueStep | null | undefined,
+  t: (k: TranslationKey) => string,
+): string {
+  const found = ISSUE_STEPS.find((s) => s.id === step);
+  return found ? `${t(found.labelKey)}...` : t('certs.status.issuing');
+}
+
+function IssuanceStepper({ step }: { step: CertificateIssueStep | null }) {
+  const { t } = useI18n();
+  const activeIdx = Math.max(
+    0,
+    ISSUE_STEPS.findIndex((s) => s.id === (step ?? 'acme_order')),
+  );
+
+  return (
+    <div className="rounded-2xl border border-indigo-400/20 bg-indigo-500/[0.06] px-4 py-3.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-medium text-indigo-200">
+          <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-300" />
+          <span>{issueStepLabel(step, t)}</span>
+        </div>
+        <span className="text-[11px] text-indigo-300/75 tabular-nums">
+          {activeIdx + 1} / {ISSUE_STEPS.length}
+        </span>
+      </div>
+      <div className="mt-3 grid grid-cols-5 gap-1.5">
+        {ISSUE_STEPS.map((s, idx) => {
+          const done = idx < activeIdx;
+          const current = idx === activeIdx;
+          return (
+            <div key={s.id} className="min-w-0">
+              <div
+                className={`h-1 rounded-full transition-all duration-300 ${
+                  done
+                    ? 'bg-emerald-400/80'
+                    : current
+                      ? 'animate-pulse bg-indigo-400'
+                      : 'bg-white/[0.08]'
+                }`}
+              />
+              <div
+                className={`mt-1.5 truncate text-[10px] ${
+                  done
+                    ? 'text-emerald-300/85'
+                    : current
+                      ? 'font-medium text-indigo-200'
+                      : 'text-[#666d80]'
+                }`}
+              >
+                {t(s.labelKey)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
 
 const fieldCls =
   'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
@@ -440,7 +510,7 @@ export function CertificatesPage({
                             )}
                             {cert.status === 'issuing' && (
                               <span className="rounded-md border border-indigo-400/25 bg-indigo-500/12 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
-                                {t('certs.status.issuing')}
+                                {issueStepLabel(cert.issue_step, t)}
                               </span>
                             )}
                             {cert.last_error && (
@@ -474,7 +544,9 @@ export function CertificatesPage({
                       {/* Expiry / Validity */}
                       <div className="min-w-0">
                         {cert.status === 'issuing' ? (
-                          <div className="text-xs text-indigo-300">{t('certs.status.issuing')}</div>
+                          <div className="text-xs text-indigo-300">
+                            {issueStepLabel(cert.issue_step, t)}
+                          </div>
                         ) : days !== null ? (
                           <div>
                             <div className="flex items-baseline justify-between gap-2">
@@ -968,6 +1040,8 @@ function CertificateDrawer({
         {/* Existing certificate telemetry + snippet */}
         {cert && (
           <>
+            {cert.status === 'issuing' && <IssuanceStepper step={cert.issue_step} />}
+
             <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#14171d]">
               <div className="px-4 py-3">
                 <div className="text-[11px] text-[#7e8599]">{t('certs.statusLabel')}</div>
@@ -1324,6 +1398,7 @@ function DnsProvidersDrawer({
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const { t } = useI18n();
+  const [editingProvider, setEditingProvider] = useState<AcmeProviderRow | null>(null);
   const [name, setName] = useState('Cloudflare');
   const [apiToken, setApiToken] = useState('');
   const [email, setEmail] = useState('');
@@ -1336,6 +1411,26 @@ function DnsProvidersDrawer({
   const [savedVerify, setSavedVerify] = useState<
     Record<string, { ok: boolean; text: string; zones?: string[] }>
   >({});
+
+  const startEdit = (p: AcmeProviderRow) => {
+    setEditingProvider(p);
+    setName(p.name);
+    setEmail(p.email);
+    setApiToken('');
+    setShowToken(false);
+    setVerifyResult(null);
+    setVerifyError(null);
+  };
+
+  const resetForm = () => {
+    setEditingProvider(null);
+    setName('Cloudflare');
+    setApiToken('');
+    setEmail('');
+    setShowToken(false);
+    setVerifyResult(null);
+    setVerifyError(null);
+  };
 
   const handleTestSaved = async (provider: AcmeProviderRow) => {
     setTestingId(provider.id);
@@ -1375,20 +1470,27 @@ function DnsProvidersDrawer({
   };
 
   const handleSave = async () => {
-    if (!name.trim() || !apiToken.trim()) return;
+    if (!name.trim()) return;
+    if (!editingProvider && !apiToken.trim()) return;
     setSaving(true);
     try {
-      const created = await api.createAcmeProvider({
-        name: name.trim(),
-        email: email.trim(),
-        api_token: apiToken.trim(),
-      });
-      notify('ok', t('certs.providerSaved', { name: created.name }));
-      setName('Cloudflare');
-      setApiToken('');
-      setEmail('');
-      setVerifyResult(null);
-      setVerifyError(null);
+      if (editingProvider) {
+        const updated = await api.updateAcmeProvider(editingProvider.id, {
+          name: name.trim(),
+          email: email.trim(),
+          ...(apiToken.trim() ? { api_token: apiToken.trim() } : {}),
+        });
+        notify('ok', t('certs.providerUpdated', { name: updated.name }));
+        resetForm();
+      } else {
+        const created = await api.createAcmeProvider({
+          name: name.trim(),
+          email: email.trim(),
+          api_token: apiToken.trim(),
+        });
+        notify('ok', t('certs.providerSaved', { name: created.name }));
+        resetForm();
+      }
       await onRefresh();
     } catch (e) {
       notify('err', (e as Error).message);
@@ -1461,6 +1563,12 @@ function DnsProvidersDrawer({
                         </button>
                         <IconBtn
                           size="sm"
+                          title={t('common.edit')}
+                          onClick={() => startEdit(p)}
+                          icon={<Pencil className="h-3.5 w-3.5" />}
+                        />
+                        <IconBtn
+                          size="sm"
                           title={t('common.delete')}
                           onClick={() =>
                             onConfirm({
@@ -1503,11 +1611,26 @@ function DnsProvidersDrawer({
           )}
         </div>
 
-        {/* Add Cloudflare token card */}
+        {/* Add / Edit Cloudflare token card */}
         <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
-          <div className="flex items-center gap-2 text-xs font-medium text-white">
-            <KeyRound className="h-3.5 w-3.5 text-amber-300" />
-            <span>{t('certs.addCfTitle')}</span>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-medium text-white">
+              <KeyRound className="h-3.5 w-3.5 text-amber-300" />
+              <span>
+                {editingProvider
+                  ? t('certs.editCfTitle', { name: editingProvider.name })
+                  : t('certs.addCfTitle')}
+              </span>
+            </div>
+            {editingProvider && (
+              <button
+                type="button"
+                onClick={resetForm}
+                className="text-[11px] text-[#7e8599] transition-colors hover:text-white"
+              >
+                {t('common.cancel')}
+              </button>
+            )}
           </div>
 
           <label className="block space-y-1.5">
@@ -1528,7 +1651,9 @@ function DnsProvidersDrawer({
               <span className="text-[11px] font-medium text-[#8c93a6]">
                 {t('certs.cfTokenLabel')}
               </span>
-              <span className="text-[10.5px] text-[#6f7688]">{t('certs.cfTokenHint')}</span>
+              <span className="text-[10.5px] text-[#6f7688]">
+                {editingProvider ? t('certs.cfTokenKeepHint') : t('certs.cfTokenHint')}
+              </span>
             </div>
             <div className="relative">
               <input
@@ -1539,7 +1664,9 @@ function DnsProvidersDrawer({
                   setVerifyResult(null);
                   setVerifyError(null);
                 }}
-                placeholder="Cloudflare API Token"
+                placeholder={
+                  editingProvider ? editingProvider.token_hint : 'Cloudflare API Token'
+                }
                 spellCheck={false}
                 autoComplete="off"
                 className={`${fieldCls} pr-9`}
@@ -1604,7 +1731,7 @@ function DnsProvidersDrawer({
             </button>
             <button
               type="button"
-              disabled={saving || !name.trim() || !apiToken.trim()}
+              disabled={saving || !name.trim() || (!editingProvider && !apiToken.trim())}
               onClick={() => void handleSave()}
               className={btnPrimaryCls}
             >

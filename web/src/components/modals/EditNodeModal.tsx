@@ -14,6 +14,7 @@ import {
   RotateCw,
   Save,
   Server,
+  ShieldCheck,
   Trash2,
   Upload,
   X,
@@ -22,6 +23,7 @@ import {
   api,
   formatBytes,
   formatSpeed,
+  type CertificateRow,
   type DeployResult,
   type ManagedFileRow,
   type NodeRow,
@@ -105,6 +107,7 @@ export function EditNodeModal({
   initialTab = 'overview',
   templates,
   files,
+  certificates,
   onClose,
   onOpenProfileEditor,
   onRefresh,
@@ -115,6 +118,7 @@ export function EditNodeModal({
   initialTab?: NodeDrawerTab;
   templates: TemplateRow[];
   files: ManagedFileRow[];
+  certificates: CertificateRow[];
   onClose: () => void;
   onOpenProfileEditor: (profileId: string) => void;
   onRefresh: () => Promise<void>;
@@ -137,6 +141,8 @@ export function EditNodeModal({
   const [overrideBody, setOverrideBody] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [attachedCerts, setAttachedCerts] = useState<string[]>([]);
+  const [copiedAttachment, setCopiedAttachment] = useState<string | null>(null);
   const [baselineSig, setBaselineSig] = useState('');
 
   const [cpuSeries, setCpuSeries] = useState<number[]>([]);
@@ -157,6 +163,7 @@ export function EditNodeModal({
     ov: string,
     v: Array<{ key: string; value: string }>,
     f: string[],
+    c: string[],
   ) =>
     JSON.stringify({
       n: n.trim(),
@@ -170,11 +177,33 @@ export function EditNodeModal({
         .map((x) => [x.key.trim(), x.value] as const)
         .sort((a, b) => a[0].localeCompare(b[0])),
       f: [...f].sort(),
+      c: [...c].sort(),
     });
 
   const currentSig = useMemo(
-    () => makeSig(name, host, port, region, templateId, overrideBody, varsList, attachedFiles),
-    [name, host, port, region, templateId, overrideBody, varsList, attachedFiles],
+    () =>
+      makeSig(
+        name,
+        host,
+        port,
+        region,
+        templateId,
+        overrideBody,
+        varsList,
+        attachedFiles,
+        attachedCerts,
+      ),
+    [
+      name,
+      host,
+      port,
+      region,
+      templateId,
+      overrideBody,
+      varsList,
+      attachedFiles,
+      attachedCerts,
+    ],
   );
   const isDirty = baselineSig !== '' && currentSig !== baselineSig;
 
@@ -187,6 +216,7 @@ export function EditNodeModal({
       `node:${src.id}`,
     );
     const fids = src.file_ids ?? [];
+    const cids = src.cert_ids ?? [];
     const hasCustomOverride = Boolean(src.override_body?.trim());
     const effectiveTemplateId = hasCustomOverride ? '' : (src.template_id ?? '');
     setName(src.name);
@@ -197,6 +227,7 @@ export function EditNodeModal({
     setOverrideBody(src.override_body ?? '');
     setVarsList(vars);
     setAttachedFiles(fids);
+    setAttachedCerts(cids);
     setBaselineSig(
       makeSig(
         src.name,
@@ -207,6 +238,7 @@ export function EditNodeModal({
         src.override_body ?? '',
         vars,
         fids,
+        cids,
       ),
     );
   }, []);
@@ -218,12 +250,14 @@ export function EditNodeModal({
     ]);
     if (detailRes.status === 'fulfilled' && updateFilesBaseline) {
       const fids = detailRes.value.file_ids ?? [];
+      const cids = detailRes.value.cert_ids ?? [];
       setAttachedFiles(fids);
+      setAttachedCerts(cids);
       setBaselineSig((prev) => {
         if (!prev) return prev;
         try {
           const parsed = JSON.parse(prev) as Record<string, unknown>;
-          return JSON.stringify({ ...parsed, f: [...fids].sort() });
+          return JSON.stringify({ ...parsed, f: [...fids].sort(), c: [...cids].sort() });
         } catch {
           return prev;
         }
@@ -291,8 +325,9 @@ export function EditNodeModal({
       override_body: templateId ? null : overrideBody.trim() ? overrideBody : null,
       vars,
       file_ids: attachedFiles,
+      cert_ids: attachedCerts,
     };
-  }, [name, host, port, region, templateId, overrideBody, varsList, attachedFiles]);
+  }, [name, host, port, region, templateId, overrideBody, varsList, attachedFiles, attachedCerts]);
 
   const handleSave = useCallback(
     async (alsoDeploy = false) => {
@@ -948,7 +983,99 @@ export function EditNodeModal({
             />
           </div>
 
-          {/* 2. Attached Files (only if any exist in panel) */}
+          {/* 3. Attached Certificates (only if any exist in panel) */}
+          {certificates.length > 0 && (
+            <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-300/85" />
+                  <span>{t('editNode.certs')}</span>
+                  <span className="text-[11px] font-normal text-[#697084] tabular-nums">
+                    {attachedCerts.length} / {certificates.length}
+                  </span>
+                </div>
+              </div>
+              <div className="space-y-1.5">
+                {certificates.map((c) => {
+                  const checked = attachedCerts.includes(c.id);
+                  const snippet = `tls ${c.cert_path} ${c.key_path}`;
+                  const dotCls =
+                    c.status === 'valid'
+                      ? 'bg-emerald-400'
+                      : c.status === 'expiring'
+                        ? 'bg-amber-400'
+                        : c.status === 'issuing'
+                          ? 'bg-indigo-400 animate-pulse'
+                          : c.status === 'expired' || c.status === 'error'
+                            ? 'bg-rose-400'
+                            : 'bg-[#697084]';
+                  return (
+                    <div
+                      key={c.id}
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-all ${
+                        checked
+                          ? 'border-indigo-400/30 bg-indigo-500/[0.08] text-white'
+                          : 'border-white/[0.05] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.1]'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachedCerts((prev) =>
+                            checked ? prev.filter((id) => id !== c.id) : [...prev, c.id],
+                          )
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                            checked
+                              ? 'border-indigo-400 bg-indigo-500 text-white'
+                              : 'border-white/15 bg-transparent'
+                          }`}
+                        >
+                          {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                        </span>
+                        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotCls}`} />
+                        <span className="truncate font-medium">{c.name}</span>
+                        <span className="hidden truncate text-[11px] text-[#697084] sm:inline">
+                          {c.domains[0]}
+                          {c.domains.length > 1 ? ` +${c.domains.length - 1}` : ''}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        title={t('certs.copyTls')}
+                        onClick={() => {
+                          if (copyText(snippet)) {
+                            setCopiedAttachment(`cert:${c.id}`);
+                            notify('ok', t('certs.tlsCopied'));
+                            setTimeout(
+                              () =>
+                                setCopiedAttachment((cur) =>
+                                  cur === `cert:${c.id}` ? null : cur,
+                                ),
+                              1500,
+                            );
+                          }
+                        }}
+                        className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] text-[#7e8599] transition-colors hover:bg-white/[0.06] hover:text-white"
+                      >
+                        {copiedAttachment === `cert:${c.id}` ? (
+                          <Check className="h-3 w-3 text-emerald-300" />
+                        ) : (
+                          <Copy className="h-3 w-3" />
+                        )}
+                        <span className="hidden sm:inline">tls</span>
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* 4. Attached Files (only if any exist in panel) */}
           {files.length > 0 && (
             <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
               <div className="text-xs font-medium text-[#eceef2]">
@@ -960,32 +1087,61 @@ export function EditNodeModal({
               <div className="space-y-1.5">
                 {files.map((f) => {
                   const checked = attachedFiles.includes(f.id);
+                  const path = `managed/${f.rel_path}`;
                   return (
-                    <label
+                    <div
                       key={f.id}
-                      className={`flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2.5 transition-all ${
+                      className={`flex items-center justify-between gap-2 rounded-xl border px-3 py-2 transition-all ${
                         checked
-                          ? 'border-indigo-400/30 bg-indigo-500/[0.09] text-white'
+                          ? 'border-indigo-400/30 bg-indigo-500/[0.08] text-white'
                           : 'border-white/[0.05] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.1]'
                       }`}
                     >
-                      <span className="flex min-w-0 items-center gap-2.5">
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() =>
-                            setAttachedFiles((prev) =>
-                              checked ? prev.filter((id) => id !== f.id) : [...prev, f.id],
-                            )
-                          }
-                          className="accent-indigo-500"
-                        />
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAttachedFiles((prev) =>
+                            checked ? prev.filter((id) => id !== f.id) : [...prev, f.id],
+                          )
+                        }
+                        className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
+                      >
+                        <span
+                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                            checked
+                              ? 'border-indigo-400 bg-indigo-500 text-white'
+                              : 'border-white/15 bg-transparent'
+                          }`}
+                        >
+                          {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                        </span>
                         <span className="truncate font-medium">{f.name}</span>
-                      </span>
-                      <span className="ml-2 shrink-0 text-[11px] text-[#697084]">
-                        managed/{f.rel_path}
-                      </span>
-                    </label>
+                      </button>
+                      <button
+                        type="button"
+                        title={t('files.copyPath')}
+                        onClick={() => {
+                          if (copyText(path)) {
+                            setCopiedAttachment(`file:${f.id}`);
+                            setTimeout(
+                              () =>
+                                setCopiedAttachment((cur) =>
+                                  cur === `file:${f.id}` ? null : cur,
+                                ),
+                              1500,
+                            );
+                          }
+                        }}
+                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-0.5 text-[11px] text-[#697084] transition-colors hover:bg-white/[0.06] hover:text-white"
+                      >
+                        <span className="max-w-[160px] truncate">{path}</span>
+                        {copiedAttachment === `file:${f.id}` ? (
+                          <Check className="h-3 w-3 text-emerald-300" />
+                        ) : (
+                          <Copy className="h-3 w-3 opacity-60" />
+                        )}
+                      </button>
+                    </div>
                   );
                 })}
               </div>
@@ -1023,7 +1179,7 @@ export function EditNodeModal({
   );
 }
 
-function ProfileDropdown({
+export function ProfileDropdown({
   templates,
   value,
   onChange,

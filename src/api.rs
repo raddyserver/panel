@@ -5,7 +5,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, patch, post},
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::Deserialize;
@@ -23,8 +23,8 @@ use crate::{
     models::{
         AcmeProviderRow, AuditRow, CertificateRow, CreateAcmeProviderReq, CreateCertificateReq,
         CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeCertificateRow,
-        NodeRow, RevisionRow, TemplateRow, UpdateCertificateReq, UpdateNodeReq, UpsertFileReq,
-        UpsertTemplateReq, VerifyCloudflareTokenReq,
+        NodeRow, RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq,
+        UpdateNodeReq, UpsertFileReq, UpsertTemplateReq, VerifyCloudflareTokenReq,
     },
     poller::poll_one_node,
     template::{render_config, sha256_str},
@@ -123,7 +123,10 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/acme-providers/{id}/verify",
             post(verify_saved_acme_provider),
         )
-        .route("/api/v1/acme-providers/{id}", delete(delete_acme_provider))
+        .route(
+            "/api/v1/acme-providers/{id}",
+            patch(update_acme_provider).delete(delete_acme_provider),
+        )
         .route(
             "/api/v1/certificates",
             get(list_certificates).post(create_certificate),
@@ -404,11 +407,20 @@ async fn get_node(
             .bind(id)
             .fetch_all(&state.db)
             .await?;
+    let cert_ids: Vec<(Uuid,)> =
+        sqlx::query_as("SELECT cert_id FROM node_certificates WHERE node_id = $1")
+            .bind(id)
+            .fetch_all(&state.db)
+            .await?;
     let mut val = serde_json::to_value(&node).unwrap_or_default();
     if let Some(obj) = val.as_object_mut() {
         obj.insert(
             "file_ids".to_owned(),
             json!(file_ids.into_iter().map(|(fid,)| fid).collect::<Vec<_>>()),
+        );
+        obj.insert(
+            "cert_ids".to_owned(),
+            json!(cert_ids.into_iter().map(|(cid,)| cid).collect::<Vec<_>>()),
         );
     }
     Ok(Json(val))
@@ -564,6 +576,25 @@ async fn update_node(
             )
             .bind(id)
             .bind(fid)
+            .execute(&state.db)
+            .await?;
+        }
+    }
+
+    if let Some(cert_ids) = req.cert_ids {
+        sqlx::query(
+            "DELETE FROM node_certificates WHERE node_id = $1 AND NOT (cert_id = ANY($2))",
+        )
+        .bind(id)
+        .bind(&cert_ids)
+        .execute(&state.db)
+        .await?;
+        for cid in cert_ids {
+            sqlx::query(
+                "INSERT INTO node_certificates (node_id, cert_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
+            )
+            .bind(id)
+            .bind(cid)
             .execute(&state.db)
             .await?;
         }
@@ -1610,6 +1641,83 @@ async fn create_acme_provider(
     })))
 }
 
+async fn update_acme_provider(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateAcmeProviderReq>,
+) -> ApiResult<Json<Value>> {
+    let mut row: AcmeProviderRow = sqlx::query_as("SELECT * FROM acme_providers WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    if let Some(name) = req.name {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "provider name cannot be empty".into(),
+            ));
+        }
+        row.name = trimmed.to_owned();
+    }
+    if let Some(email) = req.email {
+        row.email = email.trim().to_owned();
+    }
+    if let Some(raw_token) = req.api_token {
+        let trimmed = raw_token.trim();
+        if !trimmed.is_empty() {
+            row.api_token_enc = state
+                .cipher
+                .encrypt(trimmed)
+                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+            row.token_hint = mask_token(trimmed);
+        }
+    }
+
+    let updated: AcmeProviderRow = sqlx::query_as(
+        "UPDATE acme_providers
+         SET name = $2, email = $3, token_hint = $4, api_token_enc = $5, updated_at = NOW()
+         WHERE id = $1
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&row.name)
+    .bind(&row.email)
+    .bind(&row.token_hint)
+    .bind(&row.api_token_enc)
+    .fetch_one(&state.db)
+    .await?;
+
+    let (cert_count,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM certificates WHERE provider_id = $1")
+            .bind(id)
+            .fetch_one(&state.db)
+            .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "acme_provider.update",
+        "acme_provider",
+        &id.to_string(),
+        json!({ "name": updated.name }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "id": updated.id,
+        "name": updated.name,
+        "provider": updated.provider,
+        "email": updated.email,
+        "token_hint": updated.token_hint,
+        "cert_count": cert_count,
+        "created_at": updated.created_at,
+        "updated_at": updated.updated_at,
+    })))
+}
+
 async fn delete_acme_provider(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
@@ -1672,6 +1780,7 @@ fn serialize_cert_with_nodes(
         "auto_renew": cert.auto_renew,
         "renew_before_days": cert.renew_before_days,
         "status": effective_status,
+        "issue_step": cert.issue_step,
         "has_cert": cert.cert_pem.is_some(),
         "cert_path": format!("managed/certs/{}.crt", cert.name),
         "key_path": format!("managed/certs/{}.key", cert.name),

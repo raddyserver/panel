@@ -73,6 +73,7 @@ export interface NodeRow {
     };
   } | null;
   file_ids?: string[];
+  cert_ids?: string[];
   created_at: string;
   updated_at: string;
 }
@@ -125,6 +126,7 @@ export interface NodeCertificateState {
 }
 
 export type CertificateStatus = 'pending' | 'issuing' | 'valid' | 'expiring' | 'expired' | 'error';
+export type CertificateIssueStep = 'acme_order' | 'dns_txt' | 'dns_wait' | 'finalizing' | 'pushing';
 
 export interface CertificateRow {
   id: string;
@@ -136,6 +138,7 @@ export interface CertificateRow {
   auto_renew: boolean;
   renew_before_days: number;
   status: CertificateStatus;
+  issue_step: CertificateIssueStep | null;
   has_cert: boolean;
   cert_path: string;
   key_path: string;
@@ -316,10 +319,13 @@ export const api = {
   deleteTemplate: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/templates/${id}`, { method: 'DELETE' }),
   deployTemplate: (id: string) =>
-    request<{ deployed: number; results: Array<{ node_name: string; outcome: { ok: boolean; error?: string } }> }>(
-      `/api/v1/templates/${id}/deploy`,
-      { method: 'POST' },
-    ),
+    request<{
+      deployed: number;
+      results: Array<{
+        node_name: string;
+        outcome: { ok: boolean; error?: string; result?: { error?: string } };
+      }>;
+    }>(`/api/v1/templates/${id}/deploy`, { method: 'POST' }),
 
   listFiles: () => request<ManagedFileRow[]>('/api/v1/files'),
   createFile: (payload: Record<string, unknown>) =>
@@ -347,6 +353,14 @@ export const api = {
     request<AcmeProviderRow>('/api/v1/acme-providers', {
       method: 'POST',
       body: JSON.stringify({ provider: 'cloudflare', ...payload }),
+    }),
+  updateAcmeProvider: (
+    id: string,
+    payload: { name?: string; email?: string; api_token?: string },
+  ) =>
+    request<AcmeProviderRow>(`/api/v1/acme-providers/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
     }),
   deleteAcmeProvider: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/acme-providers/${id}`, { method: 'DELETE' }),

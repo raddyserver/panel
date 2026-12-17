@@ -108,6 +108,8 @@ const ru = {
   'home.profilesShort': '{count} проф.',
   'home.profilesCount': '{count} профилей',
   'home.filesCount': '{count} файлов',
+  'home.certsCount': '{count} серт.',
+  'home.certsAttention': '{count} требуют внимания',
   'home.manage': 'Управление',
   'home.clusterLoad': 'Нагрузка кластера',
   'home.clusterLoadSub': 'Потоки и средняя загрузка CPU за последний час',
@@ -225,6 +227,7 @@ const ru = {
   'editNode.nodeVars': 'Переменные ноды',
   'editNode.varsEmpty': 'Переопределений нет — применяются значения по умолчанию из профиля.',
   'editNode.files': 'Файлы',
+  'editNode.certs': 'Сертификаты',
   'editNode.unresolvedVars': 'Незаданные переменные: {vars}',
 
   // ProfilesPage
@@ -436,6 +439,15 @@ const ru = {
   'certs.issuerLabel': 'Издатель',
   'certs.expiresLabel': 'Истекает',
   'certs.statusLabel': 'Статус',
+  'certs.step.acme_order': 'Запрос ACME',
+  'certs.step.dns_txt': 'TXT в Cloudflare',
+  'certs.step.dns_wait': 'Ожидание DNS',
+  'certs.step.finalizing': 'Выпуск CA',
+  'certs.step.pushing': 'Доставка',
+  'certs.editCfTitle': 'Редактирование «{name}»',
+  'certs.cfTokenKeepHint': 'Оставьте пустым, чтобы не менять токен',
+  'certs.providerUpdated': 'Провайдер «{name}» обновлён',
+  'createNode.capHint': 'Для портов 80/443 в systemd-юните raddy добавьте AmbientCapabilities=CAP_NET_BIND_SERVICE.',
 } as const;
 
 export type TranslationKey = keyof typeof ru;
@@ -544,6 +556,8 @@ const en: Record<TranslationKey, string> = {
   'home.profilesShort': '{count} prof.',
   'home.profilesCount': '{count} profiles',
   'home.filesCount': '{count} files',
+  'home.certsCount': '{count} certs',
+  'home.certsAttention': '{count} need attention',
   'home.manage': 'Manage',
   'home.clusterLoad': 'Cluster load',
   'home.clusterLoadSub': 'Active streams and average CPU over the last hour',
@@ -661,6 +675,7 @@ const en: Record<TranslationKey, string> = {
   'editNode.nodeVars': 'Node variables',
   'editNode.varsEmpty': 'No overrides — profile defaults apply.',
   'editNode.files': 'Files',
+  'editNode.certs': 'Certificates',
   'editNode.unresolvedVars': 'Unresolved variables: {vars}',
 
   // ProfilesPage
@@ -872,6 +887,15 @@ const en: Record<TranslationKey, string> = {
   'certs.issuerLabel': 'Issuer',
   'certs.expiresLabel': 'Expires',
   'certs.statusLabel': 'Status',
+  'certs.step.acme_order': 'ACME order',
+  'certs.step.dns_txt': 'Cloudflare TXT',
+  'certs.step.dns_wait': 'DNS propagation',
+  'certs.step.finalizing': 'Finalize cert',
+  'certs.step.pushing': 'Push to nodes',
+  'certs.editCfTitle': 'Edit "{name}"',
+  'certs.cfTokenKeepHint': 'Leave blank to keep current token',
+  'certs.providerUpdated': 'Updated provider "{name}"',
+  'createNode.capHint': 'For ports 80/443, include AmbientCapabilities=CAP_NET_BIND_SERVICE in raddy.service.',
 };
 
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };
