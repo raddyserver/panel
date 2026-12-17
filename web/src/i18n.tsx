@@ -663,16 +663,8 @@ const en: Record<TranslationKey, string> = {
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };
 
 function detectInitialLocale(): Locale {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved === 'ru' || saved === 'en') return saved;
-  } catch {
-    // ignore storage errors
-  }
-  if (typeof navigator !== 'undefined' && navigator.language) {
-    return navigator.language.toLowerCase().startsWith('ru') ? 'ru' : 'en';
-  }
-  return 'ru';
+  // Temporarily locked to English while UI design is finalized; Russian dictionary remains ready.
+  return 'en';
 }
 
 interface I18nContextValue {

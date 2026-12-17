@@ -51,7 +51,6 @@ export default function App() {
   const [nodes, setNodes] = useState<NodeRow[]>([]);
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [files, setFiles] = useState<ManagedFileRow[]>([]);
-  const [refreshing, setRefreshing] = useState(false);
   const [liveTick, setLiveTick] = useState(0);
   const liveInFlightRef = useRef(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -104,29 +103,23 @@ export default function App() {
     }
   }, [notify]);
 
-  const refreshAll = useCallback(
-    async (silent = true) => {
-      if (!silent) setRefreshing(true);
-      try {
-        const [d, n, t, f] = await Promise.all([
-          api.dashboard(),
-          api.listNodes(),
-          api.listTemplates(),
-          api.listFiles(),
-        ]);
-        setDashboard(d);
-        setNodes(n);
-        setTemplates(t);
-        setFiles(f);
-        setLiveTick((v) => v + 1);
-      } catch (e) {
-        notify('err', (e as Error).message);
-      } finally {
-        if (!silent) setRefreshing(false);
-      }
-    },
-    [notify],
-  );
+  const refreshAll = useCallback(async () => {
+    try {
+      const [d, n, t, f] = await Promise.all([
+        api.dashboard(),
+        api.listNodes(),
+        api.listTemplates(),
+        api.listFiles(),
+      ]);
+      setDashboard(d);
+      setNodes(n);
+      setTemplates(t);
+      setFiles(f);
+      setLiveTick((v) => v + 1);
+    } catch (e) {
+      notify('err', (e as Error).message);
+    }
+  }, [notify]);
 
   const refreshLive = useCallback(async () => {
     if (liveInFlightRef.current || document.hidden) return;
@@ -149,7 +142,7 @@ export default function App() {
 
   useEffect(() => {
     if (auth?.authenticated) {
-      void refreshAll(true);
+      void refreshAll();
       const id = setInterval(() => void refreshLive(), 2000);
       const onVisibility = () => {
         if (!document.hidden) void refreshLive();
@@ -211,8 +204,6 @@ export default function App() {
         onSelect={(next) => navigate(next, null)}
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
-        refreshing={refreshing}
-        onRefresh={() => void refreshAll(false)}
         onOpenSearch={() => setPaletteOpen(true)}
         onLogout={async () => {
           await api.logout();
@@ -245,7 +236,7 @@ export default function App() {
             onClearExternalNode={() => setPendingOpenNodeId(null)}
             onClearExternalCreate={() => setPendingCreateNode(false)}
             onOpenProfileEditor={(pid) => navigate('profiles', pid)}
-            onRefresh={() => refreshAll(true)}
+            onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}
           />
@@ -259,7 +250,7 @@ export default function App() {
             selectedProfileId={selectedProfileId}
             onSelectProfile={(id) => navigate('profiles', id)}
             onOpenNode={openNodeById}
-            onRefresh={() => refreshAll(true)}
+            onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}
           />
@@ -270,7 +261,7 @@ export default function App() {
             files={files}
             externalOpenFileId={pendingOpenFileId}
             onClearExternalFile={() => setPendingOpenFileId(null)}
-            onRefresh={() => refreshAll(true)}
+            onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}
           />

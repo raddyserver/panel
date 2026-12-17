@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { api } from '../api';
-import { LangSwitcher, btnPrimaryCls, inputCls } from '../components/ui';
+import { btnPrimaryCls, inputCls } from '../components/ui';
 import { useI18n } from '../i18n';
 
 export function AuthScreen({
@@ -35,11 +35,7 @@ export function AuthScreen({
   };
 
   return (
-    <div className="relative flex min-h-screen items-center justify-center bg-[#111318] p-4">
-      <div className="fixed top-5 right-5">
-        <LangSwitcher />
-      </div>
-
+    <div className="flex min-h-screen items-center justify-center bg-[#111318] p-4">
       <form
         onSubmit={submit}
         className="w-full max-w-[360px] space-y-5 rounded-2xl border border-white/[0.07] bg-[#171a21] p-6 shadow-2xl shadow-black/50"

@@ -1,6 +1,6 @@
-import { FileCode2, FolderOpen, Home, LogOut, RefreshCw, Search, Server } from 'lucide-react';
+import { FileCode2, FolderOpen, Home, LogOut, Search, Server } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../i18n';
-import { IconBtn, LangSwitcher, useLiquidPill } from './ui';
+import { IconBtn, useLiquidPill } from './ui';
 
 export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files';
 
@@ -16,8 +16,6 @@ export function TopNav({
   onSelect,
   version,
   username,
-  refreshing,
-  onRefresh,
   onOpenSearch,
   onLogout,
 }: {
@@ -25,8 +23,6 @@ export function TopNav({
   onSelect: (route: NavRoute) => void;
   version: string;
   username: string;
-  refreshing: boolean;
-  onRefresh: () => void;
   onOpenSearch: () => void;
   onLogout: () => void;
 }) {
@@ -96,15 +92,6 @@ export function TopNav({
           <Search className="h-3.5 w-3.5" />
           <span className="text-[11px] leading-none text-[#6f7688]">⌘K</span>
         </button>
-
-        <IconBtn
-          size="sm"
-          title={t('nav.refresh')}
-          onClick={onRefresh}
-          icon={<RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
-        />
-
-        <LangSwitcher />
 
         <span className="hidden text-xs text-[#6f7688] tabular-nums lg:inline">v{version}</span>
 
