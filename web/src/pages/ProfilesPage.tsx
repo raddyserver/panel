@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -398,46 +398,17 @@ export function ProfilesPage({
         <div
           className={`flex flex-col items-start gap-4 md:flex-row ${fullscreen ? 'min-h-0 flex-1 items-stretch' : ''}`}
         >
-          {/* P1 Left Sidebar: Invisible sticky viewport-height scroll container */}
+          {/* P1 Left Sidebar: Sticky viewport-height scroll container with smooth edge fades */}
           {!fullscreen && (
-            <aside className="max-h-[320px] w-full shrink-0 space-y-2 overflow-y-auto overscroll-contain pr-1 md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[460px] md:w-[232px]">
-              {templates.map((tpl) => {
-                const active = tpl.id === activeProfile?.id;
-                const count = nodes.filter((n) => n.template_id === tpl.id).length;
-                return (
-                  <button
-                    key={tpl.id}
-                    type="button"
-                    onClick={() => requestSwitchProfile(tpl.id)}
-                    className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
-                      active
-                        ? 'border-indigo-400/40 bg-[#1a1e29]'
-                        : 'border-white/[0.06] bg-[#171a21] hover:border-white/[0.12] hover:bg-[#191d26]'
-                    }`}
-                  >
-                    <ProfileIcon format={tpl.format} />
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span
-                          className={`truncate text-[13px] font-medium ${
-                            active ? 'text-white' : 'text-[#d1d5db]'
-                          }`}
-                        >
-                          {tpl.name}
-                        </span>
-                        {active && isDirty && (
-                          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
-                        )}
-                      </div>
-                      <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
-                        <span>{t('profiles.nodesCount', { count })}</span>
-                        <span>{formatRelativeTime(tpl.updated_at, locale)}</span>
-                      </div>
-                    </div>
-                  </button>
-                );
-              })}
-            </aside>
+            <ProfileListSidebar
+              templates={templates}
+              nodes={nodes}
+              activeProfileId={activeProfile?.id ?? null}
+              isDirty={isDirty}
+              locale={locale}
+              onSelect={requestSwitchProfile}
+              nodesCountLabel={(count) => t('profiles.nodesCount', { count })}
+            />
           )}
 
           {/* Center + M2 Right Column */}
@@ -885,6 +856,105 @@ export function ProfilesPage({
         notify={notify}
       />
     </div>
+  );
+}
+
+function ProfileListSidebar({
+  templates,
+  nodes,
+  activeProfileId,
+  isDirty,
+  locale,
+  onSelect,
+  nodesCountLabel,
+}: {
+  templates: TemplateRow[];
+  nodes: NodeRow[];
+  activeProfileId: string | null;
+  isDirty: boolean;
+  locale: 'ru' | 'en';
+  onSelect: (id: string) => void;
+  nodesCountLabel: (count: number) => string;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const [fadeTop, setFadeTop] = useState(false);
+  const [fadeBottom, setFadeBottom] = useState(false);
+
+  const updateFades = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    setFadeTop(el.scrollTop > 4);
+    setFadeBottom(el.scrollTop + el.clientHeight < el.scrollHeight - 4);
+  }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    updateFades();
+    const ro = new ResizeObserver(updateFades);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [templates.length, updateFades]);
+
+  return (
+    <aside className="relative max-h-[320px] w-full shrink-0 md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[460px] md:w-[232px]">
+      <div
+        ref={scrollRef}
+        onScroll={updateFades}
+        className="h-full space-y-2 overflow-y-auto overscroll-contain pr-1 pb-3"
+      >
+        {templates.map((tpl) => {
+          const active = tpl.id === activeProfileId;
+          const count = nodes.filter((n) => n.template_id === tpl.id).length;
+          return (
+            <button
+              key={tpl.id}
+              type="button"
+              onClick={() => onSelect(tpl.id)}
+              className={`flex w-full items-center gap-3 rounded-2xl border p-3 text-left transition-all ${
+                active
+                  ? 'border-indigo-400/40 bg-[#1a1e29]'
+                  : 'border-white/[0.06] bg-[#171a21] hover:border-white/[0.12] hover:bg-[#191d26]'
+              }`}
+            >
+              <ProfileIcon format={tpl.format} />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`truncate text-[13px] font-medium ${
+                      active ? 'text-white' : 'text-[#d1d5db]'
+                    }`}
+                  >
+                    {tpl.name}
+                  </span>
+                  {active && isDirty && (
+                    <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+                  )}
+                </div>
+                <div className="mt-0.5 flex items-center justify-between text-[11px] text-[#7e8599] tabular-nums">
+                  <span>{nodesCountLabel(count)}</span>
+                  <span>{formatRelativeTime(tpl.updated_at, locale)}</span>
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Smooth dynamic edge fades so cards never clip harshly */}
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-[#111318] via-[#111318]/75 to-transparent transition-opacity duration-200 ${
+          fadeTop ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+      <div
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-[#111318] via-[#111318]/80 to-transparent transition-opacity duration-200 ${
+          fadeBottom ? 'opacity-100' : 'opacity-0'
+        }`}
+      />
+    </aside>
   );
 }
 
