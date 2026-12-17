@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
+  ChevronRight,
   Code2,
   Copy,
   Loader2,
@@ -13,7 +14,7 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { api, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
+import { api, formatSpeed, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
 import { ActiveNodesModal } from '../components/modals/ActiveNodesModal';
 import {
@@ -95,6 +96,8 @@ export function ProfilesPage({
 
   const [newName, setNewName] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
+  const [copiedVarKey, setCopiedVarKey] = useState<string | null>(null);
+  const [copiedFileId, setCopiedFileId] = useState<string | null>(null);
 
   const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>(() => ({
     kind: 'ok',
@@ -150,19 +153,22 @@ export function ProfilesPage({
     [attachedNodes],
   );
 
-  // Extract {{var}} placeholders live from editor content + defined default vars
-  const detectedVars = useMemo(() => {
-    const set = new Set<string>();
+  // Ordered variable entries: user's saved varsList order first, then any extra {{var}} in body
+  const orderedVarEntries = useMemo(() => {
+    const map = new Map<string, string | null>();
+    for (const row of varsList) {
+      const k = row.key.trim();
+      if (k) map.set(k, row.value);
+    }
     const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
     let m: RegExpExecArray | null;
     while ((m = re.exec(body)) !== null) {
-      set.add(m[1]);
+      if (!map.has(m[1])) map.set(m[1], null);
     }
-    for (const row of varsList) {
-      if (row.key.trim()) set.add(row.key.trim());
-    }
-    return Array.from(set);
+    return Array.from(map.entries()).map(([key, value]) => ({ key, value }));
   }, [body, varsList]);
+
+  const detectedVars = useMemo(() => orderedVarEntries.map((e) => e.key), [orderedVarEntries]);
 
   const missingTemplateVars = useMemo(() => {
     const existing = new Set(varsList.map((r) => r.key.trim()).filter(Boolean));
@@ -558,82 +564,67 @@ export function ProfilesPage({
                 </div>
               </div>
 
-              {/* M2 Right Side Panel: Template Variables + Attached Nodes + Files */}
+              {/* M2 Side / Bottom Panel: Variables + Attached Nodes + Files */}
               {!fullscreen && (
-                <aside className="w-full shrink-0 space-y-3.5 xl:w-[256px]">
-                  <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                        {t('profiles.templateVars')}
-                      </span>
+                <aside className="grid w-full shrink-0 grid-cols-1 gap-4 lg:grid-cols-2 xl:flex xl:w-[272px] xl:flex-col xl:gap-3.5">
+                  {/* Variables Card */}
+                  <div className="flex flex-col rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-[#eceef2]">
+                          {t('profiles.templateVars')}
+                        </span>
+                        <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-[#7e8599] tabular-nums">
+                          {orderedVarEntries.length}
+                        </span>
+                      </div>
                       <button
                         type="button"
                         onClick={() => setSettingsDrawerOpen(true)}
-                        className="text-[11px] text-indigo-300 hover:text-indigo-200"
+                        className="rounded-lg bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/15 hover:text-indigo-200"
                       >
                         {t('common.edit')}
                       </button>
                     </div>
-                    {detectedVars.length === 0 ? (
-                      <p className="text-[11px] text-[#697084]">
-                        {t('profiles.varsPlaceholderHint')}
-                      </p>
-                    ) : (
-                      <div className="flex flex-wrap gap-1.5">
-                        {detectedVars.map((v) => (
-                          <button
-                            key={v}
-                            type="button"
-                            onClick={() => {
-                              void navigator.clipboard.writeText(`{{${v}}}`);
-                              notify('ok', t('profiles.copiedVar', { name: v }));
-                            }}
-                            className="rounded-lg border border-indigo-400/20 bg-indigo-500/12 px-2 py-1 text-[11px] text-indigo-200 transition-colors hover:bg-indigo-500/20"
-                          >
-                            {`{{${v}}}`}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                    <p className="text-[11px] leading-relaxed text-[#697084]">
-                      {t('profiles.varsDefaultsNote')}
-                    </p>
-                  </div>
 
-                  <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                        {t('profiles.nodesCardTitle', { count: attachedNodes.length })}
-                      </span>
-                      {attachedNodes.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => setDeployOpen(true)}
-                          className="text-[11px] text-indigo-300 hover:text-indigo-200"
-                        >
-                          {t('profiles.deployArrow')}
-                        </button>
-                      )}
-                    </div>
-                    {attachedNodes.length === 0 ? (
-                      <div className="text-xs text-[#697084]">{t('profiles.noAttachedNodes')}</div>
+                    {orderedVarEntries.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-white/[0.07] px-3.5 py-4 text-center text-[11px] leading-relaxed text-[#697084]">
+                        {t('profiles.varsPlaceholderHint')}
+                      </div>
                     ) : (
-                      <div className="space-y-1.5">
-                        {attachedNodes.map((n) => {
-                          const flag = regionFlag(n.region);
+                      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.05] bg-[#11141c]">
+                        {orderedVarEntries.map(({ key, value }) => {
+                          const isCopied = copiedVarKey === key;
                           return (
                             <button
-                              key={n.id}
+                              key={key}
                               type="button"
-                              onClick={() => onOpenNode(n.id)}
-                              className="flex w-full items-center justify-between rounded-xl border border-white/[0.04] bg-[#12151c] px-3 py-2 text-left text-xs transition-colors hover:border-indigo-400/30 hover:text-white"
+                              title={`Copy {{${key}}}`}
+                              onClick={() => {
+                                void navigator.clipboard.writeText(`{{${key}}}`);
+                                setCopiedVarKey(key);
+                                setTimeout(() => setCopiedVarKey((cur) => (cur === key ? null : cur)), 1500);
+                              }}
+                              className="group flex w-full items-center justify-between gap-3 px-3 py-2 text-left text-xs transition-colors hover:bg-white/[0.03]"
                             >
-                              <span className="flex min-w-0 items-center gap-2 text-[#e5e7eb]">
-                                <StatusDot status={n.status} />
-                                <span className="truncate">
-                                  {flag ? `${flag} ` : ''}
-                                  {n.name}
+                              <span className="min-w-0 truncate font-medium text-indigo-200">
+                                <span className="text-[#4f576b]">{'{{'}</span>
+                                {key}
+                                <span className="text-[#4f576b]">{'}}'}</span>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-2">
+                                <span
+                                  className={`max-w-[110px] truncate text-[11px] tabular-nums ${
+                                    value !== null && value !== '' ? 'text-[#98a0b4]' : 'text-[#4b5263]'
+                                  }`}
+                                >
+                                  {value !== null && value !== '' ? value : '—'}
                                 </span>
+                                {isCopied ? (
+                                  <Check className="h-3 w-3 text-emerald-400" />
+                                ) : (
+                                  <Copy className="h-3 w-3 text-[#5c6378] opacity-0 transition-opacity group-hover:opacity-100" />
+                                )}
                               </span>
                             </button>
                           );
@@ -642,32 +633,111 @@ export function ProfilesPage({
                     )}
                   </div>
 
-                  {files.length > 0 && (
-                    <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
-                      <div className="text-[11px] font-medium uppercase tracking-wider text-[#6f7688]">
-                        {t('profiles.filesCardTitle', { count: files.length })}
+                  {/* Nodes Card */}
+                  <div className="flex flex-col rounded-2xl border border-white/[0.06] bg-[#171a21] p-4">
+                    <div className="mb-3 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-medium text-[#eceef2]">
+                          {t('home.nodesTitle')}
+                        </span>
+                        <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-[#7e8599] tabular-nums">
+                          {attachedNodes.length}
+                        </span>
                       </div>
-                      <div className="space-y-1.5">
+                      {attachedNodes.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setDeployOpen(true)}
+                          className="rounded-lg bg-indigo-500/12 px-2.5 py-1 text-[11px] font-medium text-indigo-300 transition-colors hover:bg-indigo-500/20 hover:text-indigo-200"
+                        >
+                          {t('profiles.deployArrow')}
+                        </button>
+                      )}
+                    </div>
+
+                    {attachedNodes.length === 0 ? (
+                      <div className="rounded-xl border border-dashed border-white/[0.07] px-3.5 py-4 text-center text-[11px] text-[#697084]">
+                        {t('profiles.noAttachedNodes')}
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.05] bg-[#11141c]">
+                        {attachedNodes.map((n) => {
+                          const flag = regionFlag(n.region);
+                          const st = n.last_metrics?.raddy?.stream;
+                          const speed =
+                            n.status === 'online'
+                              ? (st?.bytes_in_per_sec ?? 0) + (st?.bytes_out_per_sec ?? 0)
+                              : 0;
+                          const shortVer = n.raddy_version?.replace(/^raddy\s+/i, 'v') ?? null;
+                          return (
+                            <button
+                              key={n.id}
+                              type="button"
+                              onClick={() => onOpenNode(n.id)}
+                              className="group flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-xs transition-colors hover:bg-white/[0.03]"
+                            >
+                              <span className="flex min-w-0 items-center gap-2 font-medium text-[#e5e7eb] group-hover:text-white">
+                                <StatusDot status={n.status} glow={n.status === 'online'} />
+                                <span className="truncate">
+                                  {flag ? `${flag} ` : ''}
+                                  {n.name}
+                                </span>
+                              </span>
+                              <span className="flex shrink-0 items-center gap-1.5 text-[11px] text-[#7e8599] tabular-nums">
+                                <span>
+                                  {speed > 0
+                                    ? formatSpeed(speed)
+                                    : n.status !== 'online'
+                                      ? t('status.offline')
+                                      : (shortVer ?? '')}
+                                </span>
+                                <ChevronRight className="h-3.5 w-3.5 text-[#5c6378] transition-all group-hover:translate-x-0.5 group-hover:text-[#c8cdd8]" />
+                              </span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Files Card */}
+                  {files.length > 0 && (
+                    <div className="flex flex-col rounded-2xl border border-white/[0.06] bg-[#171a21] p-4 lg:col-span-2 xl:col-span-1">
+                      <div className="mb-3 flex items-center gap-2">
+                        <span className="text-xs font-medium text-[#eceef2]">{t('nav.files')}</span>
+                        <span className="rounded-full bg-white/[0.05] px-2 py-0.5 text-[10.5px] text-[#7e8599] tabular-nums">
+                          {files.length}
+                        </span>
+                      </div>
+                      <div className="divide-y divide-white/[0.05] overflow-hidden rounded-xl border border-white/[0.05] bg-[#11141c]">
                         {files.slice(0, 5).map((f) => {
                           const fullPath = `managed/${f.rel_path}`;
+                          const isCopied = copiedFileId === f.id;
                           return (
                             <button
                               key={f.id}
                               type="button"
                               onClick={() => {
                                 void navigator.clipboard.writeText(fullPath);
-                                notify('ok', t('profiles.copiedPath', { path: fullPath }));
+                                setCopiedFileId(f.id);
+                                setTimeout(() => setCopiedFileId((cur) => (cur === f.id ? null : cur)), 1500);
                               }}
                               title={t('profiles.copyPathTitle')}
-                              className="flex w-full items-center justify-between gap-2 rounded-xl border border-white/[0.04] bg-[#12151c] px-3 py-2 text-left text-xs transition-colors hover:border-white/[0.1]"
+                              className="group flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-white/[0.03]"
                             >
                               <div className="min-w-0">
-                                <div className="truncate font-medium text-[#d1d5db]">{f.name}</div>
+                                <div className="truncate font-medium text-[#d1d5db] group-hover:text-white">
+                                  {f.name}
+                                </div>
                                 <div className="truncate text-[10.5px] text-[#697084]">
                                   {fullPath}
                                 </div>
                               </div>
-                              <Copy className="h-3 w-3 shrink-0 text-[#697084]" />
+                              {isCopied ? (
+                                <Check className="h-3 w-3 shrink-0 text-emerald-400" />
+                              ) : (
+                                <Copy className="h-3 w-3 shrink-0 text-[#5c6378] opacity-60 transition-opacity group-hover:opacity-100" />
+                              )}
                             </button>
                           );
                         })}
