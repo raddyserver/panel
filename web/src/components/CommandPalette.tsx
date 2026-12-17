@@ -1,15 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
-import {
-  Activity,
-  ArrowRight,
-  FileCode2,
-  FolderOpen,
-  History,
-  Home,
-  Search,
-  Server,
-} from 'lucide-react';
+import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server } from 'lucide-react';
 import type { ManagedFileRow, NodeRow, TemplateRow } from '../api';
 import type { NavRoute } from './TopNav';
 import { StatusDot } from './ui';
@@ -66,14 +57,6 @@ export function CommandPalette({
         run: () => onNavigate('nodes'),
       },
       {
-        id: 'nav-metrics',
-        group: 'Разделы',
-        label: 'Телеметрия',
-        sub: 'Пул, щит и L4',
-        icon: <Activity className="h-3.5 w-3.5 text-[#7e8599]" />,
-        run: () => onNavigate('nodes-metrics'),
-      },
-      {
         id: 'nav-profiles',
         group: 'Разделы',
         label: 'Профили',
@@ -88,14 +71,6 @@ export function CommandPalette({
         sub: `${files.length} файлов`,
         icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('files'),
-      },
-      {
-        id: 'nav-audit',
-        group: 'Разделы',
-        label: 'Аудит',
-        sub: 'Журнал событий',
-        icon: <History className="h-3.5 w-3.5 text-[#7e8599]" />,
-        run: () => onNavigate('audit'),
       },
     ];
 

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import {
   api,
-  type AuditRow,
   type AuthStatus,
   type DashboardData,
   type ManagedFileRow,
@@ -12,11 +11,9 @@ import {
 import { CommandPalette } from './components/CommandPalette';
 import { TopNav, type NavRoute } from './components/TopNav';
 import { ConfirmDialog, type ConfirmOptions } from './components/ui';
-import { AuditPage } from './pages/AuditPage';
 import { AuthScreen } from './pages/AuthScreen';
 import { FilesPage } from './pages/FilesPage';
 import { HomePage } from './pages/HomePage';
-import { NodesMetricsPage } from './pages/NodesMetricsPage';
 import { NodesPage } from './pages/NodesPage';
 import { ProfilesPage } from './pages/ProfilesPage';
 
@@ -24,19 +21,15 @@ function parseHash(): { route: NavRoute; profileId: string | null } {
   const raw = window.location.hash.replace(/^#\/?/, '');
   const [seg, id] = raw.split('/');
   if (seg === 'home') return { route: 'home', profileId: null };
-  if (seg === 'metrics') return { route: 'nodes-metrics', profileId: null };
   if (seg === 'profiles') return { route: 'profiles', profileId: id || null };
   if (seg === 'files') return { route: 'files', profileId: null };
-  if (seg === 'audit') return { route: 'audit', profileId: null };
   return { route: 'nodes', profileId: null };
 }
 
 function buildHash(route: NavRoute, profileId: string | null): string {
   if (route === 'home') return '#/home';
-  if (route === 'nodes-metrics') return '#/metrics';
   if (route === 'profiles') return profileId ? `#/profiles/${profileId}` : '#/profiles';
   if (route === 'files') return '#/files';
-  if (route === 'audit') return '#/audit';
   return '#/nodes';
 }
 
@@ -56,7 +49,6 @@ export default function App() {
   const [nodes, setNodes] = useState<NodeRow[]>([]);
   const [templates, setTemplates] = useState<TemplateRow[]>([]);
   const [files, setFiles] = useState<ManagedFileRow[]>([]);
-  const [audit, setAudit] = useState<AuditRow[]>([]);
   const [refreshing, setRefreshing] = useState(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
@@ -112,18 +104,16 @@ export default function App() {
     async (silent = true) => {
       if (!silent) setRefreshing(true);
       try {
-        const [d, n, t, f, a] = await Promise.all([
+        const [d, n, t, f] = await Promise.all([
           api.dashboard(),
           api.listNodes(),
           api.listTemplates(),
           api.listFiles(),
-          api.audit(),
         ]);
         setDashboard(d);
         setNodes(n);
         setTemplates(t);
         setFiles(f);
-        setAudit(a);
       } catch (e) {
         notify('err', (e as Error).message);
       } finally {
@@ -187,15 +177,11 @@ export default function App() {
     );
   }
 
-  const onlineCount = nodes.filter((n) => n.status === 'online').length;
-
   return (
     <div className="min-h-screen bg-[#111318] text-[#eceef2]">
       <TopNav
         route={route}
         onSelect={(next) => navigate(next, null)}
-        nodesCount={nodes.length}
-        onlineCount={onlineCount}
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
         refreshing={refreshing}
@@ -237,10 +223,6 @@ export default function App() {
           />
         )}
 
-        {route === 'nodes-metrics' && (
-          <NodesMetricsPage nodes={nodes} onOpenNode={openNodeById} />
-        )}
-
         {route === 'profiles' && (
           <ProfilesPage
             templates={templates}
@@ -265,8 +247,6 @@ export default function App() {
             notify={notify}
           />
         )}
-
-        {route === 'audit' && <AuditPage audit={audit} />}
       </main>
 
       <CommandPalette
