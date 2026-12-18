@@ -17,9 +17,8 @@ import {
   StatusDot,
   btnPrimaryCls,
   regionFlag,
-  useAnimatedSvgSeries,
   useLiquidPill,
-  type ChartPoint,
+  useOscilloscopeSeries,
 } from '../components/ui';
 import { useI18n, type TranslationKey } from '../i18n';
 
@@ -523,6 +522,7 @@ function OverviewChart({
   const { t } = useI18n();
   const idPrimary = useId();
   const idSecondary = useId();
+  const clipId = useId();
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(640);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
@@ -562,41 +562,75 @@ function OverviewChart({
   const secondaryVals = metric === 'throughput' ? series.map((b) => b.bpsIn) : null;
 
   const rawMax = Math.max(...primaryVals, ...(secondaryVals ?? []), 1);
-  const maxVal = rawMax * 1.14;
 
-  const toPoints = (vals: number[]): ChartPoint[] =>
-    vals.map((v, i) => [
-      padL + (i / (vals.length - 1)) * plotW,
-      padT + (1 - v / maxVal) * plotH,
-    ]);
+  // Hysteresis ceiling so Y-axis stays rock-steady while the oscilloscope ribbon glides left
+  const scaleRef = useRef<{ metric: OverviewMetric; max: number } | null>(null);
+  if (!scaleRef.current || scaleRef.current.metric !== metric) {
+    scaleRef.current = { metric, max: rawMax * 1.16 };
+  } else if (rawMax > scaleRef.current.max * 0.94) {
+    scaleRef.current = { metric, max: rawMax * 1.18 };
+  } else if (rawMax < scaleRef.current.max * 0.42) {
+    scaleRef.current = { metric, max: Math.max(rawMax * 1.24, 1) };
+  }
+  const maxVal = scaleRef.current.max;
 
-  const ptsPrimary = toPoints(primaryVals);
-  const ptsSecondary = secondaryVals ? toPoints(secondaryVals) : [[padL, baseY], [padL + plotW, baseY]] as ChartPoint[];
+  const lastTs = series[series.length - 1]?.ts ?? 0;
 
-  // Animate gently only when user switches Throughput <-> Streams; keep 2s live ticks crisp and calm.
-  const prevMetricRef = useRef<OverviewMetric>(metric);
-  const transitionMs = prevMetricRef.current !== metric ? 220 : 0;
-  useEffect(() => {
-    prevMetricRef.current = metric;
-  }, [metric]);
+  const oscPrimary = useOscilloscopeSeries({
+    values: primaryVals,
+    padL,
+    plotW,
+    padT,
+    plotH,
+    baseY,
+    maxVal,
+    resetKey: metric,
+    tickKey: lastTs,
+  });
 
-  const animPrimary = useAnimatedSvgSeries(ptsPrimary, baseY, transitionMs);
-  const animSecondary = useAnimatedSvgSeries(ptsSecondary, baseY, transitionMs);
+  const oscSecondary = useOscilloscopeSeries({
+    values: secondaryVals ?? primaryVals.map(() => 0),
+    padL,
+    plotW,
+    padT,
+    plotH,
+    baseY,
+    maxVal,
+    resetKey: metric,
+    tickKey: lastTs,
+  });
+
+  // Visible window corresponds to indices [1 .. series.length - 1] when scrolling (>= 3 pts)
+  const visibleSeries = series.length >= 3 ? series.slice(1) : series;
+  const visiblePrimaryVals =
+    metric === 'throughput'
+      ? visibleSeries.map((b) => b.bpsOut)
+      : visibleSeries.map((b) => b.streams);
+  const visibleSecondaryVals =
+    metric === 'throughput' ? visibleSeries.map((b) => b.bpsIn) : null;
 
   const fmtTick = (v: number) =>
     metric === 'throughput' ? formatSpeed(v) : Math.round(v).toLocaleString();
 
   const xTickIndices = useMemo(() => {
-    const last = series.length - 1;
+    const last = visibleSeries.length - 1;
     if (last <= 1) return [0, last];
     return [0, Math.round(last / 3), Math.round((last * 2) / 3), last];
-  }, [series.length]);
+  }, [visibleSeries.length]);
 
-  const hovered = hoverIdx !== null && series[hoverIdx] ? series[hoverIdx] : null;
+  const hovered = hoverIdx !== null && visibleSeries[hoverIdx] ? visibleSeries[hoverIdx] : null;
   const hoverX =
-    hoverIdx !== null && series.length > 1
-      ? padL + (hoverIdx / (series.length - 1)) * plotW
+    hoverIdx !== null && visibleSeries.length > 1
+      ? padL + (hoverIdx / (visibleSeries.length - 1)) * plotW
       : 0;
+  const hoverPrimaryY =
+    hoverIdx !== null && visiblePrimaryVals[hoverIdx] !== undefined
+      ? padT + (1 - Math.min(1, visiblePrimaryVals[hoverIdx] / maxVal)) * plotH
+      : baseY;
+  const hoverSecondaryY =
+    hoverIdx !== null && visibleSecondaryVals && visibleSecondaryVals[hoverIdx] !== undefined
+      ? padT + (1 - Math.min(1, visibleSecondaryVals[hoverIdx] / maxVal)) * plotH
+      : baseY;
 
   return (
     <div ref={wrapRef} className="relative w-full select-none">
@@ -609,7 +643,7 @@ function OverviewChart({
           className="pointer-events-none absolute top-2 z-10 min-w-[138px] rounded-xl border border-white/[0.1] bg-[#161a24]/95 px-3 py-2 text-[11px] shadow-2xl shadow-black/75 backdrop-blur-xl tabular-nums"
         >
           <div className="mb-1 text-[10.5px] text-[#7e8599]">
-            {formatAxisTime(hovered.ts, hoverIdx === series.length - 1, t)}
+            {formatAxisTime(hovered.ts, hoverIdx === visibleSeries.length - 1, t)}
           </div>
           {metric === 'throughput' ? (
             <div className="space-y-1">
@@ -655,6 +689,9 @@ function OverviewChart({
             <stop offset="0%" stopColor="#34D399" stopOpacity="0.18" />
             <stop offset="100%" stopColor="#34D399" stopOpacity="0" />
           </linearGradient>
+          <clipPath id={clipId}>
+            <rect x={padL} y={0} width={plotW} height={baseY + 2} />
+          </clipPath>
         </defs>
 
         {/* Grid lines + right Y-axis labels */}
@@ -686,7 +723,7 @@ function OverviewChart({
 
         {/* Bottom time axis ticks */}
         {xTickIndices.map((idx, pos) => {
-          const x = padL + (idx / Math.max(1, series.length - 1)) * plotW;
+          const x = padL + (idx / Math.max(1, visibleSeries.length - 1)) * plotW;
           const anchor =
             pos === 0 ? 'start' : pos === xTickIndices.length - 1 ? 'end' : 'middle';
           return (
@@ -699,43 +736,50 @@ function OverviewChart({
               fontSize="10"
               className="tabular-nums"
             >
-              {formatAxisTime(series[idx].ts, idx === series.length - 1, t)}
+              {formatAxisTime(visibleSeries[idx].ts, idx === visibleSeries.length - 1, t)}
             </text>
           );
         })}
 
-        {/* Secondary series (Throughput In ↓) */}
-        {metric === 'throughput' && (
-          <>
-            <path ref={animSecondary.areaRef} fill={`url(#${idSecondary})`} />
+        {/* Clipped oscilloscope ribbon */}
+        <g clipPath={`url(#${clipId})`}>
+          {metric === 'throughput' && (
+            <g ref={oscSecondary.groupRef}>
+              <path ref={oscSecondary.areaRef} fill={`url(#${idSecondary})`} />
+              <path
+                ref={oscSecondary.lineRef}
+                fill="none"
+                stroke="#34D399"
+                strokeWidth="1.7"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                opacity="0.9"
+              />
+            </g>
+          )}
+
+          <g ref={oscPrimary.groupRef}>
+            <path ref={oscPrimary.areaRef} fill={`url(#${idPrimary})`} />
             <path
-              ref={animSecondary.lineRef}
+              ref={oscPrimary.lineRef}
               fill="none"
-              stroke="#34D399"
-              strokeWidth="1.7"
+              stroke="#818CF8"
+              strokeWidth="1.85"
               strokeLinecap="round"
               strokeLinejoin="round"
-              opacity="0.9"
             />
-            <circle ref={animSecondary.dotRef} r="2.6" fill="#34D399" />
-          </>
-        )}
+          </g>
+        </g>
 
-        {/* Primary series (Throughput Out ↑ or Streams) */}
-        <path ref={animPrimary.areaRef} fill={`url(#${idPrimary})`} />
-        <path
-          ref={animPrimary.lineRef}
-          fill="none"
-          stroke="#818CF8"
-          strokeWidth="1.85"
-          strokeLinecap="round"
-          strokeLinejoin="round"
-        />
-        <circle ref={animPrimary.dotHaloRef} r="6.5" fill="#818CF8" opacity="0.18" />
-        <circle ref={animPrimary.dotRef} r="2.8" fill="#A5B4FC" />
+        {/* Oscilloscope right-edge pen dots (unclipped so circle stays crisp) */}
+        {metric === 'throughput' && (
+          <circle ref={oscSecondary.dotRef} r="2.6" fill="#34D399" />
+        )}
+        <circle ref={oscPrimary.dotHaloRef} r="5.5" fill="#818CF8" opacity="0.16" />
+        <circle ref={oscPrimary.dotRef} r="2.8" fill="#A5B4FC" />
 
         {/* Interactive crosshair + hovered points */}
-        {hoverIdx !== null && ptsPrimary[hoverIdx] && (
+        {hoverIdx !== null && hovered && (
           <g className="pointer-events-none">
             <line
               x1={hoverX}
@@ -745,10 +789,10 @@ function OverviewChart({
               stroke="rgba(255,255,255,0.16)"
               strokeWidth="1"
             />
-            {metric === 'throughput' && ptsSecondary[hoverIdx] && (
+            {metric === 'throughput' && (
               <circle
-                cx={ptsSecondary[hoverIdx][0]}
-                cy={ptsSecondary[hoverIdx][1]}
+                cx={hoverX}
+                cy={hoverSecondaryY}
                 r="4"
                 fill="#34D399"
                 stroke="#171a21"
@@ -756,8 +800,8 @@ function OverviewChart({
               />
             )}
             <circle
-              cx={ptsPrimary[hoverIdx][0]}
-              cy={ptsPrimary[hoverIdx][1]}
+              cx={hoverX}
+              cy={hoverPrimaryY}
               r="4"
               fill="#818CF8"
               stroke="#171a21"
@@ -777,7 +821,7 @@ function OverviewChart({
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             const relX = Math.max(0, Math.min(rect.width, e.clientX - rect.left));
-            const idx = Math.round((relX / Math.max(1, rect.width)) * (series.length - 1));
+            const idx = Math.round((relX / Math.max(1, rect.width)) * (visibleSeries.length - 1));
             setHoverIdx(idx);
           }}
           onMouseLeave={() => setHoverIdx(null)}

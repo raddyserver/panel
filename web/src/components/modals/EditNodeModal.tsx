@@ -309,8 +309,8 @@ export function EditNodeModal({
     const nextCpu = Math.round((hostMetrics.cpu_usage_percent ?? 0) * 10) / 10;
     const tot = hostMetrics.memory_total_bytes ?? 0;
     const nextMem = tot > 0 ? Math.round(((hostMetrics.memory_used_bytes ?? 0) / tot) * 100) : 0;
-    setCpuSeries((prev) => (prev.length >= 2 ? [...prev.slice(-15), nextCpu] : [nextCpu, nextCpu]));
-    setMemSeries((prev) => (prev.length >= 2 ? [...prev.slice(-15), nextMem] : [nextMem, nextMem]));
+    setCpuSeries((prev) => (prev.length >= 2 ? [...prev.slice(-13), nextCpu] : [nextCpu, nextCpu]));
+    setMemSeries((prev) => (prev.length >= 2 ? [...prev.slice(-13), nextMem] : [nextMem, nextMem]));
   }, [node]);
 
   const buildPayload = useCallback(() => {

@@ -564,6 +564,158 @@ function buildSmoothPaths(pts: ChartPoint[], baseY: number): { line: string; are
   return { line, area };
 }
 
+function sampleCatmullRomY(pts: ChartPoint[], seg: number, u: number): number {
+  const p0 = pts[Math.max(0, seg - 1)];
+  const p1 = pts[seg];
+  const p2 = pts[Math.min(pts.length - 1, seg + 1)];
+  const p3 = pts[Math.min(pts.length - 1, seg + 2)];
+  const loY = Math.min(p1[1], p2[1]);
+  const hiY = Math.max(p1[1], p2[1]);
+  const cp1y = Math.max(loY, Math.min(hiY, p1[1] + (p2[1] - p0[1]) / 6));
+  const cp2y = Math.max(loY, Math.min(hiY, p2[1] - (p3[1] - p1[1]) / 6));
+  const mt = 1 - u;
+  return (
+    mt * mt * mt * p1[1] +
+    3 * mt * mt * u * cp1y +
+    3 * mt * u * u * cp2y +
+    u * u * u * p2[1]
+  );
+}
+
+/**
+ * Smooth continuous left-scrolling oscilloscope renderer for live streaming charts.
+ * When a new sample arrives (ring-buffer shifted left by 1), the SVG <g> translates
+ * smoothly left by 1 step over `scrollMs` (~2050ms to match the 2s polling cadence)
+ * inside a clipPath, while the right-edge "pen" dot rides along the exact curve.
+ */
+export function useOscilloscopeSeries({
+  values,
+  padL,
+  plotW,
+  padT,
+  plotH,
+  baseY,
+  minVal = 0,
+  maxVal,
+  resetKey = '',
+  tickKey,
+  scrollMs = 2050,
+}: {
+  values: number[];
+  padL: number;
+  plotW: number;
+  padT: number;
+  plotH: number;
+  baseY: number;
+  minVal?: number;
+  maxVal: number;
+  resetKey?: string | number;
+  tickKey?: string | number;
+  scrollMs?: number;
+}) {
+  const groupRef = useRef<SVGGElement | null>(null);
+  const lineRef = useRef<SVGPathElement | null>(null);
+  const areaRef = useRef<SVGPathElement | null>(null);
+  const dotRef = useRef<SVGCircleElement | null>(null);
+  const dotHaloRef = useRef<SVGCircleElement | null>(null);
+
+  const prevValuesRef = useRef<number[] | null>(null);
+  const prevResetKeyRef = useRef<string | number>(resetKey);
+  const prevGeomRef = useRef<string>('');
+  const currentTxRef = useRef<number>(0);
+
+  const range = Math.max(1e-9, maxVal - minVal);
+  const count = values.length;
+  const scrollable = count >= 3;
+  const stepW = scrollable ? plotW / (count - 2) : count > 1 ? plotW / (count - 1) : plotW;
+  const rightX = padL + plotW;
+
+  const pts: ChartPoint[] = values.map((v, i) => {
+    const norm = Math.max(0, Math.min(1, (v - minVal) / range));
+    return [padL + i * stepW, padT + (1 - norm) * plotH];
+  });
+
+  const applyFrame = useCallback(
+    (framePts: ChartPoint[], tx: number, frameStepW: number) => {
+      currentTxRef.current = tx;
+      groupRef.current?.setAttribute('transform', `translate(${tx.toFixed(2)},0)`);
+      if (framePts.length === 0) return;
+
+      let penY = framePts[framePts.length - 1][1];
+      if (framePts.length >= 3 && frameStepW > 0) {
+        const floatIdx = (rightX - tx - padL) / frameStepW;
+        const maxSeg = framePts.length - 2;
+        const seg = Math.max(0, Math.min(maxSeg, Math.floor(floatIdx)));
+        const u = Math.max(0, Math.min(1, floatIdx - seg));
+        penY = sampleCatmullRomY(framePts, seg, u);
+      }
+
+      dotRef.current?.setAttribute('cx', rightX.toFixed(1));
+      dotRef.current?.setAttribute('cy', penY.toFixed(1));
+      dotHaloRef.current?.setAttribute('cx', rightX.toFixed(1));
+      dotHaloRef.current?.setAttribute('cy', penY.toFixed(1));
+    },
+    [padL, rightX],
+  );
+
+  const valSig = values.map((v) => v.toFixed(3)).join(',');
+  const geomSig = `${padL}:${plotW}:${padT}:${plotH}:${minVal.toFixed(3)}:${maxVal.toFixed(3)}`;
+
+  useLayoutEffect(() => {
+    const { line, area } = buildSmoothPaths(pts, baseY);
+    lineRef.current?.setAttribute('d', line);
+    areaRef.current?.setAttribute('d', area);
+
+    const prevVals = prevValuesRef.current;
+    const resetChanged = prevResetKeyRef.current !== resetKey;
+    const geomChanged = prevGeomRef.current !== '' && prevGeomRef.current !== geomSig;
+
+    const isShiftByOne =
+      scrollable &&
+      !resetChanged &&
+      !geomChanged &&
+      prevVals !== null &&
+      prevVals.length === count &&
+      prevVals.slice(1).every((v, i) => Math.abs(v - values[i]) < 1e-4);
+
+    prevValuesRef.current = values.slice();
+    prevResetKeyRef.current = resetKey;
+    prevGeomRef.current = geomSig;
+
+    if (!scrollable) {
+      applyFrame(pts, 0, stepW);
+      return;
+    }
+
+    if (!isShiftByOne) {
+      // Initial render, tab switch, resize, or scale change: snap cleanly to latest window
+      applyFrame(pts, -stepW, stepW);
+      return;
+    }
+
+    // Seamless oscilloscope scroll from leftover offset to -stepW over scrollMs
+    const startTx = Math.max(-stepW, Math.min(stepW * 0.5, currentTxRef.current + stepW));
+    const endTx = -stepW;
+    applyFrame(pts, startTx, stepW);
+
+    let rafId = 0;
+    const start = performance.now();
+    const tick = (now: number) => {
+      const p = Math.min(1, (now - start) / scrollMs);
+      const tx = startTx + (endTx - startTx) * p;
+      applyFrame(pts, tx, stepW);
+      if (p < 1) {
+        rafId = requestAnimationFrame(tick);
+      }
+    };
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valSig, geomSig, resetKey, tickKey, baseY, scrollMs, applyFrame]);
+
+  return { groupRef, lineRef, areaRef, dotRef, dotHaloRef };
+}
+
 export function useAnimatedSvgSeries(
   targetPts: ChartPoint[],
   baseY: number,
@@ -658,42 +810,69 @@ export function Sparkline({
   height?: number;
 }) {
   const gradId = useId();
+  const clipId = useId();
   const series = data.length >= 2 ? data : [0, 0];
-  const max = Math.max(...series);
-  const min = Math.min(...series);
-  const range = max - min;
+  const rawMax = Math.max(...series);
+  const rawMin = Math.min(...series);
 
-  const targetPts: ChartPoint[] = series.map((v, i) => {
-    const x = (i / (series.length - 1)) * width;
-    const norm = range > 0 ? (v - min) / range : 0.35;
-    const y = height - 2 - norm * (height - 4);
-    return [x, y];
+  // Hysteresis bounds so minor ticks scroll smoothly left without vertical jumping
+  const boundsRef = useRef<{ min: number; max: number } | null>(null);
+  if (!boundsRef.current) {
+    const pad = Math.max((rawMax - rawMin) * 0.15, 0.5);
+    boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
+  } else {
+    const b = boundsRef.current;
+    const span = Math.max(b.max - b.min, 1);
+    if (rawMax > b.max - span * 0.05 || rawMin < b.min + span * 0.05) {
+      const pad = Math.max((rawMax - rawMin) * 0.2, 0.5);
+      boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
+    } else if (rawMax - rawMin > 0 && rawMax - rawMin < span * 0.35) {
+      const pad = Math.max((rawMax - rawMin) * 0.25, 0.5);
+      boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
+    }
+  }
+  const { min: minVal, max: maxVal } = boundsRef.current;
+
+  const { groupRef, lineRef, areaRef } = useOscilloscopeSeries({
+    values: series,
+    padL: 0,
+    plotW: width,
+    padT: 2,
+    plotH: Math.max(4, height - 4),
+    baseY: height,
+    minVal,
+    maxVal,
   });
-
-  const { lineRef, areaRef } = useAnimatedSvgSeries(targetPts, height, 0);
 
   return (
     <svg
       width={width}
       height={height}
       viewBox={`0 0 ${width} ${height}`}
-      className="shrink-0 overflow-visible"
+      className="shrink-0 overflow-hidden"
     >
       <defs>
         <linearGradient id={gradId} x1="0" y1="0" x2="0" y2="1">
           <stop offset="0%" stopColor={color} stopOpacity="0.24" />
           <stop offset="100%" stopColor={color} stopOpacity="0" />
         </linearGradient>
+        <clipPath id={clipId}>
+          <rect x="0" y="0" width={width} height={height} />
+        </clipPath>
       </defs>
-      <path ref={areaRef} fill={`url(#${gradId})`} />
-      <path
-        ref={lineRef}
-        fill="none"
-        stroke={color}
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
+      <g clipPath={`url(#${clipId})`}>
+        <g ref={groupRef}>
+          <path ref={areaRef} fill={`url(#${gradId})`} />
+          <path
+            ref={lineRef}
+            fill="none"
+            stroke={color}
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      </g>
     </svg>
   );
 }
