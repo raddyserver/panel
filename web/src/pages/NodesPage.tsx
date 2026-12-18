@@ -52,7 +52,7 @@ function loadSavedView(): NodesView {
   } catch {
     // ignore
   }
-  return 'rows';
+  return 'cards';
 }
 
 export function NodesPage({
