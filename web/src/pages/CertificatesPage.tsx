@@ -4,11 +4,11 @@ import {
   Copy,
   Eye,
   EyeOff,
+  KeyRound,
   Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
-  RefreshCw,
   Save,
   Search,
   Send,
@@ -129,7 +129,6 @@ export function CertificatesPage({
   const [creating, setCreating] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
-  const [busyCertId, setBusyCertId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!externalOpenCertId) return;
@@ -166,20 +165,16 @@ export function CertificatesPage({
   };
 
   const handleIssue = async (cert: CertificateRow) => {
-    setBusyCertId(cert.id);
     try {
       await api.issueCertificate(cert.id);
       notify('ok', t('certs.issuingStarted', { name: cert.name }));
       await onRefresh();
     } catch (e) {
       notify('err', (e as Error).message);
-    } finally {
-      setBusyCertId(null);
     }
   };
 
   const handlePush = async (cert: CertificateRow) => {
-    setBusyCertId(cert.id);
     try {
       const res = await api.pushCertificate(cert.id);
       const okCount = res.results.filter((r) => r.ok).length;
@@ -188,8 +183,6 @@ export function CertificatesPage({
       await onRefresh();
     } catch (e) {
       notify('err', (e as Error).message);
-    } finally {
-      setBusyCertId(null);
     }
   };
 
@@ -310,7 +303,7 @@ export function CertificatesPage({
                 <span>Domains</span>
                 <span>{t('certs.colExpiry')}</span>
                 <span>{t('certs.colNodes')}</span>
-                <span className="w-[72px]" />
+                <span className="w-9" />
               </div>
 
               <div className="divide-y divide-white/[0.05]">
@@ -318,7 +311,6 @@ export function CertificatesPage({
                   const days = daysUntil(cert.not_after);
                   const failedCount = cert.node_states.filter((s) => s.last_push_error).length;
                   const totalNodes = cert.node_ids.length;
-                  const isBusy = busyCertId === cert.id || cert.status === 'issuing';
 
                   return (
                     <div
@@ -406,9 +398,9 @@ export function CertificatesPage({
                         </span>
                       </div>
 
-                      {/* Quiet actions */}
+                      {/* Quiet copy action */}
                       <div
-                        className="flex w-[72px] items-center justify-end gap-1"
+                        className="flex w-9 items-center justify-end"
                         onClick={(e) => e.stopPropagation()}
                       >
                         <IconBtn
@@ -421,17 +413,6 @@ export function CertificatesPage({
                             ) : (
                               <Copy className="h-3.5 w-3.5" />
                             )
-                          }
-                        />
-                        <IconBtn
-                          size="sm"
-                          title={cert.has_cert ? t('certs.renewNow') : t('certs.issueNow')}
-                          disabled={isBusy || !cert.provider_id}
-                          onClick={() => void handleIssue(cert)}
-                          icon={
-                            <RefreshCw
-                              className={`h-3.5 w-3.5 ${cert.status === 'issuing' ? 'animate-spin text-indigo-300' : ''}`}
-                            />
                           }
                         />
                       </div>
@@ -1051,69 +1032,40 @@ function CertificateDrawer({
         </span>
       }
       headerActions={
-        activeCert ? (
-          <div className="relative flex items-center gap-1.5">
-            {onIssue && (
-              <button
-                type="button"
-                disabled={actionBusy !== null || activeCert.status === 'issuing' || !providerId}
-                onClick={async () => {
-                  setActionBusy('issue');
-                  try {
-                    if (dirty) {
-                      const ok = await submit(false);
-                      if (!ok) return;
-                    }
-                    await onIssue();
-                  } finally {
-                    setActionBusy(null);
-                  }
-                }}
-                title={activeCert.has_cert ? t('certs.renewNow') : t('certs.issueNow')}
-                className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
-              >
-                <RefreshCw
-                  className={`h-4 w-4 ${actionBusy === 'issue' || activeCert.status === 'issuing' ? 'animate-spin text-indigo-300' : ''}`}
-                />
-              </button>
-            )}
+        activeCert && onDelete ? (
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setHeaderMenuOpen((v) => !v)}
+              title={t('editNode.more')}
+              className={`rounded-xl p-2 transition-colors ${
+                headerMenuOpen
+                  ? 'bg-white/[0.1] text-white'
+                  : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
 
-            {onDelete && (
+            {headerMenuOpen && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setHeaderMenuOpen((v) => !v)}
-                  title={t('editNode.more')}
-                  className={`rounded-xl p-2 transition-colors ${
-                    headerMenuOpen
-                      ? 'bg-white/[0.1] text-white'
-                      : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
-                  }`}
-                >
-                  <MoreHorizontal className="h-4 w-4" />
-                </button>
-
-                {headerMenuOpen && (
-                  <>
-                    <div
-                      className="fixed inset-0 z-30"
-                      onClick={() => setHeaderMenuOpen(false)}
-                    />
-                    <div className="animate-toast-enter absolute top-full right-0 z-40 mt-2 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setHeaderMenuOpen(false);
-                          onDelete();
-                        }}
-                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
-                      >
-                        <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-                        <span>{t('common.delete')}</span>
-                      </button>
-                    </div>
-                  </>
-                )}
+                <div
+                  className="fixed inset-0 z-30"
+                  onClick={() => setHeaderMenuOpen(false)}
+                />
+                <div className="animate-toast-enter absolute top-full right-0 z-40 mt-2 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setHeaderMenuOpen(false);
+                      onDelete();
+                    }}
+                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
+                  >
+                    <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                    <span>{t('common.delete')}</span>
+                  </button>
+                </div>
               </>
             )}
           </div>
@@ -1283,7 +1235,59 @@ function CertificateDrawer({
             {renderNodesCard()}
           </div>
         ) : (
-          <div className="animate-page-enter">{renderFormFields()}</div>
+          <div className="animate-page-enter space-y-4">
+            {renderFormFields()}
+
+            {onIssue && (
+              <div className="flex items-center justify-between gap-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+                <div className="min-w-0">
+                  <div className="text-xs font-medium text-[#eceef2]">
+                    {activeCert.has_cert
+                      ? t('certs.manualRenewTitle')
+                      : t('certs.manualIssueTitle')}
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-[#697084]">
+                    {activeCert.last_issued_at
+                      ? t('certs.lastIssuedMeta', {
+                          time: formatRelativeTime(activeCert.last_issued_at, locale),
+                        })
+                      : t('certs.notIssued')}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={actionBusy !== null || activeCert.status === 'issuing' || !providerId}
+                  onClick={async () => {
+                    setActionBusy('issue');
+                    try {
+                      if (dirty) {
+                        const ok = await submit(false);
+                        if (!ok) return;
+                      }
+                      setTab('overview');
+                      await onIssue();
+                    } finally {
+                      setActionBusy(null);
+                    }
+                  }}
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-xl border border-white/[0.09] bg-white/[0.05] px-3.5 py-2 text-xs font-medium text-[#eceef2] transition-colors hover:border-white/[0.16] hover:bg-white/[0.09] hover:text-white disabled:opacity-40"
+                >
+                  {actionBusy === 'issue' || activeCert.status === 'issuing' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-300" />
+                  ) : (
+                    <KeyRound className="h-3.5 w-3.5 text-[#98a0b4]" />
+                  )}
+                  <span>
+                    {activeCert.status === 'issuing'
+                      ? t('certs.status.issuing')
+                      : activeCert.has_cert
+                        ? t('certs.renewNow')
+                        : t('certs.issueNow')}
+                  </span>
+                </button>
+              </div>
+            )}
+          </div>
         )
       ) : (
         /* Creating New Certificate: Clean 2-section form */
