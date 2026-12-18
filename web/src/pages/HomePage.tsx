@@ -12,8 +12,8 @@ import {
 import type { NavRoute } from '../components/TopNav';
 import {
   AnimatedNumber,
+  CpuRamBars,
   PageHeader,
-  ProgressBar,
   StatusDot,
   btnPrimaryCls,
   regionFlag,
@@ -392,31 +392,7 @@ export function HomePage({
                       </div>
                     </div>
 
-                    <div
-                      title="CPU · RAM"
-                      className="grid w-[92px] shrink-0 grid-cols-2 gap-2 tabular-nums"
-                    >
-                      <div className="flex flex-col items-center gap-1.5">
-                        <span className="text-[11.5px] leading-none text-[#c8cdd8]">
-                          {cpu != null ? (
-                            <AnimatedNumber value={cpu} format={(v) => `${Math.round(v)}%`} />
-                          ) : (
-                            '—'
-                          )}
-                        </span>
-                        <ProgressBar value={cpu ?? 0} color="indigo" />
-                      </div>
-                      <div className="flex flex-col items-center gap-1.5">
-                        <span className="text-[11.5px] leading-none text-[#c8cdd8]">
-                          {memPct != null ? (
-                            <AnimatedNumber value={memPct} format={(v) => `${Math.round(v)}%`} />
-                          ) : (
-                            '—'
-                          )}
-                        </span>
-                        <ProgressBar value={memPct ?? 0} color="emerald" />
-                      </div>
-                    </div>
+                    <CpuRamBars cpu={cpu} memPct={memPct} className="w-[96px]" />
                   </button>
                 );
               })

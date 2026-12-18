@@ -513,6 +513,44 @@ export function ProgressBar({
   );
 }
 
+export function CpuRamBars({
+  cpu,
+  memPct,
+  className = 'w-[96px]',
+}: {
+  cpu: number | null;
+  memPct: number | null;
+  className?: string;
+}) {
+  return (
+    <div
+      title="CPU · RAM"
+      className={`grid shrink-0 grid-cols-2 gap-2.5 tabular-nums ${className}`}
+    >
+      <div className="flex flex-col items-center gap-1.5">
+        <span className="text-[11.5px] leading-none text-[#c8cdd8]">
+          {cpu != null ? (
+            <AnimatedNumber value={cpu} format={(v) => `${Math.round(v)}%`} />
+          ) : (
+            '—'
+          )}
+        </span>
+        <ProgressBar value={cpu ?? 0} color="indigo" />
+      </div>
+      <div className="flex flex-col items-center gap-1.5">
+        <span className="text-[11.5px] leading-none text-[#c8cdd8]">
+          {memPct != null ? (
+            <AnimatedNumber value={memPct} format={(v) => `${Math.round(v)}%`} />
+          ) : (
+            '—'
+          )}
+        </span>
+        <ProgressBar value={memPct ?? 0} color="emerald" />
+      </div>
+    </div>
+  );
+}
+
 export type ChartPoint = [number, number];
 
 function resamplePoints(pts: ChartPoint[], count: number): ChartPoint[] {

@@ -26,6 +26,7 @@ import { CreateNodeModal } from '../components/modals/CreateNodeModal';
 import { EditNodeModal, type NodeDrawerTab } from '../components/modals/EditNodeModal';
 import {
   AnimatedNumber,
+  CpuRamBars,
   EmptyState,
   PageHeader,
   ProgressBar,
@@ -674,7 +675,12 @@ export function NodesPage({
                 <th className="px-5 py-3 font-medium">{t('nodes.colProfileVersion')}</th>
                 <th className="px-5 py-3 text-right font-medium">{t('nodes.colStreamsPool')}</th>
                 <th className="px-5 py-3 text-right font-medium">{t('nodes.colTraffic')}</th>
-                <th className="px-5 py-3 text-right font-medium">CPU · RAM</th>
+                <th className="px-5 py-3 font-medium">
+                  <div className="ml-auto grid w-[96px] grid-cols-2 gap-2.5 text-center">
+                    <span>CPU</span>
+                    <span>RAM</span>
+                  </div>
+                </th>
                 <th className="hidden px-5 py-3 text-right font-medium xl:table-cell">
                   {t('nodes.colTrend')}
                 </th>
@@ -731,23 +737,8 @@ export function NodesPage({
                       <span className="text-indigo-400/90">↑</span>
                       <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
                     </td>
-                    <td className="px-5 py-3.5 text-right">
-                      <div className="text-xs text-[#d1d5db]">
-                        {m.cpu != null ? (
-                          <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
-                        ) : (
-                          '—'
-                        )}{' '}
-                        ·{' '}
-                        {m.memPct != null ? (
-                          <AnimatedNumber value={m.memPct} format={(v) => `${Math.round(v)}%`} />
-                        ) : (
-                          '—'
-                        )}
-                      </div>
-                      <div className="mt-1 ml-auto w-16">
-                        <ProgressBar value={m.memPct ?? 0} color="emerald" />
-                      </div>
+                    <td className="px-5 py-3.5">
+                      <CpuRamBars cpu={m.cpu} memPct={m.memPct} className="ml-auto w-[96px]" />
                     </td>
                     <td className="hidden px-5 py-3.5 text-right xl:table-cell">
                       <div className="inline-block">
