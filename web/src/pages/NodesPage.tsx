@@ -669,7 +669,7 @@ export function NodesPage({
         <div className="overflow-x-auto rounded-2xl border border-white/[0.06] bg-[#171a21]">
           <table className="w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-white/[0.06] text-[11px] font-medium text-[#6f768a]">
+              <tr className="border-b border-white/[0.06] text-xs font-medium text-[#7e8599]">
                 <th className="px-5 py-3 font-medium">{t('nodes.colNode')}</th>
                 <th className="px-5 py-3 font-medium">{t('nodes.colProfileVersion')}</th>
                 <th className="px-5 py-3 text-right font-medium">{t('nodes.colStreamsPool')}</th>
