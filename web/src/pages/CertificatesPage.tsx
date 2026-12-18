@@ -5,9 +5,11 @@ import {
   Eye,
   EyeOff,
   Loader2,
+  MoreHorizontal,
   Pencil,
   Plus,
   RefreshCw,
+  Save,
   Search,
   Send,
   Trash2,
@@ -34,9 +36,12 @@ import {
   copyText,
   formatRelativeTime,
   regionFlag,
+  useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
 import { useI18n, type TranslationKey } from '../i18n';
+
+type CertDrawerTab = 'overview' | 'settings';
 
 const ISSUE_STEPS: Array<{ id: CertificateIssueStep; labelKey: TranslationKey }> = [
   { id: 'acme_order', labelKey: 'certs.step.acme_order' },
@@ -47,10 +52,7 @@ const ISSUE_STEPS: Array<{ id: CertificateIssueStep; labelKey: TranslationKey }>
 ];
 
 const fieldCls =
-  'w-full rounded-xl border border-white/[0.07] bg-[#11141b] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#52586a] transition-colors hover:border-white/[0.12] focus:border-indigo-400/50 focus:outline-none';
-
-const btnDangerCls =
-  'inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45';
+  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 function statusDotClass(status: CertificateStatus): string {
   switch (status) {
@@ -65,39 +67,6 @@ function statusDotClass(status: CertificateStatus): string {
       return 'bg-rose-400';
     default:
       return 'bg-[#5c6378]';
-  }
-}
-
-function statusTextClass(status: CertificateStatus): string {
-  switch (status) {
-    case 'valid':
-      return 'text-emerald-300';
-    case 'issuing':
-      return 'text-indigo-300';
-    case 'expiring':
-      return 'text-amber-300';
-    case 'expired':
-    case 'error':
-      return 'text-rose-300';
-    default:
-      return 'text-[#838a9c]';
-  }
-}
-
-function statusLabelKey(status: CertificateStatus): TranslationKey {
-  switch (status) {
-    case 'valid':
-      return 'certs.status.valid';
-    case 'issuing':
-      return 'certs.status.issuing';
-    case 'expiring':
-      return 'certs.status.expiring';
-    case 'expired':
-      return 'certs.status.expired';
-    case 'error':
-      return 'certs.status.error';
-    default:
-      return 'certs.status.pending';
   }
 }
 
@@ -186,12 +155,6 @@ export function CertificatesPage({
         (c.issuer?.toLowerCase().includes(q) ?? false),
     );
   }, [certificates, search]);
-
-  const nodeMap = useMemo(() => {
-    const m = new Map<string, NodeRow>();
-    for (const n of nodes) m.set(n.id, n);
-    return m;
-  }, [nodes]);
 
   const handleCopyTls = (cert: CertificateRow) => {
     const snippet = `tls ${cert.cert_path} ${cert.key_path}`;
@@ -342,7 +305,7 @@ export function CertificatesPage({
             <EmptyState title={t('certs.notFoundTitle')} description={t('certs.notFoundDesc')} />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21]">
-              <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,0.9fr)_auto] items-center gap-4 border-b border-white/[0.06] px-5 py-2.5 text-[11px] font-medium text-[#6f768a] md:grid">
+              <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1.7fr)_minmax(0,1.2fr)_minmax(0,0.6fr)_auto] items-center gap-4 border-b border-white/[0.06] px-5 py-2.5 text-[11px] font-medium text-[#6f768a] md:grid">
                 <span>{t('certs.colCert')}</span>
                 <span>Domains</span>
                 <span>{t('certs.colExpiry')}</span>
@@ -353,7 +316,6 @@ export function CertificatesPage({
               <div className="divide-y divide-white/[0.05]">
                 {filtered.map((cert) => {
                   const days = daysUntil(cert.not_after);
-                  const syncedCount = cert.node_states.filter((s) => s.synced).length;
                   const failedCount = cert.node_states.filter((s) => s.last_push_error).length;
                   const totalNodes = cert.node_ids.length;
                   const isBusy = busyCertId === cert.id || cert.status === 'issuing';
@@ -374,7 +336,7 @@ export function CertificatesPage({
                           setEditingCertId(cert.id);
                         }
                       }}
-                      className="group grid cursor-pointer grid-cols-1 items-center gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-white/[0.025] focus:outline-none focus-visible:bg-indigo-500/[0.08] md:grid-cols-[minmax(0,1.4fr)_minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(0,0.9fr)_auto] md:gap-4"
+                      className="group grid cursor-pointer grid-cols-1 items-center gap-2.5 px-5 py-3.5 text-xs transition-colors hover:bg-white/[0.025] focus:outline-none focus-visible:bg-indigo-500/[0.08] md:grid-cols-[minmax(0,1.4fr)_minmax(0,1.7fr)_minmax(0,1.2fr)_minmax(0,0.6fr)_auto] md:gap-4"
                     >
                       {/* Name + tiny status dot */}
                       <div className="flex min-w-0 items-center gap-2.5">
@@ -394,7 +356,7 @@ export function CertificatesPage({
                         {cert.domains.join(', ')}
                       </div>
 
-                      {/* Validity (plain text, zero progress bar) */}
+                      {/* Validity */}
                       <div className="min-w-0 tabular-nums">
                         {cert.status === 'issuing' ? (
                           <span className="inline-flex items-center gap-1.5 text-indigo-300">
@@ -429,38 +391,19 @@ export function CertificatesPage({
                         )}
                       </div>
 
-                      {/* Nodes */}
-                      <div className="min-w-0 tabular-nums">
-                        {totalNodes === 0 ? (
-                          <span className="text-[#5c6378]">—</span>
-                        ) : (
-                          <div className="flex items-center gap-2">
-                            <span className="flex items-center gap-1 text-sm leading-none">
-                              {cert.node_ids.slice(0, 3).map((nid) => {
-                                const node = nodeMap.get(nid);
-                                const flag = node ? regionFlag(node.region) : '';
-                                return (
-                                  <span key={nid} title={node?.name ?? nid}>
-                                    {flag || '•'}
-                                  </span>
-                                );
-                              })}
-                            </span>
-                            <span
-                              className={
-                                failedCount > 0
-                                  ? 'text-rose-300'
-                                  : syncedCount === totalNodes && cert.has_cert
-                                    ? 'text-[#98a0b4]'
-                                    : 'text-amber-300/90'
-                              }
-                            >
-                              {failedCount > 0
-                                ? t('certs.nodesFailed', { failed: failedCount })
-                                : `${syncedCount}/${totalNodes}`}
-                            </span>
-                          </div>
-                        )}
+                      {/* Nodes: single clean number */}
+                      <div className="tabular-nums">
+                        <span
+                          className={
+                            failedCount > 0
+                              ? 'font-medium text-rose-300'
+                              : totalNodes > 0
+                                ? 'text-[#d8dce6]'
+                                : 'text-[#5c6378]'
+                          }
+                        >
+                          {totalNodes}
+                        </span>
                       </div>
 
                       {/* Quiet actions */}
@@ -501,7 +444,7 @@ export function CertificatesPage({
         </>
       )}
 
-      {/* Clean Flat Certificate Drawer */}
+      {/* Certificate Drawer (matches EditNodeModal architecture & polish) */}
       <CertificateDrawer
         open={creating || Boolean(editingCert)}
         cert={creating ? null : editingCert}
@@ -526,7 +469,7 @@ export function CertificatesPage({
         notify={notify}
       />
 
-      {/* Clean DNS Providers Drawer */}
+      {/* DNS Providers Drawer */}
       <DnsProvidersDrawer
         open={providersOpen}
         providers={providers}
@@ -539,6 +482,48 @@ export function CertificatesPage({
   );
 }
 
+function CertDrawerTabs({
+  tab,
+  onChange,
+}: {
+  tab: CertDrawerTab;
+  onChange: (next: CertDrawerTab) => void;
+}) {
+  const { t } = useI18n();
+  const { containerRef, pillRef, registerItem } = useLiquidPill<CertDrawerTab>(tab);
+
+  return (
+    <div
+      ref={containerRef}
+      className="relative grid grid-cols-2 rounded-full border border-white/[0.06] bg-[#10131a] p-1"
+    >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
+      />
+      {(
+        [
+          ['overview', t('editNode.tabOverview')],
+          ['settings', t('common.settings')],
+        ] as const
+      ).map(([id, label]) => (
+        <button
+          key={id}
+          ref={registerItem(id)}
+          type="button"
+          onClick={() => onChange(id)}
+          className={`relative z-10 rounded-full py-1.5 text-center text-xs font-medium transition-colors duration-200 ${
+            tab === id ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
+          }`}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function IssuanceProgress({ step }: { step: CertificateIssueStep | null }) {
   const { t } = useI18n();
   const activeIdx = Math.max(
@@ -547,7 +532,7 @@ function IssuanceProgress({ step }: { step: CertificateIssueStep | null }) {
   );
 
   return (
-    <div className="space-y-2.5">
+    <div className="space-y-2.5 rounded-2xl border border-indigo-400/20 bg-indigo-500/[0.06] p-4">
       <div className="flex items-center justify-between text-xs">
         <span className="flex items-center gap-2 font-medium text-indigo-200">
           <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-300" />
@@ -619,6 +604,9 @@ function CertificateDrawer({
   if (open) lastCertRef.current = cert;
   const activeCert = open ? cert : lastCertRef.current;
 
+  const [tab, setTab] = useState<CertDrawerTab>('overview');
+  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
+
   const [name, setName] = useState(activeCert?.name ?? '');
   const [nameTouched, setNameTouched] = useState(Boolean(activeCert));
   const [domains, setDomains] = useState<string[]>(activeCert?.domains ?? []);
@@ -646,6 +634,8 @@ function CertificateDrawer({
     }
     if (hydratedKeyRef.current === targetKey) return;
     hydratedKeyRef.current = targetKey;
+    setTab('overview');
+    setHeaderMenuOpen(false);
     setName(cert?.name ?? '');
     setNameTouched(Boolean(cert));
     setDomains(cert?.domains ?? []);
@@ -798,430 +788,510 @@ function CertificateDrawer({
     return m;
   }, [activeCert]);
 
+  const renderFormFields = () => (
+    <div className="space-y-4">
+      <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+        <div>
+          <label className="mb-1.5 block text-[11px] text-[#7e8599]">{t('certs.nameLabel')}</label>
+          <input
+            value={name}
+            onChange={(e) => {
+              setNameTouched(true);
+              setName(e.target.value);
+            }}
+            placeholder={t('certs.namePlaceholder')}
+            spellCheck={false}
+            autoCorrect="off"
+            autoCapitalize="off"
+            className={fieldCls}
+          />
+        </div>
+
+        <div>
+          <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+            {t('certs.domainsLabel')}
+          </label>
+          <div className="flex min-h-[36px] flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#0f1218] px-2.5 py-1.5 transition-all duration-150 hover:border-white/[0.12] focus-within:border-indigo-400/55 focus-within:ring-2 focus-within:ring-indigo-500/15">
+            {domains.map((d) => (
+              <span
+                key={d}
+                className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-0.5 text-xs text-[#e5e7eb]"
+              >
+                <span>{d}</span>
+                <button
+                  type="button"
+                  onClick={() => setDomains((prev) => prev.filter((x) => x !== d))}
+                  className="text-[#7e8599] hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </span>
+            ))}
+            <input
+              value={domainDraft}
+              onChange={(e) => setDomainDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ',' || e.key === ' ') {
+                  e.preventDefault();
+                  commitDomainTokens(domainDraft);
+                } else if (e.key === 'Backspace' && !domainDraft && domains.length > 0) {
+                  setDomains((prev) => prev.slice(0, -1));
+                }
+              }}
+              onBlur={() => {
+                if (domainDraft.trim()) commitDomainTokens(domainDraft);
+              }}
+              placeholder={domains.length === 0 ? t('certs.domainsPlaceholder') : 'Add domain...'}
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
+              className="min-w-[120px] flex-1 bg-transparent py-0.5 text-xs text-white placeholder:text-[#5c6378] focus:outline-none"
+            />
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+        <div>
+          <div className="mb-1.5 flex items-center justify-between">
+            <span className="text-[11px] text-[#7e8599]">{t('certs.providerLabel')}</span>
+            <button
+              type="button"
+              onClick={onOpenProviders}
+              className="text-[11px] text-indigo-300 transition-colors hover:text-indigo-200"
+            >
+              {providers.length === 0 ? t('certs.addProviderInline') : t('common.edit')}
+            </button>
+          </div>
+          {providers.length === 0 ? (
+            <button
+              type="button"
+              onClick={onOpenProviders}
+              className="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#0f1218] px-3 py-2 text-left text-xs text-[#838a9c] transition-colors hover:border-white/[0.2] hover:text-white"
+            >
+              {t('certs.noProviderHint')}
+            </button>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {providers.map((p) => {
+                const active = providerId === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setProviderId(p.id)}
+                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
+                      active
+                        ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
+                        : 'border-white/[0.06] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.12] hover:text-white'
+                    }`}
+                  >
+                    <span className="font-medium">{p.name}</span>
+                    <span className="text-[10.5px] text-[#697084] tabular-nums">
+                      {p.token_hint}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-[11px] text-[#7e8599]">{t('certs.envLabel')}</span>
+          <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0f1218] p-0.5">
+            {(['production', 'staging'] as const).map((env) => {
+              const active = environment === env;
+              return (
+                <button
+                  key={env}
+                  type="button"
+                  onClick={() => setEnvironment(env)}
+                  className={`rounded-[9px] px-3 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? env === 'staging'
+                        ? 'bg-amber-500/15 text-amber-200'
+                        : 'bg-white/[0.1] text-white'
+                      : 'text-[#838a9c] hover:text-[#d8dce6]'
+                  }`}
+                >
+                  {env === 'production' ? t('certs.envProd') : t('certs.envStaging')}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.05] pt-3.5">
+          <div className="flex items-center gap-2.5">
+            <ToggleSwitch checked={autoRenew} onChange={setAutoRenew} />
+            <span className="text-xs text-[#eceef2]">{t('certs.autoRenewTitle')}</span>
+          </div>
+          <div className="flex items-center gap-1.5 text-xs text-[#7e8599]">
+            <input
+              type="number"
+              min={1}
+              max={60}
+              disabled={!autoRenew}
+              value={renewDays}
+              onChange={(e) =>
+                setRenewDays(Math.max(1, Math.min(60, Number(e.target.value) || 30)))
+              }
+              className="w-12 rounded-lg border border-white/[0.07] bg-[#0f1218] px-2 py-1 text-center text-xs text-white tabular-nums focus:border-indigo-400/50 focus:outline-none disabled:opacity-40"
+            />
+            <span>{t('certs.daysBefore')}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  const renderNodesCard = () => (
+    <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+      <div className="flex items-center justify-between">
+        <span className="text-xs font-medium text-[#eceef2]">
+          {t('certs.targetNodesLabel')}{' '}
+          <span className="ml-1 text-[11px] font-normal text-[#697084] tabular-nums">
+            {selectedNodes.length} / {nodes.length}
+          </span>
+        </span>
+      </div>
+
+      {nodes.length === 0 ? (
+        <p className="text-xs text-[#697084]">{t('certs.noNodesAvailable')}</p>
+      ) : (
+        <div className="space-y-1.5">
+          {nodes.map((node) => {
+            const checked = selectedNodes.includes(node.id);
+            const state = nodeStateMap.get(node.id);
+            const flag = regionFlag(node.region);
+            return (
+              <div key={node.id} className="space-y-1">
+                <button
+                  type="button"
+                  onClick={() => toggleNode(node.id)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left text-xs transition-colors ${
+                    checked
+                      ? 'border-indigo-400/30 bg-indigo-500/[0.08] text-white'
+                      : 'border-white/[0.05] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.1] hover:text-white'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <span
+                      className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
+                        checked
+                          ? 'border-indigo-400 bg-indigo-500 text-white'
+                          : 'border-white/15 bg-transparent'
+                      }`}
+                    >
+                      {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                    </span>
+                    <StatusDot status={node.status} />
+                    {flag && <span className="text-sm leading-none">{flag}</span>}
+                    <span className="truncate font-medium">{node.name}</span>
+                  </div>
+
+                  {checked && activeCert?.has_cert && (
+                    <span
+                      className={`shrink-0 text-[11px] font-medium ${
+                        state?.last_push_error
+                          ? 'text-rose-300'
+                          : state?.synced
+                            ? 'text-emerald-300/90'
+                            : 'text-amber-300/90'
+                      }`}
+                    >
+                      {state?.last_push_error
+                        ? t('certs.pushFailedLabel')
+                        : state?.synced
+                          ? t('certs.syncedLabel')
+                          : t('certs.pendingPushLabel')}
+                    </span>
+                  )}
+                </button>
+
+                {checked && state?.last_push_error && (
+                  <div className="rounded-lg bg-rose-500/[0.08] px-3 py-1.5 text-[11px] text-rose-200/90 break-words">
+                    {state.last_push_error}
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <Drawer
       open={open}
       onClose={requestClose}
-      widthClass="max-w-[500px]"
+      widthClass="max-w-[520px]"
       title={activeCert ? activeCert.name : t('certs.newTitle')}
-      subtitle={activeCert ? activeCert.cert_path : t('certs.newSub')}
-      headerExtra={
-        <div className="flex items-center gap-2">
-          {activeCert && (
-            <span className={`h-2 w-2 rounded-full ${statusDotClass(activeCert.status)}`} />
-          )}
+      subtitle={
+        activeCert
+          ? `${activeCert.domains.join(', ')}${activeCert.environment === 'staging' ? ' · staging' : ''}`
+          : t('certs.newSub')
+      }
+      headerLeading={
+        activeCert ? (
           <span
-            aria-hidden={!dirty}
-            data-visible={dirty ? 'true' : 'false'}
-            className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-          >
-            {t('profiles.unsaved')}
-          </span>
-        </div>
+            className={`mt-0.5 h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass(activeCert.status)}`}
+          />
+        ) : undefined
       }
-      footer={
-        <>
-          <div className="flex items-center gap-2">
-            {activeCert && onDelete ? (
-              <button type="button" onClick={onDelete} className={btnDangerCls}>
-                <Trash2 className="h-3.5 w-3.5" />
-                <span>{t('common.delete')}</span>
-              </button>
-            ) : (
-              <button type="button" onClick={requestClose} className={btnGhostCls}>
-                {t('common.cancel')}
-              </button>
-            )}
-          </div>
-          <div className="flex items-center gap-2">
-            {activeCert ? (
-              <>
-                {activeCert.has_cert && selectedNodes.length > 0 && onPush && (
-                  <button
-                    type="button"
-                    disabled={actionBusy !== null || activeCert.status === 'issuing'}
-                    onClick={async () => {
-                      setActionBusy('push');
-                      try {
-                        if (dirty) {
-                          const ok = await submit(false);
-                          if (!ok) return;
-                        }
-                        await onPush();
-                      } finally {
-                        setActionBusy(null);
-                      }
-                    }}
-                    className={btnGhostCls}
-                  >
-                    {actionBusy === 'push' ? (
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Send className="h-3.5 w-3.5" />
-                    )}
-                    <span>{t('certs.pushNow')}</span>
-                  </button>
-                )}
-                {onIssue && (
-                  <button
-                    type="button"
-                    disabled={actionBusy !== null || activeCert.status === 'issuing' || !providerId}
-                    onClick={async () => {
-                      setActionBusy('issue');
-                      try {
-                        if (dirty) {
-                          const ok = await submit(false);
-                          if (!ok) return;
-                        }
-                        await onIssue();
-                      } finally {
-                        setActionBusy(null);
-                      }
-                    }}
-                    className={btnGhostCls}
-                  >
-                    <RefreshCw
-                      className={`h-3.5 w-3.5 ${actionBusy === 'issue' || activeCert.status === 'issuing' ? 'animate-spin' : ''}`}
-                    />
-                    <span>{activeCert.has_cert ? t('certs.renewNow') : t('certs.issueNow')}</span>
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={saving || !dirty}
-                  onClick={() => void submit(false)}
-                  className={btnPrimaryCls}
-                >
-                  {saving ? t('common.loading') : t('common.save')}
-                </button>
-              </>
-            ) : (
-              <>
-                <button
-                  type="button"
-                  disabled={saving}
-                  onClick={() => void submit(false)}
-                  className={btnGhostCls}
-                >
-                  {t('certs.saveDraft')}
-                </button>
-                <button
-                  type="button"
-                  disabled={saving || !providerId}
-                  onClick={() => void submit(true)}
-                  className={btnPrimaryCls}
-                >
-                  {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                  <span>{t('certs.createAndIssue')}</span>
-                </button>
-              </>
-            )}
-          </div>
-        </>
+      headerExtra={
+        <span
+          aria-hidden={!dirty}
+          data-visible={dirty ? 'true' : 'false'}
+          className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
+        >
+          {t('profiles.unsaved')}
+        </span>
       }
-    >
-      <div className="divide-y divide-white/[0.06] text-xs">
-        {/* Live issuance progress */}
-        {activeCert && activeCert.status === 'issuing' && (
-          <div className="pb-4">
-            <IssuanceProgress step={activeCert.issue_step} />
-          </div>
-        )}
-
-        {/* Error line */}
-        {activeCert?.last_error && (
-          <div className="py-3 text-xs leading-relaxed text-rose-200/95 break-words">
-            {activeCert.last_error}
-          </div>
-        )}
-
-        {/* Issued cert summary + single-line tls snippet */}
-        {activeCert && (
-          <div className="space-y-3 pb-4 first:pt-0 pt-4">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 tabular-nums">
-              <span>
-                <span className="text-[#697084]">{t('certs.statusLabel')}: </span>
-                <span className={`font-medium ${statusTextClass(activeCert.status)}`}>
-                  {t(statusLabelKey(activeCert.status))}
-                </span>
-              </span>
-              {days !== null && (
-                <span>
-                  <span className="text-[#697084]">{t('certs.expiresLabel')}: </span>
-                  <span className="text-[#e5e7eb]">
-                    {days <= 0 ? t('certs.status.expired') : t('certs.daysLeft', { days })}
-                  </span>
-                  {activeCert.not_after && (
-                    <span className="ml-1 text-[#697084]">
-                      ({formatShortDate(activeCert.not_after, locale)})
-                    </span>
-                  )}
-                </span>
-              )}
-              {activeCert.issuer && (
-                <span>
-                  <span className="text-[#697084]">{t('certs.issuerLabel')}: </span>
-                  <span className="text-[#d1d5db]">{activeCert.issuer}</span>
-                </span>
-              )}
-              {activeCert.last_issued_at && (
-                <span className="text-[#697084]">
-                  {formatRelativeTime(activeCert.last_issued_at, locale)}
-                </span>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                if (copyText(tlsSnippet)) {
-                  setCopiedSnippet(true);
-                  notify('ok', t('certs.tlsCopied'));
-                  setTimeout(() => setCopiedSnippet(false), 1500);
-                }
-              }}
-              className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#11141b] px-3 py-2 text-left transition-colors hover:border-white/[0.12]"
-            >
-              <span className="code-font min-w-0 truncate text-[11.5px] text-[#c7d2fe]">
-                {tlsSnippet}
-              </span>
-              {copiedSnippet ? (
-                <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
-              ) : (
-                <Copy className="h-3.5 w-3.5 shrink-0 text-[#697084] group-hover:text-white" />
-              )}
-            </button>
-          </div>
-        )}
-
-        {/* Name & Domains */}
-        <div className="space-y-3.5 py-4 first:pt-0">
-          <label className="block space-y-1.5">
-            <span className="block text-[11px] text-[#7e8599]">{t('certs.nameLabel')}</span>
-            <input
-              value={name}
-              onChange={(e) => {
-                setNameTouched(true);
-                setName(e.target.value);
-              }}
-              placeholder={t('certs.namePlaceholder')}
-              spellCheck={false}
-              autoCorrect="off"
-              autoCapitalize="off"
-              className={fieldCls}
-            />
-          </label>
-
-          <div className="space-y-1.5">
-            <span className="block text-[11px] text-[#7e8599]">{t('certs.domainsLabel')}</span>
-            <div className="flex min-h-[36px] flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#11141b] px-2.5 py-1.5 transition-colors focus-within:border-indigo-400/50">
-              {domains.map((d) => (
-                <span
-                  key={d}
-                  className="inline-flex items-center gap-1 rounded-lg bg-white/[0.06] px-2 py-0.5 text-xs text-[#e5e7eb]"
-                >
-                  <span>{d}</span>
-                  <button
-                    type="button"
-                    onClick={() => setDomains((prev) => prev.filter((x) => x !== d))}
-                    className="text-[#7e8599] hover:text-white"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </span>
-              ))}
-              <input
-                value={domainDraft}
-                onChange={(e) => setDomainDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ',' || e.key === ' ') {
-                    e.preventDefault();
-                    commitDomainTokens(domainDraft);
-                  } else if (e.key === 'Backspace' && !domainDraft && domains.length > 0) {
-                    setDomains((prev) => prev.slice(0, -1));
+      headerActions={
+        activeCert ? (
+          <div className="relative flex items-center gap-1.5">
+            {onIssue && (
+              <button
+                type="button"
+                disabled={actionBusy !== null || activeCert.status === 'issuing' || !providerId}
+                onClick={async () => {
+                  setActionBusy('issue');
+                  try {
+                    if (dirty) {
+                      const ok = await submit(false);
+                      if (!ok) return;
+                    }
+                    await onIssue();
+                  } finally {
+                    setActionBusy(null);
                   }
                 }}
-                onBlur={() => {
-                  if (domainDraft.trim()) commitDomainTokens(domainDraft);
-                }}
-                placeholder={domains.length === 0 ? t('certs.domainsPlaceholder') : 'Add domain...'}
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                className="min-w-[120px] flex-1 bg-transparent py-0.5 text-xs text-white placeholder:text-[#52586a] focus:outline-none"
-              />
-            </div>
-          </div>
-        </div>
+                title={activeCert.has_cert ? t('certs.renewNow') : t('certs.issueNow')}
+                className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+              >
+                <RefreshCw
+                  className={`h-4 w-4 ${actionBusy === 'issue' || activeCert.status === 'issuing' ? 'animate-spin text-indigo-300' : ''}`}
+                />
+              </button>
+            )}
 
-        {/* Provider, Environment & Auto-renew */}
-        <div className="space-y-4 py-4">
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#7e8599]">{t('certs.providerLabel')}</span>
-              <button
-                type="button"
-                onClick={onOpenProviders}
-                className="text-[11px] text-indigo-300 hover:text-indigo-200"
-              >
-                {providers.length === 0 ? t('certs.addProviderInline') : t('common.edit')}
-              </button>
-            </div>
-            {providers.length === 0 ? (
-              <button
-                type="button"
-                onClick={onOpenProviders}
-                className="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#11141b] px-3 py-2 text-left text-xs text-[#838a9c] transition-colors hover:border-white/[0.2] hover:text-white"
-              >
-                {t('certs.noProviderHint')}
-              </button>
-            ) : (
-              <div className="flex flex-wrap gap-1.5">
-                {providers.map((p) => {
-                  const active = providerId === p.id;
-                  return (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onClick={() => setProviderId(p.id)}
-                      className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
-                        active
-                          ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
-                          : 'border-white/[0.06] bg-[#11141b] text-[#98a0b4] hover:border-white/[0.12] hover:text-white'
-                      }`}
-                    >
-                      <span className="font-medium">{p.name}</span>
-                      <span className="text-[10.5px] text-[#697084] tabular-nums">
-                        {p.token_hint}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+            {onDelete && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setHeaderMenuOpen((v) => !v)}
+                  title={t('editNode.more')}
+                  className={`rounded-xl p-2 transition-colors ${
+                    headerMenuOpen
+                      ? 'bg-white/[0.1] text-white'
+                      : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
+                  }`}
+                >
+                  <MoreHorizontal className="h-4 w-4" />
+                </button>
+
+                {headerMenuOpen && (
+                  <>
+                    <div
+                      className="fixed inset-0 z-30"
+                      onClick={() => setHeaderMenuOpen(false)}
+                    />
+                    <div className="animate-toast-enter absolute top-full right-0 z-40 mt-2 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderMenuOpen(false);
+                          onDelete();
+                        }}
+                        className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-rose-400" />
+                        <span>{t('common.delete')}</span>
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
             )}
           </div>
+        ) : undefined
+      }
+      headerBottom={activeCert ? <CertDrawerTabs tab={tab} onChange={setTab} /> : undefined}
+      footer={
+        activeCert ? (
+          <>
+            <div>
+              {activeCert.has_cert && selectedNodes.length > 0 && onPush && (
+                <button
+                  type="button"
+                  disabled={actionBusy !== null || activeCert.status === 'issuing'}
+                  onClick={async () => {
+                    setActionBusy('push');
+                    try {
+                      if (dirty) {
+                        const ok = await submit(false);
+                        if (!ok) return;
+                      }
+                      await onPush();
+                    } finally {
+                      setActionBusy(null);
+                    }
+                  }}
+                  className={btnGhostCls}
+                >
+                  {actionBusy === 'push' ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Send className="h-3.5 w-3.5" />
+                  )}
+                  <span>{t('certs.pushNow')}</span>
+                </button>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={saving || !dirty}
+              onClick={() => void submit(false)}
+              className={btnPrimaryCls}
+            >
+              {saving ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Save className="h-3.5 w-3.5" />
+              )}
+              <span>{t('common.save')}</span>
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" onClick={requestClose} className={btnGhostCls}>
+              {t('common.cancel')}
+            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void submit(false)}
+                className={btnGhostCls}
+              >
+                {t('certs.saveDraft')}
+              </button>
+              <button
+                type="button"
+                disabled={saving || !providerId}
+                onClick={() => void submit(true)}
+                className={btnPrimaryCls}
+              >
+                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{t('certs.createAndIssue')}</span>
+              </button>
+            </div>
+          </>
+        )
+      }
+    >
+      {/* Existing Certificate: 2 Clean Tabs (Overview | Settings) matching EditNodeModal */}
+      {activeCert ? (
+        tab === 'overview' ? (
+          <div className="animate-page-enter space-y-4">
+            {activeCert.status === 'issuing' && (
+              <IssuanceProgress step={activeCert.issue_step} />
+            )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <span className="text-[11px] text-[#7e8599]">{t('certs.envLabel')}</span>
-            <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#11141b] p-0.5">
-              {(['production', 'staging'] as const).map((env) => {
-                const active = environment === env;
-                return (
-                  <button
-                    key={env}
-                    type="button"
-                    onClick={() => setEnvironment(env)}
-                    className={`rounded-[10px] px-3 py-1 text-xs font-medium transition-colors ${
-                      active
-                        ? env === 'staging'
-                          ? 'bg-amber-500/15 text-amber-200'
-                          : 'bg-white/[0.1] text-white'
-                        : 'text-[#838a9c] hover:text-[#d8dce6]'
-                    }`}
-                  >
-                    {env === 'production' ? t('certs.envProd') : t('certs.envStaging')}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
+            {activeCert.last_error && (
+              <div className="rounded-2xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-3 text-xs leading-relaxed text-rose-200 break-words">
+                {activeCert.last_error}
+              </div>
+            )}
 
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5">
-              <ToggleSwitch checked={autoRenew} onChange={setAutoRenew} />
-              <span className="text-xs text-[#d8dce6]">{t('certs.autoRenewTitle')}</span>
+            {/* Unified 3-column metrics bar (exact EditNodeModal rhythm) */}
+            <div className="grid grid-cols-3 divide-x divide-white/[0.06] rounded-2xl border border-white/[0.06] bg-[#11141c] py-4 tabular-nums">
+              <div className="min-w-0 px-4">
+                <div className="text-xs text-[#7e8599]">{t('certs.expiresLabel')}</div>
+                <div
+                  className={`mt-2 truncate text-[15px] font-medium tracking-tight ${
+                    days !== null && days <= 0
+                      ? 'text-rose-300'
+                      : days !== null && days <= activeCert.renew_before_days
+                        ? 'text-amber-300'
+                        : 'text-white'
+                  }`}
+                >
+                  {days !== null
+                    ? days <= 0
+                      ? t('certs.status.expired')
+                      : `${days}d`
+                    : '—'}
+                </div>
+              </div>
+              <div className="min-w-0 px-4">
+                <div className="text-xs text-[#7e8599]">{t('certs.issuerLabel')}</div>
+                <div
+                  title={activeCert.issuer ?? undefined}
+                  className="mt-2 truncate text-[15px] font-medium tracking-tight text-white"
+                >
+                  {activeCert.issuer ?? '—'}
+                </div>
+              </div>
+              <div className="min-w-0 px-4">
+                <div className="text-xs text-[#7e8599]">{t('certs.colNodes')}</div>
+                <div className="mt-2 text-[15px] font-medium tracking-tight text-white">
+                  {selectedNodes.length}
+                </div>
+              </div>
             </div>
-            <div className="flex items-center gap-1.5 text-xs text-[#7e8599]">
-              <input
-                type="number"
-                min={1}
-                max={60}
-                disabled={!autoRenew}
-                value={renewDays}
-                onChange={(e) =>
-                  setRenewDays(Math.max(1, Math.min(60, Number(e.target.value) || 30)))
-                }
-                className="w-12 rounded-lg border border-white/[0.07] bg-[#11141b] px-2 py-1 text-center text-xs text-white tabular-nums focus:border-indigo-400/50 focus:outline-none disabled:opacity-40"
-              />
-              <span>{t('certs.daysBefore')}</span>
+
+            {/* Raddyfile directive card */}
+            <div className="space-y-2.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+              <div className="flex items-center justify-between text-xs">
+                <span className="font-medium text-[#eceef2]">{t('certs.raddySnippetLabel')}</span>
+                {activeCert.not_after && (
+                  <span className="text-[11px] text-[#697084] tabular-nums">
+                    {formatShortDate(activeCert.not_after, locale)}
+                    {activeCert.last_issued_at
+                      ? ` · ${formatRelativeTime(activeCert.last_issued_at, locale)}`
+                      : ''}
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  if (copyText(tlsSnippet)) {
+                    setCopiedSnippet(true);
+                    notify('ok', t('certs.tlsCopied'));
+                    setTimeout(() => setCopiedSnippet(false), 1500);
+                  }
+                }}
+                className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0f1218] px-3 py-2.5 text-left transition-colors hover:border-white/[0.12]"
+              >
+                <span className="code-font min-w-0 truncate text-[11.5px] text-[#c7d2fe]">
+                  {tlsSnippet}
+                </span>
+                {copiedSnippet ? (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                ) : (
+                  <Copy className="h-3.5 w-3.5 shrink-0 text-[#697084] group-hover:text-white" />
+                )}
+              </button>
             </div>
+
+            {/* Target Nodes */}
+            {renderNodesCard()}
           </div>
+        ) : (
+          <div className="animate-page-enter">{renderFormFields()}</div>
+        )
+      ) : (
+        /* Creating New Certificate: Clean 2-section form */
+        <div className="animate-page-enter space-y-4">
+          {renderFormFields()}
+          {renderNodesCard()}
         </div>
-
-        {/* Target Nodes Delivery */}
-        <div className="pt-4">
-          <div className="mb-2.5 flex items-center justify-between">
-            <span className="text-[11px] text-[#7e8599]">{t('certs.targetNodesLabel')}</span>
-            <span className="text-[11px] text-[#697084] tabular-nums">
-              {selectedNodes.length} / {nodes.length}
-            </span>
-          </div>
-
-          {nodes.length === 0 ? (
-            <p className="text-xs text-[#697084]">{t('certs.noNodesAvailable')}</p>
-          ) : (
-            <div className="space-y-1.5">
-              {nodes.map((node) => {
-                const checked = selectedNodes.includes(node.id);
-                const state = nodeStateMap.get(node.id);
-                const flag = regionFlag(node.region);
-                return (
-                  <div key={node.id} className="space-y-1">
-                    <button
-                      type="button"
-                      onClick={() => toggleNode(node.id)}
-                      className={`flex w-full items-center justify-between gap-3 rounded-xl border px-3 py-2 text-left transition-colors ${
-                        checked
-                          ? 'border-indigo-400/30 bg-indigo-500/[0.07] text-white'
-                          : 'border-white/[0.05] bg-[#11141b] text-[#98a0b4] hover:border-white/[0.1] hover:text-white'
-                      }`}
-                    >
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <span
-                          className={`flex h-4 w-4 shrink-0 items-center justify-center rounded-md border transition-colors ${
-                            checked
-                              ? 'border-indigo-400 bg-indigo-500 text-white'
-                              : 'border-white/15 bg-transparent'
-                          }`}
-                        >
-                          {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
-                        </span>
-                        <StatusDot status={node.status} />
-                        {flag && <span className="text-sm leading-none">{flag}</span>}
-                        <span className="truncate font-medium">{node.name}</span>
-                      </div>
-
-                      {checked && activeCert?.has_cert && (
-                        <span
-                          className={`shrink-0 text-[11px] font-medium ${
-                            state?.last_push_error
-                              ? 'text-rose-300'
-                              : state?.synced
-                                ? 'text-emerald-300/90'
-                                : 'text-amber-300/90'
-                          }`}
-                        >
-                          {state?.last_push_error
-                            ? t('certs.pushFailedLabel')
-                            : state?.synced
-                              ? t('certs.syncedLabel')
-                              : t('certs.pendingPushLabel')}
-                        </span>
-                      )}
-                    </button>
-
-                    {checked && state?.last_push_error && (
-                      <div className="rounded-lg bg-rose-500/[0.07] px-3 py-1.5 text-[11px] text-rose-200/90 break-words">
-                        {state.last_push_error}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </div>
+      )}
     </Drawer>
   );
 }
@@ -1362,17 +1432,17 @@ function DnsProvidersDrawer({
         </div>
       }
     >
-      <div className="divide-y divide-white/[0.06] text-xs">
-        <div className="pb-5">
+      <div className="space-y-4 text-xs">
+        <div className="rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
           {providers.length === 0 ? (
-            <p className="py-2 text-xs text-[#697084]">{t('certs.noProvidersYet')}</p>
+            <p className="py-2 text-center text-xs text-[#697084]">{t('certs.noProvidersYet')}</p>
           ) : (
             <div className="space-y-2.5">
               {providers.map((p) => {
                 const check = savedVerify[p.id];
                 return (
                   <div key={p.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#11141b] px-3.5 py-2.5">
+                    <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0f1218] px-3.5 py-2.5">
                       <div className="min-w-0">
                         <div className="flex items-center gap-2">
                           <span className="truncate font-medium text-white">{p.name}</span>
@@ -1447,7 +1517,7 @@ function DnsProvidersDrawer({
           )}
         </div>
 
-        <div className="space-y-3.5 pt-5">
+        <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
           <div className="flex items-center justify-between">
             <span className="font-medium text-white">
               {editingProvider
@@ -1465,8 +1535,10 @@ function DnsProvidersDrawer({
             )}
           </div>
 
-          <label className="block space-y-1.5">
-            <span className="block text-[11px] text-[#7e8599]">{t('certs.nameLabel')}</span>
+          <div>
+            <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+              {t('certs.nameLabel')}
+            </label>
             <input
               value={name}
               onChange={(e) => setName(e.target.value)}
@@ -1474,10 +1546,10 @@ function DnsProvidersDrawer({
               spellCheck={false}
               className={fieldCls}
             />
-          </label>
+          </div>
 
-          <div className="space-y-1.5">
-            <div className="flex items-baseline justify-between gap-2">
+          <div>
+            <div className="mb-1.5 flex items-baseline justify-between gap-2">
               <span className="text-[11px] text-[#7e8599]">{t('certs.cfTokenLabel')}</span>
               <span className="text-[10.5px] text-[#5c6378]">
                 {editingProvider ? t('certs.cfTokenKeepHint') : t('certs.cfTokenHint')}
@@ -1509,8 +1581,10 @@ function DnsProvidersDrawer({
             </div>
           </div>
 
-          <label className="block space-y-1.5">
-            <span className="block text-[11px] text-[#7e8599]">{t('certs.cfEmailLabel')}</span>
+          <div>
+            <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+              {t('certs.cfEmailLabel')}
+            </label>
             <input
               type="email"
               value={email}
@@ -1519,7 +1593,7 @@ function DnsProvidersDrawer({
               spellCheck={false}
               className={fieldCls}
             />
-          </label>
+          </div>
 
           {verifyResult && (
             <div className="rounded-lg bg-emerald-500/[0.08] px-3 py-2 text-xs text-emerald-200">
@@ -1527,7 +1601,7 @@ function DnsProvidersDrawer({
               {verifyResult.zones.length > 0 && (
                 <div className="mt-0.5 truncate text-[11px] opacity-75">
                   {verifyResult.zones.slice(0, 6).join(', ')}
-                  {verifyResult.zones.length > 6 ? '…' : ''}
+                  {verifyResult.zone_count > 6 ? '…' : ''}
                 </div>
               )}
             </div>
