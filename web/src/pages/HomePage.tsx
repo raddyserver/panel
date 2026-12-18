@@ -573,8 +573,15 @@ function OverviewChart({
   const ptsPrimary = toPoints(primaryVals);
   const ptsSecondary = secondaryVals ? toPoints(secondaryVals) : [[padL, baseY], [padL + plotW, baseY]] as ChartPoint[];
 
-  const animPrimary = useAnimatedSvgSeries(ptsPrimary, baseY, 560);
-  const animSecondary = useAnimatedSvgSeries(ptsSecondary, baseY, 560);
+  // Animate gently only when user switches Throughput <-> Streams; keep 2s live ticks crisp and calm.
+  const prevMetricRef = useRef<OverviewMetric>(metric);
+  const transitionMs = prevMetricRef.current !== metric ? 220 : 0;
+  useEffect(() => {
+    prevMetricRef.current = metric;
+  }, [metric]);
+
+  const animPrimary = useAnimatedSvgSeries(ptsPrimary, baseY, transitionMs);
+  const animSecondary = useAnimatedSvgSeries(ptsSecondary, baseY, transitionMs);
 
   const fmtTick = (v: number) =>
     metric === 'throughput' ? formatSpeed(v) : Math.round(v).toLocaleString();

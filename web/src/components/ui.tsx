@@ -603,7 +603,7 @@ export function useAnimatedSvgSeries(
 
   useEffect(() => {
     const prev = currentPtsRef.current;
-    if (!prev || prev.length === 0) {
+    if (!prev || prev.length === 0 || duration <= 0) {
       currentPtsRef.current = targetPts;
       applyPts(targetPts);
       return;
@@ -670,7 +670,7 @@ export function Sparkline({
     return [x, y];
   });
 
-  const { lineRef, areaRef } = useAnimatedSvgSeries(targetPts, height, 520);
+  const { lineRef, areaRef } = useAnimatedSvgSeries(targetPts, height, 0);
 
   return (
     <svg
@@ -727,8 +727,8 @@ export function AreaChart({
   const pts1 = toPts(s1);
   const pts2 = s2 ? toPts(s2) : [];
 
-  const anim1 = useAnimatedSvgSeries(pts1, h, 580);
-  const anim2 = useAnimatedSvgSeries(pts2.length >= 2 ? pts2 : [[0, h], [w, h]], h, 580);
+  const anim1 = useAnimatedSvgSeries(pts1, h, 0);
+  const anim2 = useAnimatedSvgSeries(pts2.length >= 2 ? pts2 : [[0, h], [w, h]], h, 0);
 
   return (
     <svg viewBox={`0 0 ${w} ${h}`} className="w-full overflow-visible" style={{ height }}>
