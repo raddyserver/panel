@@ -18,11 +18,9 @@ import {
   VarsEditor,
   btnGhostCls,
   btnPrimaryCls,
+  inputCls,
 } from '../ui';
 import { ProfileDropdown } from './EditNodeModal';
-
-const fieldCls =
-  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 export function CreateNodeModal({
   open,
@@ -148,7 +146,7 @@ export function CreateNodeModal({
     <Drawer
       open={open}
       onClose={onClose}
-      widthClass="max-w-[500px]"
+      size="sm"
       title={t('createNode.title')}
       subtitle={step === 1 ? t('createNode.step1Desc') : t('createNode.step2Desc')}
       headerLeading={
@@ -205,7 +203,7 @@ export function CreateNodeModal({
       {step === 1 ? (
         <div className="animate-page-enter space-y-4">
           {/* 1. Connection Card */}
-          <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+          <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
               <Server className="h-3.5 w-3.5 text-[#7e8599]" />
               <span>{t('editNode.connection')}</span>
@@ -213,7 +211,7 @@ export function CreateNodeModal({
 
             <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                   {t('createNode.nameLabel')}
                 </label>
                 <input
@@ -224,11 +222,11 @@ export function CreateNodeModal({
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
-                  className={fieldCls}
+                  className={inputCls}
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                   {t('createNode.regionLabel')}
                 </label>
                 <RegionSelect value={region} onChange={setRegion} />
@@ -237,7 +235,7 @@ export function CreateNodeModal({
 
             <div className="grid grid-cols-3 gap-3">
               <div className="col-span-2">
-                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                   {t('createNode.hostLabel')}
                 </label>
                 <input
@@ -247,25 +245,25 @@ export function CreateNodeModal({
                   spellCheck={false}
                   autoCorrect="off"
                   autoCapitalize="off"
-                  className={`${fieldCls} tabular-nums`}
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
               <div>
-                <label className="mb-1.5 block text-[11px] font-medium text-[#8c93a6]">
+                <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                   {t('createNode.portLabel')}
                 </label>
                 <input
                   type="number"
                   value={port}
                   onChange={(e) => setPort(Number(e.target.value))}
-                  className={`${fieldCls} tabular-nums`}
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
             </div>
           </div>
 
           {/* 2. Profile & Variables Card */}
-          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="space-y-2.5">
               <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
                 <FileCode2 className="h-3.5 w-3.5 text-indigo-300" />
@@ -304,7 +302,7 @@ export function CreateNodeModal({
               className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-xs transition-colors ${
                 createdNode.status === 'online'
                   ? 'border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-100'
-                  : 'border-white/[0.06] bg-[#14171d] text-[#eceef2]'
+                  : 'border-white/[0.06] bg-[#11141c] text-[#eceef2]'
               }`}
             >
               {createdNode.status === 'online' ? (
@@ -332,7 +330,7 @@ export function CreateNodeModal({
               onCopy={() => notify('ok', t('createNode.envCopied'))}
             />
 
-            <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4 text-xs leading-relaxed text-[#8c93a6]">
+            <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4 text-xs leading-relaxed text-[#8c93a6]">
               <div className="flex items-center gap-2 font-medium text-[#eceef2]">
                 <Terminal className="h-3.5 w-3.5 text-[#7e8599]" />
                 <span>{t('createNode.setupTitle')}</span>

@@ -8,12 +8,10 @@ import {
   RefreshCw,
   RotateCw,
   Rows3,
-  Search,
   Sliders,
   Table2,
   Trash2,
   Upload,
-  X,
 } from 'lucide-react';
 import {
   api,
@@ -31,6 +29,7 @@ import {
   EmptyState,
   PageHeader,
   ProgressBar,
+  SearchInput,
   Sparkline,
   StatusDot,
   btnGhostCls,
@@ -419,24 +418,12 @@ export function NodesPage({
       {/* Search + Built-in 3-Mode View Switcher */}
       {nodes.length > 0 && (
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative min-w-[200px] flex-1 max-w-xs">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
-            <input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder={t('nodes.searchPlaceholder')}
-              className="w-full rounded-xl border border-white/[0.07] bg-[#171a21] py-2 pl-9 pr-8 text-xs text-[#eceef2] placeholder:text-[#697084] transition-colors focus:border-indigo-400/45 focus:outline-none"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => setQuery('')}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#697084] hover:text-white"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            )}
-          </div>
+          <SearchInput
+            value={query}
+            onChange={setQuery}
+            placeholder={t('nodes.searchPlaceholder')}
+            className="min-w-[200px] max-w-xs flex-1"
+          />
 
           <ViewSwitcher view={view} onChange={changeView} />
         </div>
@@ -682,16 +669,16 @@ export function NodesPage({
         <div className="overflow-x-auto rounded-2xl border border-white/[0.06] bg-[#171a21]">
           <table className="w-full border-collapse text-left">
             <thead>
-              <tr className="border-b border-white/[0.06] text-[10.5px] uppercase tracking-wider text-[#6f768a]">
-                <th className="px-4 py-3 font-medium">{t('nodes.colNode')}</th>
-                <th className="px-4 py-3 font-medium">{t('nodes.colProfileVersion')}</th>
-                <th className="px-4 py-3 text-right font-medium">{t('nodes.colStreamsPool')}</th>
-                <th className="px-4 py-3 text-right font-medium">{t('nodes.colTraffic')}</th>
-                <th className="px-4 py-3 text-right font-medium">CPU · RAM</th>
-                <th className="hidden px-4 py-3 text-right font-medium xl:table-cell">
+              <tr className="border-b border-white/[0.06] text-[11px] font-medium text-[#6f768a]">
+                <th className="px-5 py-3 font-medium">{t('nodes.colNode')}</th>
+                <th className="px-5 py-3 font-medium">{t('nodes.colProfileVersion')}</th>
+                <th className="px-5 py-3 text-right font-medium">{t('nodes.colStreamsPool')}</th>
+                <th className="px-5 py-3 text-right font-medium">{t('nodes.colTraffic')}</th>
+                <th className="px-5 py-3 text-right font-medium">CPU · RAM</th>
+                <th className="hidden px-5 py-3 text-right font-medium xl:table-cell">
                   {t('nodes.colTrend')}
                 </th>
-                <th className="px-4 py-3 text-right font-medium" />
+                <th className="px-5 py-3 text-right font-medium" />
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05] text-[13px] tabular-nums">
@@ -708,7 +695,7 @@ export function NodesPage({
                       selected ? 'bg-indigo-500/[0.07]' : ''
                     }`}
                   >
-                    <td className="px-4 py-3.5">
+                    <td className="px-5 py-3.5">
                       <div className="flex items-center gap-2.5">
                         <StatusDot status={node.status} glow={node.status === 'online'} />
                         <span className="font-medium text-[#f3f4f6]">
@@ -717,13 +704,13 @@ export function NodesPage({
                         </span>
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td className="px-5 py-3.5">
                       <div className="text-xs text-[#c8cdd8]">{m.profileName}</div>
                       <div className="mt-0.5 text-[11px] text-[#697084]">
                         {m.version} · up {m.uptime}
                       </div>
                     </td>
-                    <td className="px-4 py-3.5 text-right">
+                    <td className="px-5 py-3.5 text-right">
                       <div className="font-medium text-[#f3f4f6]">
                         <AnimatedNumber value={m.streams} />
                       </div>
@@ -737,14 +724,14 @@ export function NodesPage({
                         </div>
                       )}
                     </td>
-                    <td className="px-4 py-3.5 text-right text-xs text-[#dce0ea]">
+                    <td className="px-5 py-3.5 text-right text-xs text-[#dce0ea]">
                       <span className="text-emerald-400/90">↓</span>
                       <AnimatedNumber value={m.bpsIn} format={formatSpeed} />{' '}
                       <span className="text-[#5c6378]">/</span>{' '}
                       <span className="text-indigo-400/90">↑</span>
                       <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
                     </td>
-                    <td className="px-4 py-3.5 text-right">
+                    <td className="px-5 py-3.5 text-right">
                       <div className="text-xs text-[#d1d5db]">
                         {m.cpu != null ? (
                           <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
@@ -762,7 +749,7 @@ export function NodesPage({
                         <ProgressBar value={m.memPct ?? 0} color="emerald" />
                       </div>
                     </td>
-                    <td className="hidden px-4 py-3.5 text-right xl:table-cell">
+                    <td className="hidden px-5 py-3.5 text-right xl:table-cell">
                       <div className="inline-block">
                         <Sparkline
                           data={m.sparkData}
@@ -772,7 +759,7 @@ export function NodesPage({
                         />
                       </div>
                     </td>
-                    <td className="px-4 py-3.5 text-right">{renderNodeMenu(node)}</td>
+                    <td className="px-5 py-3.5 text-right">{renderNodeMenu(node)}</td>
                   </tr>
                 );
               })}

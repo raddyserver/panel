@@ -7,7 +7,6 @@ import {
   FileCode2,
   KeyRound,
   Loader2,
-  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -34,7 +33,10 @@ import { useI18n } from '../../i18n';
 import {
   AnimatedNumber,
   CopyBox,
+  DirtyBadge,
   Drawer,
+  DrawerTabs,
+  OverflowMenu,
   ProfileIcon,
   ProgressBar,
   RegionSelect,
@@ -45,8 +47,8 @@ import {
   btnPrimaryCls,
   copyText,
   formatUptime,
+  inputCls,
   regionFlag,
-  useLiquidPill,
   type ConfirmOptions,
 } from '../ui';
 
@@ -99,9 +101,6 @@ function renderTemplateLive(
   return { rendered, unresolved: Array.from(unresolvedSet).sort() };
 }
 
-const fieldCls =
-  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
-
 export function EditNodeModal({
   node,
   initialTab = 'overview',
@@ -131,7 +130,6 @@ export function EditNodeModal({
   const activeNode = node ?? lastNodeRef.current;
 
   const [tab, setTab] = useState<NodeDrawerTab>(initialTab);
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
 
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
@@ -293,7 +291,6 @@ export function EditNodeModal({
   useEffect(() => {
     if (!node) return;
     setTab(initialTab);
-    setHeaderMenuOpen(false);
     setActionResult(null);
     setRotatedEnv(null);
     lastSparkSeenRef.current = node.last_seen_at ?? '';
@@ -441,7 +438,6 @@ export function EditNodeModal({
   };
 
   const handleRotateCert = () => {
-    setHeaderMenuOpen(false);
     if (!activeNode) return;
     onConfirm({
       title: t('editNode.rotateConfirmTitle', { name: activeNode.name }),
@@ -458,7 +454,6 @@ export function EditNodeModal({
   };
 
   const handleDelete = () => {
-    setHeaderMenuOpen(false);
     if (!activeNode) return;
     onConfirm({
       title: t('nodes.deleteConfirmTitle', { name: activeNode.name }),
@@ -528,7 +523,7 @@ export function EditNodeModal({
     <Drawer
       open={Boolean(node)}
       onClose={requestClose}
-      widthClass="max-w-[560px]"
+      size="md"
       title={activeNode?.name ?? ''}
       headerLeading={
         activeNode && (
@@ -555,17 +550,7 @@ export function EditNodeModal({
           </div>
         )
       }
-      headerExtra={
-        activeNode && (
-          <span
-            aria-hidden={!isDirty}
-            data-visible={isDirty ? 'true' : 'false'}
-            className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/30 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-          >
-            {t('editNode.modified')}
-          </span>
-        )
-      }
+      headerExtra={activeNode && <DirtyBadge visible={isDirty} label={t('editNode.modified')} />}
       subtitleNode={
         activeNode && (
           <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#7e8599] tabular-nums">
@@ -600,7 +585,7 @@ export function EditNodeModal({
         )
       }
       headerActions={
-        <div className="relative flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={busy}
@@ -611,46 +596,35 @@ export function EditNodeModal({
             <RefreshCw className={`h-4 w-4 ${busyAction === 'poll' ? 'animate-spin' : ''}`} />
           </button>
 
-          <button
-            type="button"
-            onClick={() => setHeaderMenuOpen((v) => !v)}
+          <OverflowMenu
             title={t('editNode.more')}
-            className={`rounded-xl p-2 transition-colors ${
-              headerMenuOpen
-                ? 'bg-white/[0.1] text-white'
-                : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
-            }`}
-          >
-            <MoreHorizontal className="h-4 w-4" />
-          </button>
-
-          {headerMenuOpen && (
-            <>
-              <div className="fixed inset-0 z-30" onClick={() => setHeaderMenuOpen(false)} />
-              <div className="animate-toast-enter absolute right-0 top-full z-40 mt-2 w-52 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
-                <button
-                  type="button"
-                  onClick={handleRotateCert}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-[#d1d5db] transition-colors hover:bg-white/[0.06] hover:text-white"
-                >
-                  <KeyRound className="h-3.5 w-3.5 text-[#7e8599]" />
-                  {t('editNode.rotateKey')}
-                </button>
-                <div className="my-1 border-t border-white/[0.06]" />
-                <button
-                  type="button"
-                  onClick={handleDelete}
-                  className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
-                >
-                  <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-                  {t('editNode.deleteNode')}
-                </button>
-              </div>
-            </>
-          )}
+            items={[
+              {
+                label: t('editNode.rotateKey'),
+                icon: <KeyRound className="h-3.5 w-3.5 text-[#7e8599]" />,
+                onClick: handleRotateCert,
+              },
+              {
+                label: t('editNode.deleteNode'),
+                icon: <Trash2 className="h-3.5 w-3.5 text-rose-400" />,
+                danger: true,
+                dividerBefore: true,
+                onClick: handleDelete,
+              },
+            ]}
+          />
         </div>
       }
-      headerBottom={<DrawerTabs tab={tab} onChange={setTab} />}
+      headerBottom={
+        <DrawerTabs
+          value={tab}
+          onChange={setTab}
+          tabs={[
+            { id: 'overview', label: t('editNode.tabOverview') },
+            { id: 'config', label: t('editNode.tabConfig') },
+          ]}
+        />
+      }
       footer={
         <>
           <div className="flex items-center gap-1.5">
@@ -658,7 +632,7 @@ export function EditNodeModal({
               type="button"
               disabled={busy}
               onClick={() => void handleValidate()}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#d1d5db] transition-colors hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:opacity-45"
+              className={`${btnGhostCls} !px-3`}
             >
               {busyAction === 'validate' ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -672,7 +646,7 @@ export function EditNodeModal({
               disabled={busy}
               onClick={() => void handleReload()}
               title={t('editNode.reloadTitle')}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-2 text-xs font-medium text-[#d1d5db] transition-colors hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:opacity-45"
+              className={`${btnGhostCls} !px-3`}
             >
               <RotateCw className={`h-3.5 w-3.5 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />
               Reload
@@ -899,7 +873,7 @@ export function EditNodeModal({
                 <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                   {t('editNode.nodeName')}
                 </label>
-                <input value={name} onChange={(e) => setName(e.target.value)} className={fieldCls} />
+                <input value={name} onChange={(e) => setName(e.target.value)} className={inputCls} />
               </div>
               <div>
                 <label className="mb-1.5 block text-[11px] text-[#7e8599]">
@@ -917,7 +891,7 @@ export function EditNodeModal({
                 <input
                   value={host}
                   onChange={(e) => setHost(e.target.value)}
-                  className={`${fieldCls} tabular-nums`}
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
               <div>
@@ -928,7 +902,7 @@ export function EditNodeModal({
                   type="number"
                   value={port}
                   onChange={(e) => setPort(Number(e.target.value))}
-                  className={`${fieldCls} tabular-nums`}
+                  className={`${inputCls} tabular-nums`}
                 />
               </div>
             </div>
@@ -1306,48 +1280,6 @@ export function ProfileDropdown({
           </div>
         </>
       )}
-    </div>
-  );
-}
-
-function DrawerTabs({
-  tab,
-  onChange,
-}: {
-  tab: NodeDrawerTab;
-  onChange: (next: NodeDrawerTab) => void;
-}) {
-  const { t } = useI18n();
-  const { containerRef, pillRef, registerItem } = useLiquidPill<NodeDrawerTab>(tab);
-
-  return (
-    <div
-      ref={containerRef}
-      className="relative grid grid-cols-2 rounded-full border border-white/[0.06] bg-[#10131a] p-1"
-    >
-      <span
-        ref={pillRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
-      />
-      {(
-        [
-          ['overview', t('editNode.tabOverview')],
-          ['config', t('editNode.tabConfig')],
-        ] as const
-      ).map(([id, label]) => (
-        <button
-          key={id}
-          ref={registerItem(id)}
-          type="button"
-          onClick={() => onChange(id)}
-          className={`relative z-10 rounded-full py-1.5 text-center text-xs font-medium transition-colors duration-200 ${
-            tab === id ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
     </div>
   );
 }

@@ -9,7 +9,6 @@ import {
   Minimize2,
   Plus,
   Save,
-  Search,
   Trash2,
   Upload,
   X,
@@ -17,8 +16,11 @@ import {
 import { api, formatBytes, type ManagedFileRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
 import {
+  DirtyBadge,
+  EmptyState,
   IconBtn,
   PageHeader,
+  SearchInput,
   btnGhostCls,
   btnPrimaryCls,
   copyText,
@@ -314,32 +316,28 @@ export function FilesPage({
       )}
 
       {!hasWorkspace ? (
-        <div
-          className={`flex flex-col items-center justify-center rounded-2xl border px-6 py-16 text-center transition-colors ${
-            draggingOver
-              ? 'border-indigo-400/50 bg-indigo-500/[0.06]'
-              : 'border-white/[0.06] bg-[#151820]'
-          }`}
-        >
-          <p className="text-sm font-medium text-[#f3f4f6]">{t('files.emptyTitle')}</p>
-          <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-[#7e8599]">
-            {t('files.dropSub')}
-          </p>
-          <div className="mt-5 flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => uploadInputRef.current?.click()}
-              className={btnGhostCls}
-            >
-              <Upload className="h-3.5 w-3.5" />
-              <span>{t('files.upload')}</span>
-            </button>
-            <button type="button" onClick={() => startCreate()} className={btnPrimaryCls}>
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t('files.addFile')}</span>
-            </button>
-          </div>
-        </div>
+        <EmptyState
+          variant="dropzone"
+          active={draggingOver}
+          title={t('files.emptyTitle')}
+          description={t('files.dropSub')}
+          action={
+            <>
+              <button
+                type="button"
+                onClick={() => uploadInputRef.current?.click()}
+                className={btnGhostCls}
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{t('files.upload')}</span>
+              </button>
+              <button type="button" onClick={() => startCreate()} className={btnPrimaryCls}>
+                <Plus className="h-3.5 w-3.5" />
+                <span>{t('files.addFile')}</span>
+              </button>
+            </>
+          }
+        />
       ) : (
         <div
           className={`flex flex-col items-start gap-4 md:flex-row ${fullscreen ? 'min-h-0 flex-1 items-stretch' : ''}`}
@@ -384,13 +382,7 @@ export function FilesPage({
                   />
                 </div>
 
-                <span
-                  aria-hidden={!isDirty}
-                  data-visible={isDirty ? 'true' : 'false'}
-                  className="dirty-pill inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-                >
-                  {t('profiles.unsaved')}
-                </span>
+                <DirtyBadge visible={isDirty} label={t('profiles.unsaved')} />
               </div>
 
               {/* Quiet Actions */}
@@ -602,28 +594,13 @@ function FileListSidebar({
   return (
     <aside className="flex max-h-[280px] w-full shrink-0 flex-col md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[480px] md:w-[244px]">
       {files.length > 5 && (
-        <div className="relative mb-2.5 shrink-0">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('files.searchPlaceholder')}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            autoComplete="off"
-            className="w-full rounded-xl border border-white/[0.06] bg-[#151820] py-2 pr-8 pl-8.5 text-xs text-white placeholder:text-[#697084] transition-colors focus:border-indigo-400/45 focus:outline-none"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#697084] hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={t('files.searchPlaceholder')}
+          variant="subtle"
+          className="mb-2.5 shrink-0"
+        />
       )}
 
       <div className="relative min-h-0 flex-1">

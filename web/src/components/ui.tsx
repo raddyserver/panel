@@ -9,6 +9,7 @@ import {
   Globe,
   GripVertical,
   Loader2,
+  MoreHorizontal,
   Search,
   Sparkle,
   X,
@@ -908,7 +909,8 @@ export function Drawer({
   headerExtra,
   headerActions,
   headerBottom,
-  widthClass = 'max-w-[540px]',
+  size = 'md',
+  widthClass,
   zIndexClass = 'z-50',
   footer,
   children,
@@ -922,6 +924,7 @@ export function Drawer({
   headerExtra?: ReactNode;
   headerActions?: ReactNode;
   headerBottom?: ReactNode;
+  size?: 'sm' | 'md';
   widthClass?: string;
   zIndexClass?: string;
   footer?: ReactNode;
@@ -934,6 +937,8 @@ export function Drawer({
   useEscapeLayer(open, onClose);
 
   if (!rendered) return null;
+
+  const resolvedWidth = widthClass ?? (size === 'sm' ? 'max-w-[460px]' : 'max-w-[540px]');
 
   return createPortal(
     <div
@@ -948,7 +953,7 @@ export function Drawer({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className={`flex h-full w-full ${widthClass} flex-col overflow-hidden border-l border-white/[0.09] bg-[#161922]/95 shadow-[-20px_0_60px_rgba(0,0,0,0.65)] backdrop-blur-2xl transition-transform duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] sm:rounded-2xl sm:border ${
+        className={`flex h-full w-full ${resolvedWidth} flex-col overflow-hidden border-l border-white/[0.09] bg-[#161922]/95 shadow-[-20px_0_60px_rgba(0,0,0,0.65)] backdrop-blur-2xl transition-transform duration-240 ease-[cubic-bezier(0.22,1,0.36,1)] sm:rounded-2xl sm:border ${
           visible ? 'translate-x-0' : 'translate-x-[104%]'
         }`}
       >
@@ -1141,16 +1146,207 @@ export function EmptyState({
   title,
   description,
   action,
+  variant = 'solid',
+  active = false,
 }: {
   title: string;
   description: string;
   action?: ReactNode;
+  variant?: 'solid' | 'dropzone';
+  active?: boolean;
+}) {
+  const surfaceCls =
+    variant === 'dropzone'
+      ? active
+        ? 'border-dashed border-indigo-400/50 bg-indigo-500/[0.06]'
+        : 'border-dashed border-white/[0.09] bg-[#151820]/70'
+      : 'border-white/[0.06] bg-[#171a21]';
+
+  return (
+    <div
+      className={`flex flex-col items-center justify-center rounded-2xl border px-6 py-14 text-center transition-colors ${surfaceCls}`}
+    >
+      <h3 className="text-sm font-medium text-[#f3f4f6]">{title}</h3>
+      <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#7e8599]">{description}</p>
+      {action && <div className="mt-5 flex flex-wrap items-center justify-center gap-2">{action}</div>}
+    </div>
+  );
+}
+
+export function SearchInput({
+  value,
+  onChange,
+  placeholder,
+  variant = 'surface',
+  className = '',
+}: {
+  value: string;
+  onChange: (next: string) => void;
+  placeholder: string;
+  variant?: 'surface' | 'subtle';
+  className?: string;
+}) {
+  const bgCls = variant === 'subtle' ? 'bg-[#0f1218]' : 'bg-[#171a21]';
+  return (
+    <div className={`relative ${className}`}>
+      <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
+      <input
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
+        autoComplete="off"
+        className={`h-[34px] w-full rounded-xl border border-white/[0.07] ${bgCls} pr-8 pl-9 text-xs text-[#f3f4f6] placeholder:text-[#697084] transition-colors focus:border-indigo-400/50 focus:outline-none`}
+      />
+      {value && (
+        <button
+          type="button"
+          onClick={() => onChange('')}
+          aria-label="Clear search"
+          className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#697084] transition-colors hover:text-white"
+        >
+          <X className="h-3.5 w-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
+export function DirtyBadge({
+  visible,
+  label,
+  className = '',
+}: {
+  visible: boolean;
+  label: string;
+  className?: string;
 }) {
   return (
-    <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-white/[0.08] bg-[#151821]/70 px-6 py-14 text-center">
-      <h3 className="text-sm font-medium text-[#eceef2]">{title}</h3>
-      <p className="mt-1 max-w-sm text-xs text-[#7e8599]">{description}</p>
-      {action && <div className="mt-4">{action}</div>}
+    <span
+      aria-hidden={!visible}
+      data-visible={visible ? 'true' : 'false'}
+      className={`dirty-pill inline-flex shrink-0 items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200 ${className}`}
+    >
+      {label}
+    </span>
+  );
+}
+
+export function DrawerTabs<T extends string>({
+  value,
+  onChange,
+  tabs,
+}: {
+  value: T;
+  onChange: (next: T) => void;
+  tabs: ReadonlyArray<{ id: T; label: string }>;
+}) {
+  const { containerRef, pillRef, registerItem } = useLiquidPill<T>(value);
+
+  return (
+    <div
+      ref={containerRef}
+      style={{ gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))` }}
+      className="relative grid rounded-full border border-white/[0.06] bg-[#10131a] p-1"
+    >
+      <span
+        ref={pillRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
+      />
+      {tabs.map((item) => (
+        <button
+          key={item.id}
+          ref={registerItem(item.id)}
+          type="button"
+          onClick={() => onChange(item.id)}
+          className={`relative z-10 rounded-full py-1.5 text-center text-xs font-medium transition-colors duration-200 ${
+            value === item.id ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
+          }`}
+        >
+          {item.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export interface OverflowMenuItem {
+  label: string;
+  icon?: ReactNode;
+  danger?: boolean;
+  dividerBefore?: boolean;
+  onClick: () => void;
+}
+
+export function OverflowMenu({
+  items,
+  title,
+}: {
+  items: OverflowMenuItem[];
+  title?: string;
+}) {
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        setOpen(false);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [open]);
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={title}
+        aria-expanded={open}
+        className={`rounded-xl p-2 transition-colors ${
+          open
+            ? 'bg-white/[0.1] text-white'
+            : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
+        }`}
+      >
+        <MoreHorizontal className="h-4 w-4" />
+      </button>
+
+      {open && (
+        <>
+          <div className="fixed inset-0 z-30" onClick={() => setOpen(false)} />
+          <div className="animate-toast-enter absolute top-full right-0 z-40 mt-2 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
+            {items.map((item, idx) => (
+              <div key={idx}>
+                {item.dividerBefore && <div className="my-1 border-t border-white/[0.06]" />}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpen(false);
+                    item.onClick();
+                  }}
+                  className={`flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs transition-colors ${
+                    item.danger
+                      ? 'text-rose-300 hover:bg-rose-500/12'
+                      : 'text-[#d1d5db] hover:bg-white/[0.06] hover:text-white'
+                  }`}
+                >
+                  {item.icon}
+                  <span>{item.label}</span>
+                </button>
+              </div>
+            ))}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -1726,7 +1922,7 @@ export function VarsEditor({
 }
 
 export const inputCls =
-  'w-full rounded-xl border border-white/[0.08] bg-[#12151c] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#62697d] transition-colors duration-150 focus:border-indigo-400/50 focus:outline-none';
+  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 export const btnPrimaryCls =
   'inline-flex h-[34px] items-center justify-center gap-1.5 rounded-xl border border-transparent bg-indigo-500 px-3.5 text-xs font-medium text-white shadow-sm shadow-indigo-500/20 transition-all duration-150 hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-45';

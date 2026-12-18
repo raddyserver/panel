@@ -11,26 +11,28 @@ import {
   Play,
   Plus,
   Save,
-  Search,
   Trash2,
   Upload,
-  X,
   XCircle,
 } from 'lucide-react';
 import { api, formatSpeed, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
 import {
+  DirtyBadge,
   Drawer,
   EmptyState,
   IconBtn,
   PageHeader,
   ProfileIcon,
+  SearchInput,
   StatusDot,
   VarsEditor,
   applySavedVarsOrder,
+  btnDangerCls,
   btnGhostCls,
   btnPrimaryCls,
   copyText,
+  inputCls,
   regionFlag,
   useBodyScrollLock,
   useEscapeLayer,
@@ -45,12 +47,6 @@ type DeployItemResult = {
   node_name: string;
   outcome: { ok: boolean; error?: string; result?: { error?: string } };
 };
-
-const fieldCls =
-  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
-
-const btnDangerCls =
-  'inline-flex items-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-xs font-medium text-rose-300 transition-colors hover:border-rose-400/40 hover:bg-rose-500/20 disabled:cursor-not-allowed disabled:opacity-45';
 
 const STARTER_BODY = `{
   profile nginx-1.28-openssl-3
@@ -475,13 +471,7 @@ export function ProfilesPage({
                     <span className="rounded-lg bg-white/[0.05] px-2 py-0.5 text-[11px] text-[#98a0b4]">
                       {format === 'json' ? 'JSON' : 'Raddyfile'}
                     </span>
-                    <span
-                      aria-hidden={!isDirty}
-                      data-visible={isDirty ? 'true' : 'false'}
-                      className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-                    >
-                      {t('profiles.unsaved')}
-                    </span>
+                    <DirtyBadge visible={isDirty} label={t('profiles.unsaved')} />
                   </div>
                 </div>
 
@@ -577,7 +567,7 @@ export function ProfilesPage({
               {studioTab === 'vars' && (
                 <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
                   {/* Default Variables Card */}
-                  <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+                  <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[#eceef2]">
                         {t('profiles.defaultVars')}{' '}
@@ -660,7 +650,7 @@ export function ProfilesPage({
                   </div>
 
                   {/* Profile Identity & Format Card */}
-                  <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+                  <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-medium text-[#eceef2]">
                         {t('profiles.identityCard')}
@@ -668,7 +658,7 @@ export function ProfilesPage({
                       <button
                         type="button"
                         onClick={() => requestDeleteProfile(activeProfile)}
-                        className={btnDangerCls}
+                        className={`${btnDangerCls} !h-8 !px-3`}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>{t('common.delete')}</span>
@@ -684,7 +674,7 @@ export function ProfilesPage({
                           value={name}
                           onChange={(e) => setName(e.target.value)}
                           spellCheck={false}
-                          className="h-[46px] w-full rounded-xl border border-white/[0.07] bg-[#0e1118] px-3.5 text-[13px] font-medium text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
+                          className="h-[46px] w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3.5 text-[13px] font-medium text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none"
                         />
                       </div>
 
@@ -702,7 +692,7 @@ export function ProfilesPage({
               {/* TAB 3: ATTACHED NODES & INLINE DEPLOY */}
               {studioTab === 'nodes' && (
                 <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5 text-xs">
-                  <div className="rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+                  <div className="rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
                     <div className="mb-3.5 flex flex-wrap items-center justify-between gap-3">
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-medium text-[#eceef2]">
@@ -817,7 +807,7 @@ export function ProfilesPage({
                   </div>
 
                   {attachedNodes.length > 0 && (
-                    <div className="rounded-2xl border border-white/[0.06] bg-[#14171d] px-4 py-3 text-[11px] leading-relaxed text-[#7e8599]">
+                    <div className="rounded-2xl border border-white/[0.06] bg-[#11141c] px-4 py-3 text-[11px] leading-relaxed text-[#7e8599]">
                       {t('deployProfile.validateNotePre')}{' '}
                       <span className="text-[#d1d5db]">raddy validate</span>{' '}
                       {t('deployProfile.validateNotePost')}
@@ -834,7 +824,7 @@ export function ProfilesPage({
       <Drawer
         open={createDrawerOpen}
         onClose={() => setCreateDrawerOpen(false)}
-        widthClass="max-w-[460px]"
+        size="sm"
         title={t('profiles.newProfile')}
         subtitle={newFormat === 'json' ? 'raddy.json' : 'Raddyfile'}
         headerLeading={<ProfileIcon format={newFormat} size="md" />}
@@ -864,7 +854,7 @@ export function ProfilesPage({
           onSubmit={handleCreate}
           className="animate-page-enter space-y-5 text-xs"
         >
-          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#14171d] p-4">
+          <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div>
               <label className="mb-1.5 block text-[11px] text-[#7e8599]">
                 {t('profiles.fieldNameReq')}
@@ -876,7 +866,7 @@ export function ProfilesPage({
                 required
                 autoFocus
                 spellCheck={false}
-                className={fieldCls}
+                className={inputCls}
               />
             </div>
 
@@ -990,28 +980,13 @@ function ProfileListSidebar({
   return (
     <aside className="flex max-h-[280px] w-full shrink-0 flex-col md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[480px] md:w-[244px]">
       {templates.length > 5 && (
-        <div className="relative mb-2.5 shrink-0">
-          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder={t('profiles.filterPlaceholder', { count: templates.length })}
-            spellCheck={false}
-            autoCorrect="off"
-            autoCapitalize="off"
-            autoComplete="off"
-            className="w-full rounded-xl border border-white/[0.06] bg-[#151820] py-2 pr-8 pl-8.5 text-xs text-white placeholder:text-[#697084] transition-colors focus:border-indigo-400/45 focus:outline-none"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery('')}
-              className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#697084] hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          )}
-        </div>
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={t('profiles.filterPlaceholder', { count: templates.length })}
+          variant="subtle"
+          className="mb-2.5 shrink-0"
+        />
       )}
 
       <div className="relative min-h-0 flex-1">

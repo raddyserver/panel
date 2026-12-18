@@ -3,6 +3,11 @@
 @layer base {
   :root {
     color-scheme: dark;
+    --surface-canvas: #111318;
+    --surface-card: #171a21;
+    --surface-inset: #11141c;
+    --surface-field: #0f1218;
+    --surface-popover: rgba(24, 28, 38, 0.96);
   }
 
   html {

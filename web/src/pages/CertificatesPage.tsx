@@ -6,11 +6,9 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
-  MoreHorizontal,
   Pencil,
   Plus,
   Save,
-  Search,
   Send,
   Trash2,
   X,
@@ -25,18 +23,22 @@ import {
   type TokenVerifyResult,
 } from '../api';
 import {
+  DirtyBadge,
   Drawer,
+  DrawerTabs,
   EmptyState,
   IconBtn,
+  OverflowMenu,
   PageHeader,
+  SearchInput,
   StatusDot,
   ToggleSwitch,
   btnGhostCls,
   btnPrimaryCls,
   copyText,
   formatRelativeTime,
+  inputCls,
   regionFlag,
-  useLiquidPill,
   type ConfirmOptions,
 } from '../components/ui';
 import { useI18n, type TranslationKey } from '../i18n';
@@ -50,9 +52,6 @@ const ISSUE_STEPS: Array<{ id: CertificateIssueStep; labelKey: TranslationKey }>
   { id: 'finalizing', labelKey: 'certs.step.finalizing' },
   { id: 'pushing', labelKey: 'certs.step.pushing' },
 ];
-
-const fieldCls =
-  'w-full rounded-xl border border-white/[0.07] bg-[#0f1218] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#5c6378] transition-all duration-150 hover:border-white/[0.12] focus:border-indigo-400/55 focus:ring-2 focus:ring-indigo-500/15 focus:outline-none';
 
 function statusDotClass(status: CertificateStatus): string {
   switch (status) {
@@ -231,13 +230,11 @@ export function CertificatesPage({
       />
 
       {certificates.length === 0 ? (
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-white/[0.06] bg-[#151820] px-6 py-16 text-center">
-          <p className="text-sm font-medium text-[#f3f4f6]">{t('certs.emptyTitle')}</p>
-          <p className="mt-1.5 max-w-md text-xs leading-relaxed text-[#7e8599]">
-            {t('certs.emptyDesc')}
-          </p>
-          <div className="mt-5 flex items-center gap-2">
-            {providers.length === 0 ? (
+        <EmptyState
+          title={t('certs.emptyTitle')}
+          description={t('certs.emptyDesc')}
+          action={
+            providers.length === 0 ? (
               <>
                 <button
                   type="button"
@@ -264,34 +261,18 @@ export function CertificatesPage({
                 <Plus className="h-3.5 w-3.5" />
                 <span>{t('certs.issueBtn')}</span>
               </button>
-            )}
-          </div>
-        </div>
+            )
+          }
+        />
       ) : (
         <>
           {certificates.length > 3 && (
-            <div className="relative w-full sm:w-72">
-              <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
-              <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder={t('certs.searchPlaceholder')}
-                spellCheck={false}
-                autoCorrect="off"
-                autoCapitalize="off"
-                autoComplete="off"
-                className="w-full rounded-xl border border-white/[0.06] bg-[#171a21] py-2 pr-8 pl-9 text-xs text-white placeholder:text-[#697084] transition-colors focus:border-indigo-400/45 focus:outline-none"
-              />
-              {search && (
-                <button
-                  type="button"
-                  onClick={() => setSearch('')}
-                  className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#697084] hover:text-white"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              )}
-            </div>
+            <SearchInput
+              value={search}
+              onChange={setSearch}
+              placeholder={t('certs.searchPlaceholder')}
+              className="w-full sm:w-72"
+            />
           )}
 
           {filtered.length === 0 ? (
@@ -463,48 +444,6 @@ export function CertificatesPage({
   );
 }
 
-function CertDrawerTabs({
-  tab,
-  onChange,
-}: {
-  tab: CertDrawerTab;
-  onChange: (next: CertDrawerTab) => void;
-}) {
-  const { t } = useI18n();
-  const { containerRef, pillRef, registerItem } = useLiquidPill<CertDrawerTab>(tab);
-
-  return (
-    <div
-      ref={containerRef}
-      className="relative grid grid-cols-2 rounded-full border border-white/[0.06] bg-[#10131a] p-1"
-    >
-      <span
-        ref={pillRef}
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1 bottom-1 left-0 rounded-full bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
-      />
-      {(
-        [
-          ['overview', t('editNode.tabOverview')],
-          ['settings', t('common.settings')],
-        ] as const
-      ).map(([id, label]) => (
-        <button
-          key={id}
-          ref={registerItem(id)}
-          type="button"
-          onClick={() => onChange(id)}
-          className={`relative z-10 rounded-full py-1.5 text-center text-xs font-medium transition-colors duration-200 ${
-            tab === id ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
-          }`}
-        >
-          {label}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 function IssuanceProgress({ step }: { step: CertificateIssueStep | null }) {
   const { t } = useI18n();
   const activeIdx = Math.max(
@@ -586,7 +525,6 @@ function CertificateDrawer({
   const activeCert = open ? cert : lastCertRef.current;
 
   const [tab, setTab] = useState<CertDrawerTab>('overview');
-  const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
 
   const [name, setName] = useState(activeCert?.name ?? '');
   const [nameTouched, setNameTouched] = useState(Boolean(activeCert));
@@ -616,7 +554,6 @@ function CertificateDrawer({
     if (hydratedKeyRef.current === targetKey) return;
     hydratedKeyRef.current = targetKey;
     setTab('overview');
-    setHeaderMenuOpen(false);
     setName(cert?.name ?? '');
     setNameTouched(Boolean(cert));
     setDomains(cert?.domains ?? []);
@@ -784,7 +721,7 @@ function CertificateDrawer({
             spellCheck={false}
             autoCorrect="off"
             autoCapitalize="off"
-            className={fieldCls}
+            className={inputCls}
           />
         </div>
 
@@ -1008,7 +945,7 @@ function CertificateDrawer({
     <Drawer
       open={open}
       onClose={requestClose}
-      widthClass="max-w-[520px]"
+      size="md"
       title={activeCert ? activeCert.name : t('certs.newTitle')}
       subtitle={
         activeCert
@@ -1022,56 +959,34 @@ function CertificateDrawer({
           />
         ) : undefined
       }
-      headerExtra={
-        <span
-          aria-hidden={!dirty}
-          data-visible={dirty ? 'true' : 'false'}
-          className="dirty-pill inline-flex items-center whitespace-nowrap rounded-full border border-indigo-400/25 bg-indigo-500/15 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200"
-        >
-          {t('profiles.unsaved')}
-        </span>
-      }
+      headerExtra={<DirtyBadge visible={dirty} label={t('profiles.unsaved')} />}
       headerActions={
         activeCert && onDelete ? (
-          <div className="relative">
-            <button
-              type="button"
-              onClick={() => setHeaderMenuOpen((v) => !v)}
-              title={t('editNode.more')}
-              className={`rounded-xl p-2 transition-colors ${
-                headerMenuOpen
-                  ? 'bg-white/[0.1] text-white'
-                  : 'bg-white/[0.04] text-[#8b93a7] hover:bg-white/[0.09] hover:text-white'
-              }`}
-            >
-              <MoreHorizontal className="h-4 w-4" />
-            </button>
-
-            {headerMenuOpen && (
-              <>
-                <div
-                  className="fixed inset-0 z-30"
-                  onClick={() => setHeaderMenuOpen(false)}
-                />
-                <div className="animate-toast-enter absolute top-full right-0 z-40 mt-2 w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c26]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHeaderMenuOpen(false);
-                      onDelete();
-                    }}
-                    className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-xs text-rose-300 transition-colors hover:bg-rose-500/12"
-                  >
-                    <Trash2 className="h-3.5 w-3.5 text-rose-400" />
-                    <span>{t('common.delete')}</span>
-                  </button>
-                </div>
-              </>
-            )}
-          </div>
+          <OverflowMenu
+            title={t('editNode.more')}
+            items={[
+              {
+                label: t('common.delete'),
+                icon: <Trash2 className="h-3.5 w-3.5 text-rose-400" />,
+                danger: true,
+                onClick: onDelete,
+              },
+            ]}
+          />
         ) : undefined
       }
-      headerBottom={activeCert ? <CertDrawerTabs tab={tab} onChange={setTab} /> : undefined}
+      headerBottom={
+        activeCert ? (
+          <DrawerTabs
+            value={tab}
+            onChange={setTab}
+            tabs={[
+              { id: 'overview', label: t('editNode.tabOverview') },
+              { id: 'settings', label: t('common.settings') },
+            ]}
+          />
+        ) : undefined
+      }
       footer={
         activeCert ? (
           <>
@@ -1425,7 +1340,7 @@ function DnsProvidersDrawer({
       open={open}
       onClose={onClose}
       zIndexClass="z-[55]"
-      widthClass="max-w-[460px]"
+      size="sm"
       title={t('certs.providersTitle')}
       subtitle={t('certs.providersSub')}
       footer={
@@ -1548,7 +1463,7 @@ function DnsProvidersDrawer({
               onChange={(e) => setName(e.target.value)}
               placeholder={t('certs.cfNamePlaceholder')}
               spellCheck={false}
-              className={fieldCls}
+              className={inputCls}
             />
           </div>
 
@@ -1573,7 +1488,7 @@ function DnsProvidersDrawer({
                 }
                 spellCheck={false}
                 autoComplete="off"
-                className={`${fieldCls} pr-9`}
+                className={`${inputCls} pr-9`}
               />
               <button
                 type="button"
@@ -1595,7 +1510,7 @@ function DnsProvidersDrawer({
               onChange={(e) => setEmail(e.target.value)}
               placeholder={t('certs.cfEmailPlaceholder')}
               spellCheck={false}
-              className={fieldCls}
+              className={inputCls}
             />
           </div>
 
