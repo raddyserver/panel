@@ -557,7 +557,7 @@ export function NodesPage({
           })}
         </div>
       ) : view === 'rows' ? (
-        /* VIEW 2: Wide Airy Mist Glass Rows */
+        /* VIEW 2: Full-width Balanced Mist Glass Rows */
         <div className="space-y-2.5">
           {filtered.map((node) => {
             const m = getNodeMetrics(node);
@@ -569,95 +569,122 @@ export function NodesPage({
                 tabIndex={0}
                 onClick={() => openNode(node.id, 'overview')}
                 onKeyDown={(e) => handleRowKeyDown(e, node.id)}
-                className={`cursor-pointer rounded-2xl border px-4 py-3.5 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 sm:px-5 ${
+                className={`cursor-pointer rounded-2xl border px-5 py-4 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
                   selected
                     ? 'border-indigo-400/50 bg-[#1b1f2b]'
                     : 'border-white/[0.06] bg-[#171a21] hover:border-indigo-400/35 hover:bg-[#1a1e27]'
                 }`}
               >
-                <div className="flex flex-wrap items-center justify-between gap-4 lg:flex-nowrap">
-                  <div className="flex min-w-[185px] items-center gap-3">
-                    <StatusDot status={node.status} glow={node.status === 'online'} />
-                    <div className="min-w-0">
-                      <div className="truncate text-sm font-medium text-[#f4f5f8]">
-                        {m.flag ? `${m.flag} ` : ''}
-                        {node.name}
-                      </div>
-                      <div className="mt-0.5 truncate text-[11px] text-[#7e8599]">
-                        {m.profileName}
+                <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-[minmax(210px,1.7fr)_minmax(88px,0.7fr)_minmax(180px,1.35fr)_minmax(156px,1.15fr)_minmax(96px,0.75fr)_auto] lg:gap-6">
+                  {/* 1. Identity: status, flag, name, profile · version */}
+                  <div className="flex min-w-0 items-center justify-between gap-3">
+                    <div className="flex min-w-0 items-center gap-3">
+                      <StatusDot status={node.status} glow={node.status === 'online'} />
+                      <div className="min-w-0">
+                        <div className="truncate text-[14.5px] font-medium tracking-tight text-[#f4f5f8]">
+                          {m.flag ? `${m.flag} ` : ''}
+                          {node.name}
+                        </div>
+                        <div className="mt-1 flex items-center gap-1.5 truncate text-xs text-[#7e8599] tabular-nums">
+                          <span className="truncate text-[#98a0b4]">{m.profileName}</span>
+                          {m.version !== '—' && (
+                            <>
+                              <span className="text-[#4b5263]">·</span>
+                              <span className="shrink-0 text-[#697084]">{m.version}</span>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </div>
+                    <div className="lg:hidden">{renderNodeMenu(node)}</div>
                   </div>
 
-                  <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs tabular-nums">
-                    <div className="min-w-[88px]">
-                      <span className="block text-[10px] text-[#697084]">
-                        {t('nodes.streamsPool')}
-                      </span>
-                      <AnimatedNumber
-                        value={m.streams}
-                        className="font-medium text-[#f3f4f6]"
-                      />
-                      {(m.poolWaiters > 0 || m.poolConns > 0) && (
-                        <span
-                          className={`ml-1.5 text-[10.5px] ${
-                            m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
-                          }`}
-                        >
-                          {m.poolWaiters > 0 ? `+${m.poolWaiters}w` : `${m.poolConns}c`}
-                        </span>
-                      )}
-                    </div>
-
-                    <div className="min-w-[180px]">
-                      <span className="block text-[10px] text-[#697084]">
-                        {t('nodes.trafficDir')}
-                      </span>
-                      <span className="text-[#dce0ea]">
-                        <span className="text-emerald-400/90">↓</span>
-                        <AnimatedNumber value={m.bpsIn} format={formatSpeed} />{' '}
-                        <span className="text-[#5c6378]">/</span>{' '}
-                        <span className="text-indigo-400/90">↑</span>
-                        <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
-                      </span>
-                    </div>
-
-                    <div className="min-w-[92px]">
-                      <span className="block text-[10px] text-[#697084]">CPU · RAM</span>
-                      <span className="text-[#d1d5db]">
-                        {m.cpu != null ? (
-                          <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
-                        ) : (
-                          '—'
-                        )}{' '}
-                        ·{' '}
-                        {m.memPct != null ? (
-                          <AnimatedNumber value={m.memPct} format={(v) => `${Math.round(v)}%`} />
-                        ) : (
-                          '—'
+                  {/* Metrics strip: responsive 2x2 / 4-col on small screens, flat grid columns on desktop */}
+                  <div className="grid grid-cols-2 gap-x-5 gap-y-3 border-t border-white/[0.05] pt-3 sm:grid-cols-4 lg:contents lg:border-t-0 lg:pt-0">
+                    {/* 2. Streams */}
+                    <div className="min-w-0 tabular-nums">
+                      <div className="text-[11px] text-[#697084]">{t('nodes.streamsPool')}</div>
+                      <div className="mt-1 flex items-baseline gap-1.5">
+                        <AnimatedNumber
+                          value={m.streams}
+                          className="text-sm font-medium text-[#f3f4f6]"
+                        />
+                        {(m.poolWaiters > 0 || m.poolConns > 0) && (
+                          <span
+                            className={`text-[11px] ${
+                              m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
+                            }`}
+                          >
+                            {m.poolWaiters > 0 ? `+${m.poolWaiters}w` : `${m.poolConns}c`}
+                          </span>
                         )}
-                      </span>
+                      </div>
                     </div>
 
-                    <div className="min-w-[96px]">
-                      <span className="block text-[10px] text-[#697084]">
-                        {t('nodes.versionUp')}
-                      </span>
-                      <span className="text-[#98a0b4]">
-                        {m.version} · {m.uptime}
-                      </span>
+                    {/* 3. Speed */}
+                    <div className="min-w-0 tabular-nums">
+                      <div className="text-[11px] text-[#697084]">{t('home.traffic')}</div>
+                      <div className="mt-1 flex items-center gap-2.5 whitespace-nowrap text-[13px] text-[#dce0ea]">
+                        <span>
+                          <span className="text-emerald-400/90">↓</span>
+                          <AnimatedNumber value={m.bpsIn} format={formatSpeed} />
+                        </span>
+                        <span>
+                          <span className="text-indigo-400/90">↑</span>
+                          <AnimatedNumber value={m.bpsOut} format={formatSpeed} />
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 4. CPU & RAM dual bars */}
+                    <div className="grid min-w-0 grid-cols-2 gap-3 tabular-nums">
+                      <div className="min-w-0">
+                        <div className="flex items-baseline justify-between gap-1 text-[11px]">
+                          <span className="text-[#697084]">CPU</span>
+                          <span className="font-medium text-[#dce0ea]">
+                            {m.cpu != null ? (
+                              <AnimatedNumber value={m.cpu} format={(v) => `${Math.round(v)}%`} />
+                            ) : (
+                              '—'
+                            )}
+                          </span>
+                        </div>
+                        <div className="mt-2">
+                          <ProgressBar value={m.cpu ?? 0} color="indigo" />
+                        </div>
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex items-baseline justify-between gap-1 text-[11px]">
+                          <span className="text-[#697084]">RAM</span>
+                          <span className="font-medium text-[#dce0ea]">
+                            {m.memPct != null ? (
+                              <AnimatedNumber value={m.memPct} format={(v) => `${Math.round(v)}%`} />
+                            ) : (
+                              '—'
+                            )}
+                          </span>
+                        </div>
+                        <div className="mt-2">
+                          <ProgressBar value={m.memPct ?? 0} color="emerald" />
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* 5. Uptime */}
+                    <div className="min-w-0 tabular-nums">
+                      <div className="text-[11px] text-[#697084]">{t('nodes.uptime')}</div>
+                      <div className="mt-1 truncate text-[13px] text-[#c8cdd8]">{m.uptime}</div>
                     </div>
                   </div>
 
-                  <div className="ml-auto flex items-center gap-3">
-                    <div className="hidden xl:block">
-                      <Sparkline
-                        data={m.sparkData}
-                        color={node.status === 'online' ? '#818CF8' : '#FBBF24'}
-                        width={60}
-                        height={18}
-                      />
-                    </div>
+                  {/* 6. Sparkline + Overflow menu */}
+                  <div className="hidden items-center justify-end gap-4 lg:flex">
+                    <Sparkline
+                      data={m.sparkData}
+                      color={node.status === 'online' ? '#818CF8' : '#FBBF24'}
+                      width={84}
+                      height={22}
+                    />
                     {renderNodeMenu(node)}
                   </div>
                 </div>
