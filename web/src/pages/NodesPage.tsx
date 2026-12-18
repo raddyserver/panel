@@ -176,15 +176,25 @@ export function NodesPage({
             const step = Math.max(1, Math.floor(pts.length / 14));
             const sampled: number[] = [];
             for (let i = 0; i < pts.length; i += step) {
-              const p = pts[i]?.payload;
-              const streams = p?.raddy?.pool?.active_streams ?? 0;
-              const conns =
-                (p?.raddy?.active_connections?.http ?? 0) +
-                (p?.raddy?.active_connections?.https ?? 0) +
-                (p?.raddy?.active_connections?.stream ?? 0) +
-                (p?.raddy?.active_connections?.websocket ?? 0);
-              const loadVal = streams || conns || (p?.host?.cpu_usage_percent ?? 0);
-              sampled.push(Math.round(loadVal * 10) / 10);
+              const st = pts[i]?.payload?.raddy?.stream;
+              let ptIn = st?.bytes_in_per_sec ?? 0;
+              let ptOut = st?.bytes_out_per_sec ?? 0;
+              if (ptIn === 0 && ptOut === 0 && i > 0 && st) {
+                const prevSt = pts[i - 1]?.payload?.raddy?.stream;
+                const dt =
+                  (new Date(pts[i].recorded_at).getTime() -
+                    new Date(pts[i - 1].recorded_at).getTime()) /
+                  1000;
+                if (prevSt && dt >= 0.5 && dt <= 600) {
+                  if (st.bytes_in >= prevSt.bytes_in) {
+                    ptIn = Math.round((st.bytes_in - prevSt.bytes_in) / dt);
+                  }
+                  if (st.bytes_out >= prevSt.bytes_out) {
+                    ptOut = Math.round((st.bytes_out - prevSt.bytes_out) / dt);
+                  }
+                }
+              }
+              sampled.push(ptIn + ptOut);
             }
             updates[n.id] = sampled.slice(-14);
           }
@@ -195,21 +205,16 @@ export function NodesPage({
       });
     }
 
-    // Append fresh 2-second readings whenever a node's last_seen_at advances
+    // Append fresh 2-second speed readings whenever a node's last_seen_at advances
     const fresh: Record<string, number> = {};
     for (const n of nodes) {
       const seen = n.last_seen_at ?? '';
       if (!seen || lastSeenByNodeRef.current[n.id] === seen) continue;
       lastSeenByNodeRef.current[n.id] = seen;
-      const p = n.last_metrics;
-      const streams = p?.raddy?.pool?.active_streams ?? 0;
-      const conns =
-        (p?.raddy?.active_connections?.http ?? 0) +
-        (p?.raddy?.active_connections?.https ?? 0) +
-        (p?.raddy?.active_connections?.stream ?? 0) +
-        (p?.raddy?.active_connections?.websocket ?? 0);
-      const loadVal = streams || conns || (p?.host?.cpu_usage_percent ?? 0);
-      fresh[n.id] = Math.round(loadVal * 10) / 10;
+      const st = n.last_metrics?.raddy?.stream;
+      const speedBps =
+        n.status === 'online' ? (st?.bytes_in_per_sec ?? 0) + (st?.bytes_out_per_sec ?? 0) : 0;
+      fresh[n.id] = speedBps;
     }
     if (Object.keys(fresh).length > 0) {
       setSparksByNode((prev) => {
@@ -301,7 +306,7 @@ export function NodesPage({
     const version = node.raddy_version?.replace(/^raddy\s+/i, 'v') ?? '—';
     const uptime = formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale);
     const flag = regionFlag(node.region);
-    const sparkData = sparksByNode[node.id] ?? [cpu ?? 0, cpu ?? 0];
+    const sparkData = sparksByNode[node.id] ?? [bpsIn + bpsOut, bpsIn + bpsOut];
     return {
       cpu,
       memPct,
@@ -509,12 +514,13 @@ export function NodesPage({
                       </div>
                     </div>
                   </div>
-                  <div className="pb-0.5">
+                  <div className="pb-0.5" title={t('home.traffic')}>
                     <Sparkline
                       data={m.sparkData}
                       color={node.status === 'online' ? '#818CF8' : '#FBBF24'}
                       width={76}
                       height={22}
+                      zeroBaseline
                     />
                   </div>
                 </div>
@@ -679,12 +685,15 @@ export function NodesPage({
 
                   {/* 6. Sparkline + Overflow menu */}
                   <div className="hidden items-center justify-end gap-4 lg:flex">
-                    <Sparkline
-                      data={m.sparkData}
-                      color={node.status === 'online' ? '#818CF8' : '#FBBF24'}
-                      width={84}
-                      height={22}
-                    />
+                    <div title={t('home.traffic')}>
+                      <Sparkline
+                        data={m.sparkData}
+                        color={node.status === 'online' ? '#818CF8' : '#FBBF24'}
+                        width={84}
+                        height={22}
+                        zeroBaseline
+                      />
+                    </div>
                     {renderNodeMenu(node)}
                   </div>
                 </div>
@@ -768,12 +777,13 @@ export function NodesPage({
                       <CpuRamBars cpu={m.cpu} memPct={m.memPct} className="ml-auto w-[96px]" />
                     </td>
                     <td className="hidden px-5 py-3.5 text-right xl:table-cell">
-                      <div className="inline-block">
+                      <div className="inline-block" title={t('home.traffic')}>
                         <Sparkline
                           data={m.sparkData}
                           color={node.status === 'online' ? '#818CF8' : '#FBBF24'}
                           width={56}
                           height={16}
+                          zeroBaseline
                         />
                       </div>
                     </td>

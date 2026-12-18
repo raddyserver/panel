@@ -885,11 +885,13 @@ export function Sparkline({
   color = '#818CF8',
   width = 72,
   height = 20,
+  zeroBaseline = false,
 }: {
   data: number[];
   color?: string;
   width?: number;
   height?: number;
+  zeroBaseline?: boolean;
 }) {
   const gradId = useId();
   const clipId = useId();
@@ -899,7 +901,15 @@ export function Sparkline({
 
   // Hysteresis bounds so minor ticks scroll smoothly left without vertical jumping
   const boundsRef = useRef<{ min: number; max: number } | null>(null);
-  if (!boundsRef.current) {
+  if (zeroBaseline) {
+    if (!boundsRef.current) {
+      boundsRef.current = { min: 0, max: Math.max(rawMax * 1.18, 1) };
+    } else if (rawMax > boundsRef.current.max * 0.96) {
+      boundsRef.current = { min: 0, max: Math.max(rawMax * 1.2, 1) };
+    } else if (rawMax < boundsRef.current.max * 0.35) {
+      boundsRef.current = { min: 0, max: Math.max(rawMax * 1.28, 1) };
+    }
+  } else if (!boundsRef.current) {
     const pad = Math.max((rawMax - rawMin) * 0.15, 0.5);
     boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
   } else {
