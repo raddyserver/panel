@@ -419,7 +419,7 @@ export function PageHeader({
   actions?: ReactNode;
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
+    <div className="flex min-h-[34px] flex-wrap items-center justify-between gap-3">
       <div className="min-w-0">
         {breadcrumb && <div className="mb-1 flex items-center gap-1.5 text-xs">{breadcrumb}</div>}
         <h1 className="truncate text-lg font-medium tracking-tight text-[#f4f5f8]">{title}</h1>
@@ -1729,10 +1729,10 @@ export const inputCls =
   'w-full rounded-xl border border-white/[0.08] bg-[#12151c] px-3 py-2 text-xs text-[#f3f4f6] placeholder:text-[#62697d] transition-colors duration-150 focus:border-indigo-400/50 focus:outline-none';
 
 export const btnPrimaryCls =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-500 px-3.5 py-2 text-xs font-medium text-white shadow-sm shadow-indigo-500/20 transition-all duration-150 hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex h-[34px] items-center justify-center gap-1.5 rounded-xl border border-transparent bg-indigo-500 px-3.5 text-xs font-medium text-white shadow-sm shadow-indigo-500/20 transition-all duration-150 hover:bg-indigo-400 disabled:cursor-not-allowed disabled:opacity-45';
 
 export const btnGhostCls =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3.5 py-2 text-xs font-medium text-[#d1d5db] transition-all duration-150 hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex h-[34px] items-center justify-center gap-1.5 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3.5 text-xs font-medium text-[#d1d5db] transition-all duration-150 hover:border-white/[0.12] hover:bg-white/[0.08] hover:text-white disabled:cursor-not-allowed disabled:opacity-45';
 
 export const btnDangerCls =
-  'inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/12 px-3.5 py-2 text-xs font-medium text-rose-300 transition-all duration-150 hover:bg-rose-500/22 disabled:cursor-not-allowed disabled:opacity-45';
+  'inline-flex h-[34px] items-center justify-center gap-1.5 rounded-xl border border-rose-500/25 bg-rose-500/12 px-3.5 text-xs font-medium text-rose-300 transition-all duration-150 hover:bg-rose-500/22 disabled:cursor-not-allowed disabled:opacity-45';

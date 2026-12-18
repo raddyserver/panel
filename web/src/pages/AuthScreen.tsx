@@ -80,7 +80,7 @@ export function AuthScreen({
           </div>
         </div>
 
-        <button disabled={busy} className={`${btnPrimaryCls} w-full py-2.5`}>
+        <button disabled={busy} className={`${btnPrimaryCls} !h-10 w-full`}>
           {busy
             ? t('auth.signingIn')
             : needsSetup

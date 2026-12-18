@@ -298,7 +298,7 @@ export function CertificatesPage({
             <EmptyState title={t('certs.notFoundTitle')} description={t('certs.notFoundDesc')} />
           ) : (
             <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21]">
-              <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1.7fr)_minmax(0,1.2fr)_minmax(0,0.6fr)_auto] items-center gap-4 border-b border-white/[0.06] px-5 py-2.5 text-[11px] font-medium text-[#6f768a] md:grid">
+              <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1.7fr)_minmax(0,1.2fr)_minmax(0,0.6fr)_auto] items-center gap-4 border-b border-white/[0.06] px-5 py-3 text-[11px] font-medium text-[#6f768a] md:grid">
                 <span>{t('certs.colCert')}</span>
                 <span>Domains</span>
                 <span>{t('certs.colExpiry')}</span>

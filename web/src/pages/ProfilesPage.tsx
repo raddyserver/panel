@@ -465,7 +465,7 @@ export function ProfilesPage({
               }`}
             >
               {/* Unified Studio Header */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-3">
+              <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-2.5">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <ProfileIcon format={format} size="md" />
                   <div className="flex min-w-0 items-center gap-2">
@@ -500,7 +500,7 @@ export function ProfilesPage({
                     disabled={busy !== null}
                     onClick={() => void handleValidateLocal()}
                     title={t('profiles.validateLocalTitle')}
-                    className={`${btnGhostCls} !px-3 !py-1.5`}
+                    className={`${btnGhostCls} !h-8 !px-3`}
                   >
                     {busy === 'validate' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -513,7 +513,7 @@ export function ProfilesPage({
                     type="button"
                     disabled={busy !== null || !isDirty || !name.trim()}
                     onClick={() => void handleSave()}
-                    className={`${btnPrimaryCls} !px-3.5 !py-1.5`}
+                    className={`${btnPrimaryCls} !h-8 !px-3.5`}
                   >
                     {busy === 'save' ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -717,7 +717,7 @@ export function ProfilesPage({
                         type="button"
                         disabled={busy !== null || attachedNodes.length === 0}
                         onClick={() => void handleDeployAll()}
-                        className={`${btnPrimaryCls} !px-3.5 !py-1.5`}
+                        className={`${btnPrimaryCls} !h-8 !px-3.5`}
                       >
                         {busy === 'deploy' ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -916,12 +916,12 @@ function StudioTabSwitcher({
   return (
     <div
       ref={containerRef}
-      className="relative inline-flex items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#10131a] p-0.5"
+      className="relative inline-flex h-8 items-center gap-0.5 rounded-xl border border-white/[0.06] bg-[#10131a] p-0.5"
     >
       <span
         ref={pillRef}
         aria-hidden="true"
-        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[10px] bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
+        className="pointer-events-none absolute top-0.5 bottom-0.5 left-0 rounded-[9px] bg-white/[0.11] opacity-0 shadow-[inset_0_1px_0_rgba(255,255,255,0.08)] will-change-transform"
       />
       {tabs.map((tab) => {
         const active = value === tab.id;
@@ -931,7 +931,7 @@ function StudioTabSwitcher({
             ref={registerItem(tab.id)}
             type="button"
             onClick={() => onChange(tab.id)}
-            className={`relative z-10 inline-flex items-center gap-1.5 rounded-[10px] px-3 py-1.5 text-xs font-medium transition-colors duration-200 ${
+            className={`relative z-10 inline-flex h-full items-center gap-1.5 rounded-[9px] px-3 text-xs font-medium transition-colors duration-200 ${
               active ? 'text-white' : 'text-[#838a9c] hover:text-[#d8dce6]'
             }`}
           >
@@ -988,7 +988,7 @@ function ProfileListSidebar({
   }, [filtered.length, updateFades]);
 
   return (
-    <aside className="flex max-h-[300px] w-full shrink-0 flex-col md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[480px] md:w-[244px]">
+    <aside className="flex max-h-[280px] w-full shrink-0 flex-col md:sticky md:top-5 md:h-[calc(100vh-176px)] md:max-h-none md:min-h-[480px] md:w-[244px]">
       {templates.length > 5 && (
         <div className="relative mb-2.5 shrink-0">
           <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#697084]" />
@@ -1028,7 +1028,7 @@ function ProfileListSidebar({
                 key={tpl.id}
                 type="button"
                 onClick={() => onSelect(tpl.id)}
-                className={`flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all ${
+                className={`flex h-10 w-full items-center gap-2.5 rounded-xl border px-2.5 text-left transition-all ${
                   active
                     ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm'
                     : 'border-transparent bg-transparent text-[#a8afbf] hover:bg-white/[0.035] hover:text-white'

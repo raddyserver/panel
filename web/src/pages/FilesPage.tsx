@@ -260,6 +260,7 @@ export function FilesPage({
   const hasWorkspace = files.length > 0 || creating;
 
   return (
+    <>
     <div
       className={
         fullscreen
@@ -290,27 +291,6 @@ export function FilesPage({
         if (f) void handleLocalFile(f, false);
       }}
     >
-      <input
-        ref={uploadInputRef}
-        type="file"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleLocalFile(f, false);
-          e.target.value = '';
-        }}
-      />
-      <input
-        ref={replaceInputRef}
-        type="file"
-        className="hidden"
-        onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) void handleLocalFile(f, true);
-          e.target.value = '';
-        }}
-      />
-
       {!fullscreen && (
         <PageHeader
           title={t('files.title')}
@@ -385,11 +365,11 @@ export function FilesPage({
                 : 'h-[560px] w-full md:h-[calc(100vh-176px)] md:min-h-[480px]'
             }`}
           >
-            {/* Clean Single Header */}
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-2.5">
+            {/* Clean Single Header (matches Profiles studio header height & padding) */}
+            <div className="flex min-h-[56px] flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-5 py-2.5">
               {/* Inline editable managed/<path> */}
               <div className="flex min-w-0 flex-1 items-center gap-2">
-                <div className="flex min-w-0 max-w-md flex-1 items-center rounded-xl border border-white/[0.06] bg-[#11141b] px-3 py-1.5 transition-colors focus-within:border-indigo-400/45">
+                <div className="flex h-8 min-w-0 max-w-md flex-1 items-center rounded-xl border border-white/[0.06] bg-[#11141b] px-3 transition-colors focus-within:border-indigo-400/45">
                   <span className="shrink-0 select-none text-xs text-[#697084]">managed/</span>
                   <input
                     ref={pathInputRef}
@@ -470,7 +450,7 @@ export function FilesPage({
                   type="button"
                   disabled={busy || !isDirty || !cleanRelPath}
                   onClick={() => void handleSave()}
-                  className={`${btnPrimaryCls} !px-3.5 !py-1.5`}
+                  className={`${btnPrimaryCls} !h-8 !px-3.5`}
                 >
                   {busy ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -547,6 +527,30 @@ export function FilesPage({
         </div>
       )}
     </div>
+
+      <input
+        ref={uploadInputRef}
+        type="file"
+        hidden
+        aria-hidden="true"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleLocalFile(f, false);
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={replaceInputRef}
+        type="file"
+        hidden
+        aria-hidden="true"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void handleLocalFile(f, true);
+          e.target.value = '';
+        }}
+      />
+    </>
   );
 }
 
@@ -629,7 +633,7 @@ function FileListSidebar({
           className="h-full space-y-1 overflow-y-auto overscroll-contain pr-1 pb-4"
         >
           {creating && (
-            <div className="flex w-full items-center gap-2.5 rounded-xl border border-indigo-400/35 bg-[#171a21] px-2.5 py-2 text-left text-white">
+            <div className="flex h-10 w-full items-center gap-2.5 rounded-xl border border-indigo-400/35 bg-[#171a21] px-2.5 text-left text-white">
               <FileText className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
               <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
                 {draftPath || t('files.newFileTitle')}
@@ -645,7 +649,7 @@ function FileListSidebar({
                 key={f.id}
                 type="button"
                 onClick={() => onSelect(f.id)}
-                className={`flex w-full items-center gap-2.5 rounded-xl border px-2.5 py-2 text-left transition-all ${
+                className={`flex h-10 w-full items-center gap-2.5 rounded-xl border px-2.5 text-left transition-all ${
                   active
                     ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm'
                     : 'border-transparent bg-transparent text-[#a8afbf] hover:bg-white/[0.035] hover:text-white'
