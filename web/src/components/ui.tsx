@@ -621,23 +621,34 @@ export function useOscilloscopeSeries({
 
   const prevValuesRef = useRef<number[] | null>(null);
   const prevResetKeyRef = useRef<string | number>(resetKey);
-  const prevGeomRef = useRef<string>('');
+  const prevLayoutRef = useRef<string>('');
   const currentTxRef = useRef<number>(0);
+  const currentBoundsRef = useRef<{ min: number; max: number }>({ min: minVal, max: maxVal });
 
-  const range = Math.max(1e-9, maxVal - minVal);
   const count = values.length;
   const scrollable = count >= 3;
   const stepW = scrollable ? plotW / (count - 2) : count > 1 ? plotW / (count - 1) : plotW;
   const rightX = padL + plotW;
 
-  const pts: ChartPoint[] = values.map((v, i) => {
-    const norm = Math.max(0, Math.min(1, (v - minVal) / range));
-    return [padL + i * stepW, padT + (1 - norm) * plotH];
-  });
+  const makePts = useCallback(
+    (vals: number[], lo: number, hi: number, frameStepW: number): ChartPoint[] => {
+      const span = Math.max(1e-9, hi - lo);
+      return vals.map((v, i) => {
+        const norm = Math.max(0, Math.min(1, (v - lo) / span));
+        return [padL + i * frameStepW, padT + (1 - norm) * plotH];
+      });
+    },
+    [padL, padT, plotH],
+  );
 
   const applyFrame = useCallback(
-    (framePts: ChartPoint[], tx: number, frameStepW: number) => {
+    (framePts: ChartPoint[], tx: number, frameStepW: number, rebuildPaths: boolean) => {
       currentTxRef.current = tx;
+      if (rebuildPaths) {
+        const { line, area } = buildSmoothPaths(framePts, baseY);
+        lineRef.current?.setAttribute('d', line);
+        areaRef.current?.setAttribute('d', area);
+      }
       groupRef.current?.setAttribute('transform', `translate(${tx.toFixed(2)},0)`);
       if (framePts.length === 0) return;
 
@@ -655,63 +666,96 @@ export function useOscilloscopeSeries({
       dotHaloRef.current?.setAttribute('cx', rightX.toFixed(1));
       dotHaloRef.current?.setAttribute('cy', penY.toFixed(1));
     },
-    [padL, rightX],
+    [baseY, padL, rightX],
   );
 
   const valSig = values.map((v) => v.toFixed(3)).join(',');
-  const geomSig = `${padL}:${plotW}:${padT}:${plotH}:${minVal.toFixed(3)}:${maxVal.toFixed(3)}`;
+  const layoutSig = `${padL}:${plotW}:${padT}:${plotH}`;
+  const boundsSig = `${minVal.toFixed(3)}:${maxVal.toFixed(3)}`;
 
   useLayoutEffect(() => {
-    const { line, area } = buildSmoothPaths(pts, baseY);
-    lineRef.current?.setAttribute('d', line);
-    areaRef.current?.setAttribute('d', area);
-
     const prevVals = prevValuesRef.current;
     const resetChanged = prevResetKeyRef.current !== resetKey;
-    const geomChanged = prevGeomRef.current !== '' && prevGeomRef.current !== geomSig;
+    const layoutChanged = prevLayoutRef.current !== '' && prevLayoutRef.current !== layoutSig;
 
     const isShiftByOne =
       scrollable &&
       !resetChanged &&
-      !geomChanged &&
+      !layoutChanged &&
       prevVals !== null &&
       prevVals.length === count &&
       prevVals.slice(1).every((v, i) => Math.abs(v - values[i]) < 1e-4);
 
     prevValuesRef.current = values.slice();
     prevResetKeyRef.current = resetKey;
-    prevGeomRef.current = geomSig;
+    prevLayoutRef.current = layoutSig;
 
     if (!scrollable) {
-      applyFrame(pts, 0, stepW);
+      currentBoundsRef.current = { min: minVal, max: maxVal };
+      const pts = makePts(values, minVal, maxVal, stepW);
+      applyFrame(pts, 0, stepW, true);
       return;
     }
 
     if (!isShiftByOne) {
-      // Initial render, tab switch, resize, or scale change: snap cleanly to latest window
-      applyFrame(pts, -stepW, stepW);
+      // Initial render, tab switch, or container resize: snap cleanly to latest window
+      currentBoundsRef.current = { min: minVal, max: maxVal };
+      const pts = makePts(values, minVal, maxVal, stepW);
+      applyFrame(pts, -stepW, stepW, true);
       return;
     }
 
-    // Seamless oscilloscope scroll from leftover offset to -stepW over scrollMs
-    const startTx = Math.max(-stepW, Math.min(stepW * 0.5, currentTxRef.current + stepW));
+    // Seamless oscilloscope scroll: carry exact leftover offset with zero jump,
+    // and smoothly ease Y-scale if bounds changed instead of snapping.
+    const startMin = currentBoundsRef.current.min;
+    const startMax = currentBoundsRef.current.max;
+    const scaleChanged =
+      Math.abs(startMin - minVal) > 1e-4 || Math.abs(startMax - maxVal) > 1e-4;
+    const scaleMs = 700;
+
+    const startTx = Math.max(-stepW, Math.min(stepW, currentTxRef.current + stepW));
     const endTx = -stepW;
-    applyFrame(pts, startTx, stepW);
+    const distRatio = stepW > 0 ? Math.abs(startTx - endTx) / stepW : 1;
+    const effectiveScrollMs = Math.max(900, Math.min(2800, scrollMs * distRatio));
+
+    const staticPts = scaleChanged ? null : makePts(values, minVal, maxVal, stepW);
+    if (staticPts) {
+      currentBoundsRef.current = { min: minVal, max: maxVal };
+      applyFrame(staticPts, startTx, stepW, true);
+    } else {
+      const initPts = makePts(values, startMin, startMax, stepW);
+      applyFrame(initPts, startTx, stepW, true);
+    }
 
     let rafId = 0;
     const start = performance.now();
     const tick = (now: number) => {
-      const p = Math.min(1, (now - start) / scrollMs);
-      const tx = startTx + (endTx - startTx) * p;
-      applyFrame(pts, tx, stepW);
-      if (p < 1) {
+      const elapsed = now - start;
+      const pScroll = Math.min(1, elapsed / effectiveScrollMs);
+      const tx = startTx + (endTx - startTx) * pScroll;
+
+      if (staticPts) {
+        applyFrame(staticPts, tx, stepW, false);
+      } else {
+        const pScale = Math.min(1, elapsed / scaleMs);
+        const eased = 1 - (1 - pScale) ** 3;
+        const curMin = startMin + (minVal - startMin) * eased;
+        const curMax = startMax + (maxVal - startMax) * eased;
+        currentBoundsRef.current = { min: curMin, max: curMax };
+        const framePts = makePts(values, curMin, curMax, stepW);
+        applyFrame(framePts, tx, stepW, true);
+      }
+
+      if (pScroll < 1 || (scaleChanged && elapsed < scaleMs)) {
         rafId = requestAnimationFrame(tick);
+      } else {
+        currentBoundsRef.current = { min: minVal, max: maxVal };
       }
     };
     rafId = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafId);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [valSig, geomSig, resetKey, tickKey, baseY, scrollMs, applyFrame]);
+  }, [valSig, layoutSig, boundsSig, resetKey, tickKey, baseY, scrollMs, makePts, applyFrame]);
 
   return { groupRef, lineRef, areaRef, dotRef, dotHaloRef };
 }

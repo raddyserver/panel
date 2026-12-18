@@ -566,11 +566,11 @@ function OverviewChart({
   // Hysteresis ceiling so Y-axis stays rock-steady while the oscilloscope ribbon glides left
   const scaleRef = useRef<{ metric: OverviewMetric; max: number } | null>(null);
   if (!scaleRef.current || scaleRef.current.metric !== metric) {
-    scaleRef.current = { metric, max: rawMax * 1.16 };
-  } else if (rawMax > scaleRef.current.max * 0.94) {
     scaleRef.current = { metric, max: rawMax * 1.18 };
-  } else if (rawMax < scaleRef.current.max * 0.42) {
-    scaleRef.current = { metric, max: Math.max(rawMax * 1.24, 1) };
+  } else if (rawMax > scaleRef.current.max * 0.96) {
+    scaleRef.current = { metric, max: rawMax * 1.2 };
+  } else if (rawMax < scaleRef.current.max * 0.35) {
+    scaleRef.current = { metric, max: Math.max(rawMax * 1.28, 1) };
   }
   const maxVal = scaleRef.current.max;
 
