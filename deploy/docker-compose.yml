@@ -15,9 +15,11 @@ services:
       retries: 10
 
   panel:
-    build:
-      context: ..
-      dockerfile: Dockerfile
+    image: ghcr.io/raddyserver/panel:${PANEL_VERSION:-v0.1.0-rc.3}
+    # To build from local source instead, comment out `image:` above and uncomment below:
+    # build:
+    #   context: ..
+    #   dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
       postgres:

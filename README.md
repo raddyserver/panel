@@ -16,7 +16,7 @@ Centralized control plane and embedded Web UI for managing clusters of [Raddy](h
 cd deploy
 cp -n .env.example .env
 # Edit .env and generate strong random values (`openssl rand -hex 32`) for POSTGRES_PASSWORD, JWT_SECRET, and PANEL_MASTER_KEY
-docker compose up -d --build
+docker compose up -d
 ```
 
 Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) and sign in with the one-time bootstrap password printed in `docker compose logs panel` (or configured via `ADMIN_PASSWORD`). Immediately after the first sign-in, the panel prompts you to set your permanent username and password. Then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
