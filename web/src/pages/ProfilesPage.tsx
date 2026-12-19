@@ -50,7 +50,7 @@ type DeployItemResult = {
 
 const STARTER_BODY = `{
   profile nginx-1.28-openssl-3
-  metrics_addr 127.0.0.1:9100
+  metrics_addr unix:///etc/raddy/metrics.sock
   h2_keepalive_interval off
   tcp_keepalive 300s 30s 4
 }

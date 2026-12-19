@@ -47,7 +47,7 @@ export function CreateNodeModal({
   const [checking, setChecking] = useState(false);
 
   const [createdNode, setCreatedNode] = useState<NodeRow | null>(null);
-  const [issuedEnv, setIssuedEnv] = useState<string>('');
+  const [issuedCompose, setIssuedCompose] = useState<string>('');
   const prevOpenRef = useRef(false);
   const checkInFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -77,7 +77,7 @@ export function CreateNodeModal({
         : [],
     );
     setCreatedNode(null);
-    setIssuedEnv('');
+    setIssuedCompose('');
   };
 
   useEffect(() => {
@@ -142,16 +142,18 @@ export function CreateNodeModal({
       for (const row of varsList) {
         if (row.key.trim()) vars[row.key.trim()] = row.value;
       }
+      const selectedTpl = templates.find((item) => item.id === templateId);
       const res = await api.createNode({
         name: name.trim(),
         host: host.trim(),
         agent_port: parsedPort,
         region: region.trim(),
         template_id: templateId || null,
+        format: selectedTpl?.format ?? 'caddyfile',
         vars,
       });
       setCreatedNode(res.node);
-      setIssuedEnv(res.agent_env_snippet);
+      setIssuedCompose(res.agent_compose_yaml || res.agent_env_snippet);
       setStep(2);
       await onCreated();
       notify('ok', t('createNode.createdToast', { name: res.node.name }));
@@ -168,7 +170,7 @@ export function CreateNodeModal({
     <Drawer
       open={open}
       onClose={onClose}
-      size="sm"
+      size={step === 2 ? 'md' : 'sm'}
       title={t('createNode.title')}
       subtitle={step === 1 ? t('createNode.step1Desc') : t('createNode.step2Desc')}
       headerLeading={
@@ -349,9 +351,10 @@ export function CreateNodeModal({
             </div>
 
             <CopyBox
-              label={t('createNode.envLabel')}
-              value={issuedEnv}
-              onCopy={() => notify('ok', t('createNode.envCopied'))}
+              label={t('createNode.composeLabel')}
+              value={issuedCompose}
+              maxHeightClass="max-h-80"
+              onCopy={() => notify('ok', t('createNode.composeCopied'))}
             />
 
             <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4 text-xs leading-relaxed text-[#8c93a6]">
@@ -360,12 +363,12 @@ export function CreateNodeModal({
                 <span>{t('createNode.setupTitle')}</span>
               </div>
               <p>
-                {t('createNode.envInstructionsPre')}{' '}
-                <span className="text-[#e5e7eb]">/etc/raddy/agent.env</span>{' '}
-                {t('createNode.envInstructionsMid')}{' '}
-                <span className="text-[#e5e7eb]">systemctl enable --now raddy-agent</span>.
+                {t('createNode.composeInstructionsPre')}{' '}
+                <span className="text-[#e5e7eb]">compose.yaml</span>{' '}
+                {t('createNode.composeInstructionsMid')}{' '}
+                <span className="text-[#e5e7eb]">docker compose up -d</span>.
               </p>
-              <p className="text-[11px] text-[#6f7688]">{t('createNode.capHint')}</p>
+              <p className="text-[11px] text-[#6f7688]">{t('createNode.composeHint')}</p>
             </div>
           </div>
         )

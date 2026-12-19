@@ -524,4 +524,21 @@ https://{{domain}} {
         assert!(p1.chars().all(|c| c.is_ascii_alphanumeric()));
         assert!(!p1.contains(['0', 'O', 'I', 'l', '1']));
     }
+
+    #[test]
+    fn node_compose_yaml_embeds_port_cert_and_host_network_with_unix_metrics() {
+        let yaml = crate::api::build_node_compose_yaml(9481, "TEST_BASE64_CERT==", "caddyfile");
+        assert!(yaml.contains("AGENT_PORT: \"9481\""));
+        assert!(yaml.contains("NODE_CERT: \"TEST_BASE64_CERT==\""));
+        assert!(yaml.contains("RADDY_CONFIG_PATH: /etc/raddy/Raddyfile"));
+        assert!(yaml.contains("metrics_addr unix:///etc/raddy/metrics.sock"));
+        assert!(yaml.contains("RADDY_METRICS_URL: unix:///etc/raddy/metrics.sock"));
+        assert_eq!(yaml.matches("network_mode: host").count(), 2);
+        assert!(yaml.contains("pid: \"service:raddy\""));
+
+        let json_yaml = crate::api::build_node_compose_yaml(9481, "TEST_BASE64_CERT==", "json");
+        assert!(json_yaml.contains("RADDY_CONFIG_PATH: /etc/raddy/raddy.json"));
+        assert!(json_yaml.contains("--config\", \"/etc/raddy/raddy.json"));
+        assert!(json_yaml.contains("\"metrics_addr\":\"unix:///etc/raddy/metrics.sock\""));
+    }
 }

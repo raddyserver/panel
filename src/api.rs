@@ -770,6 +770,104 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
+const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.12";
+const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.4";
+
+pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
+    let raddy_image = std::env::var("RADDY_IMAGE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_RADDY_IMAGE.to_owned());
+    let agent_image = std::env::var("AGENT_IMAGE")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| DEFAULT_AGENT_IMAGE.to_owned());
+
+    let is_json = format.eq_ignore_ascii_case("json");
+    let config_path = if is_json {
+        "/etc/raddy/raddy.json"
+    } else {
+        "/etc/raddy/Raddyfile"
+    };
+    let init_write = if is_json {
+        r#"        if [ ! -f /etc/raddy/raddy.json ]; then
+          printf '{"metrics_addr":"unix:///etc/raddy/metrics.sock","sites":[{"hosts":["*"],"tls":false,"responses":[{"path":"/healthz","status":200,"body":"ok"}]}]}\n' > /etc/raddy/raddy.json
+          chown 10001:10001 /etc/raddy/raddy.json
+        fi"#
+    } else {
+        r#"        if [ ! -f /etc/raddy/Raddyfile ]; then
+          printf '{\n    metrics_addr unix:///etc/raddy/metrics.sock\n}\n\n:80 {\n    respond /healthz "ok" 200\n}\n' > /etc/raddy/Raddyfile
+          chown 10001:10001 /etc/raddy/Raddyfile
+        fi"#
+    };
+    let raddy_entrypoint = if is_json {
+        "\n    entrypoint: [\"/usr/local/bin/raddy\", \"--config\", \"/etc/raddy/raddy.json\"]\n    command: [\"run\"]"
+    } else {
+        ""
+    };
+
+    format!(
+        r#"services:
+  init:
+    image: {agent_image}
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        chown -R 10001:10001 /etc/raddy
+{init_write}
+    volumes:
+      - raddy_etc:/etc/raddy
+    restart: "no"
+
+  raddy:
+    image: {raddy_image}{raddy_entrypoint}
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    network_mode: host
+    volumes:
+      - raddy_etc:/etc/raddy
+      - raddy_data:/data
+
+  agent:
+    image: {agent_image}
+    restart: unless-stopped
+    depends_on:
+      raddy:
+        condition: service_started
+    network_mode: host
+    pid: "service:raddy"
+    environment:
+      AGENT_PORT: "{agent_port}"
+      NODE_CERT: "{node_cert}"
+      RADDY_BIN: /usr/local/bin/raddy
+      RADDY_CONFIG_PATH: {config_path}
+      RADDY_METRICS_URL: unix:///etc/raddy/metrics.sock
+    volumes:
+      - raddy_etc:/etc/raddy
+
+volumes:
+  raddy_etc:
+  raddy_data:
+"#
+    )
+}
+
+fn build_agent_env_snippet(agent_port: i32, node_cert: &str, format: &str) -> String {
+    let config_path = if format.eq_ignore_ascii_case("json") {
+        "/etc/raddy/raddy.json"
+    } else {
+        "/etc/raddy/Raddyfile"
+    };
+    format!(
+        "AGENT_PORT={agent_port}\nNODE_CERT={node_cert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH={config_path}\nRADDY_METRICS_URL=unix:///etc/raddy/metrics.sock\n"
+    )
+}
+
 async fn create_node(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
@@ -822,10 +920,8 @@ async fn create_node(
     )
     .await;
 
-    let env_snippet = format!(
-        "AGENT_LISTEN=0.0.0.0:{}\nNODE_CERT={}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nRADDY_METRICS_URL=http://127.0.0.1:9100\n",
-        node.agent_port, node_cert
-    );
+    let env_snippet = build_agent_env_snippet(node.agent_port, &node_cert, &node.format);
+    let compose_yaml = build_node_compose_yaml(node.agent_port, &node_cert, &node.format);
 
     Ok((
         StatusCode::CREATED,
@@ -833,6 +929,7 @@ async fn create_node(
             "node": node,
             "node_cert": node_cert,
             "agent_env_snippet": env_snippet,
+            "agent_compose_yaml": compose_yaml,
         })),
     ))
 }
@@ -1008,13 +1105,12 @@ async fn rotate_node_cert(
         json!({ "name": node.name, "cert_sha256": new_sha256 }),
     )
     .await;
+    let compose_yaml = build_node_compose_yaml(node.agent_port, &node_cert, &node.format);
     Ok(Json(json!({
         "node_cert": node_cert,
         "cert_sha256": new_sha256,
-        "agent_env_snippet": format!(
-            "AGENT_LISTEN=0.0.0.0:{}\nNODE_CERT={}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nRADDY_METRICS_URL=http://127.0.0.1:9100\n",
-            node.agent_port, node_cert
-        ),
+        "agent_env_snippet": build_agent_env_snippet(node.agent_port, &node_cert, &node.format),
+        "agent_compose_yaml": compose_yaml,
     })))
 }
 

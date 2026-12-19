@@ -184,7 +184,7 @@ export function EditNodeModal({
   const [liveConfigExpanded, setLiveConfigExpanded] = useState(false);
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
-  const [rotatedEnv, setRotatedEnv] = useState<string | null>(null);
+  const [rotatedCompose, setRotatedCompose] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
@@ -384,7 +384,7 @@ export function EditNodeModal({
     }
     setTab(initialTab);
     setActionResult(null);
-    setRotatedEnv(null);
+    setRotatedCompose(null);
     setRevisions([]);
     setExpandedRevId(null);
     setLiveConfig(null);
@@ -592,7 +592,7 @@ export function EditNodeModal({
       danger: true,
       onConfirm: async () => {
         const res = await api.rotateCert(activeNode.id);
-        setRotatedEnv(res.agent_env_snippet);
+        setRotatedCompose(res.agent_compose_yaml || res.agent_env_snippet);
         setTab('overview');
         notify('ok', t('editNode.rotateOkToast'));
       },
@@ -904,12 +904,13 @@ export function EditNodeModal({
         </div>
       )}
 
-      {rotatedEnv && (
+      {rotatedCompose && (
         <div className="mb-4">
           <CopyBox
-            label={t('editNode.newEnvLabel')}
-            value={rotatedEnv}
-            onCopy={() => notify('ok', t('editNode.newEnvCopied'))}
+            label={t('editNode.newComposeLabel')}
+            value={rotatedCompose}
+            maxHeightClass="max-h-80"
+            onCopy={() => notify('ok', t('editNode.newComposeCopied'))}
           />
         </div>
       )}

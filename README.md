@@ -19,7 +19,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) and sign in with the one-time bootstrap password printed in `docker compose logs panel` (or configured via `ADMIN_PASSWORD`). Immediately after the first sign-in, the panel prompts you to set your permanent username and password. Then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
+Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) and sign in with the one-time bootstrap password printed in `docker compose logs panel` (or configured via `ADMIN_PASSWORD`). Immediately after the first sign-in, the panel prompts you to set your permanent username and password. Then add your first node and copy the generated `compose.yaml` (`raddy` + `raddy-agent`, both with `network_mode: host` and private Unix socket metrics) onto your node and run `docker compose up -d`.
 
 ## Configuration
 
@@ -34,5 +34,7 @@ Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTP
 | `ADMIN_USERNAME` | `admin` | Initial username used for the first-deploy bootstrap login |
 | `ADMIN_PASSWORD` | *(auto-generated)* | Optional one-time first-login password; if unset, a random 24-char password is generated and logged on first start |
 | `RADDY_BIN` | `raddy` | Path to local `raddy` binary for profile validation (preinstalled in Docker image) |
+| `RADDY_IMAGE` | `ghcr.io/raddyserver/raddy:v0.6.0-rc.12` | Docker image embedded in the generated node `compose.yaml` |
+| `AGENT_IMAGE` | `ghcr.io/raddyserver/agent:v0.1.0-rc.4` | Agent Docker image embedded in the generated node `compose.yaml` |
 | `POLL_INTERVAL_SECS` | `10` | Node telemetry polling interval in seconds |
 | `METRICS_RETENTION_DAYS` | `14` | Historical `node_metrics` retention window in days |

@@ -345,7 +345,12 @@ const realApi = {
   listNodes: () => request<NodeRow[]>('/api/v1/nodes'),
   getNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}`),
   createNode: (payload: Record<string, unknown>) =>
-    request<{ node: NodeRow; node_cert: string; agent_env_snippet: string }>('/api/v1/nodes', {
+    request<{
+      node: NodeRow;
+      node_cert: string;
+      agent_env_snippet: string;
+      agent_compose_yaml: string;
+    }>('/api/v1/nodes', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
@@ -356,9 +361,12 @@ const realApi = {
     }),
   deleteNode: (id: string) => request<{ ok: boolean }>(`/api/v1/nodes/${id}`, { method: 'DELETE' }),
   rotateCert: (id: string) =>
-    request<{ node_cert: string; agent_env_snippet: string }>(`/api/v1/nodes/${id}/rotate-cert`, {
-      method: 'POST',
-    }),
+    request<{ node_cert: string; agent_env_snippet: string; agent_compose_yaml: string }>(
+      `/api/v1/nodes/${id}/rotate-cert`,
+      {
+        method: 'POST',
+      },
+    ),
   pollNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}/poll`, { method: 'POST' }),
   nodeMetrics: (id: string, minutes = 60, signal?: AbortSignal) =>
     request<MetricPointRow[]>(`/api/v1/nodes/${id}/metrics?minutes=${minutes}`, { signal }),

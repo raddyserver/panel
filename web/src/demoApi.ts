@@ -21,6 +21,72 @@ const uid = () =>
 const agoIso = (mins: number) => new Date(Date.now() - mins * 60_000).toISOString();
 const daysFromNowIso = (days: number) => new Date(Date.now() + days * 86_400_000).toISOString();
 
+function buildDemoComposeYaml(
+  agentPort: number,
+  nodeCert: string,
+  format: 'caddyfile' | 'json' = 'caddyfile',
+): string {
+  const isJson = format === 'json';
+  const configPath = isJson ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
+  const initWrite = isJson
+    ? `        if [ ! -f /etc/raddy/raddy.json ]; then
+          printf '{"metrics_addr":"unix:///etc/raddy/metrics.sock","sites":[{"hosts":["*"],"tls":false,"responses":[{"path":"/healthz","status":200,"body":"ok"}]}]}\\n' > /etc/raddy/raddy.json
+          chown 10001:10001 /etc/raddy/raddy.json
+        fi`
+    : `        if [ ! -f /etc/raddy/Raddyfile ]; then
+          printf '{\\n    metrics_addr unix:///etc/raddy/metrics.sock\\n}\\n\\n:80 {\\n    respond /healthz "ok" 200\\n}\\n' > /etc/raddy/Raddyfile
+          chown 10001:10001 /etc/raddy/Raddyfile
+        fi`;
+  const raddyEntrypoint = isJson
+    ? `\n    entrypoint: ["/usr/local/bin/raddy", "--config", "/etc/raddy/raddy.json"]\n    command: ["run"]`
+    : '';
+  return `services:
+  init:
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.4
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        chown -R 10001:10001 /etc/raddy
+${initWrite}
+    volumes:
+      - raddy_etc:/etc/raddy
+    restart: "no"
+
+  raddy:
+    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.12${raddyEntrypoint}
+    restart: unless-stopped
+    depends_on:
+      init:
+        condition: service_completed_successfully
+    network_mode: host
+    volumes:
+      - raddy_etc:/etc/raddy
+      - raddy_data:/data
+
+  agent:
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.4
+    restart: unless-stopped
+    depends_on:
+      raddy:
+        condition: service_started
+    network_mode: host
+    pid: "service:raddy"
+    environment:
+      AGENT_PORT: "${agentPort}"
+      NODE_CERT: "${nodeCert}"
+      RADDY_BIN: /usr/local/bin/raddy
+      RADDY_CONFIG_PATH: ${configPath}
+      RADDY_METRICS_URL: unix:///etc/raddy/metrics.sock
+    volumes:
+      - raddy_etc:/etc/raddy
+
+volumes:
+  raddy_etc:
+  raddy_data:
+`;
+}
+
 function fakeSha(input: string): string {
   let h1 = 0xdeadbeef;
   let h2 = 0x41c6ce57;
@@ -67,7 +133,7 @@ export function createDemoApi(): ApiClient {
       format: 'caddyfile',
       body: `{
     profile nginx-1.28-openssl-3
-    metrics_addr 127.0.0.1:9100
+    metrics_addr unix:///etc/raddy/metrics.sock
     h2_keepalive_interval off
     tcp_keepalive 300s 30s 4
     tls_alpn_mode nginx
@@ -109,7 +175,7 @@ https://{{domain}} {
       format: 'caddyfile',
       body: `{
     profile nginx-1.28-openssl-3
-    metrics_addr 127.0.0.1:9100
+    metrics_addr unix:///etc/raddy/metrics.sock
     trusted_proxies_file managed/cloudflare-ips.txt
     real_ip_header CF-Connecting-IP
 }
@@ -143,7 +209,7 @@ https://{{domain}} {
       description: '',
       format: 'caddyfile',
       body: `{
-    metrics_addr 127.0.0.1:9100
+    metrics_addr unix:///etc/raddy/metrics.sock
     tcp_keepalive 180s 30s 4
 }
 
@@ -170,7 +236,7 @@ tcp://:443 {
       format: 'caddyfile',
       body: `{
     default_sni_catchall on
-    metrics_addr 127.0.0.1:9100
+    metrics_addr unix:///etc/raddy/metrics.sock
 }
 
 https://{{domain}} {
@@ -192,7 +258,7 @@ https://{{domain}} {
       format: 'json',
       body: `{
   "global": {
-    "metrics_addr": "127.0.0.1:9100",
+    "metrics_addr": "unix:///etc/raddy/metrics.sock",
     "h2_profile": "nginx"
   },
   "sites": [
@@ -903,10 +969,14 @@ header {
         const target = nodes.find((x) => x.id === id);
         if (target) target.status = 'online';
       }, 3000);
+      const demoCert =
+        'eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInNlcnZlcl9jZXJ0X3BlbSI6IkRFTU9fU0VSVkVSX0NFUlQifQ==';
+      const cfgPath = node.format === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
       return {
         node: { ...node },
-        node_cert: 'DEMO_NODE_CERT_BASE64',
-        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:${port}\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nNODE_CERT=eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInNlcnZlcl9jZXJ0X3BlbSI6IkRFTU9fU0VSVkVSX0NFUlQifQ==`,
+        node_cert: demoCert,
+        agent_env_snippet: `AGENT_PORT=${port}\nNODE_CERT=${demoCert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=${cfgPath}\nRADDY_METRICS_URL=unix:///etc/raddy/metrics.sock\n`,
+        agent_compose_yaml: buildDemoComposeYaml(port, demoCert, node.format),
       };
     },
     updateNode: async (id, payload) => {
@@ -954,11 +1024,17 @@ header {
       }
       return { ok: true };
     },
-    rotateCert: async () => {
+    rotateCert: async (id) => {
       await wait(220);
+      const node = nodes.find((n) => n.id === id);
+      const port = node?.agent_port ?? 8481;
+      const fmt = node?.format ?? 'caddyfile';
+      const cfgPath = fmt === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
+      const demoCert = 'eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9';
       return {
-        node_cert: 'DEMO_ROTATED_CERT',
-        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:8481\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nNODE_CERT=eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9`,
+        node_cert: demoCert,
+        agent_env_snippet: `AGENT_PORT=${port}\nNODE_CERT=${demoCert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=${cfgPath}\nRADDY_METRICS_URL=unix:///etc/raddy/metrics.sock\n`,
+        agent_compose_yaml: buildDemoComposeYaml(port, demoCert, fmt),
       };
     },
     pollNode: async (id) => {

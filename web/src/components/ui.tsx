@@ -1420,10 +1420,12 @@ export function CopyBox({
   label,
   value,
   onCopy,
+  maxHeightClass = 'max-h-56',
 }: {
   label?: string;
   value: string;
   onCopy?: () => void;
+  maxHeightClass?: string;
 }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -1460,7 +1462,7 @@ export function CopyBox({
           {copied ? t('common.copied') : t('common.copy')}
         </button>
       </div>
-      <pre className="code-font max-h-56 overflow-auto p-4 text-[11.5px] leading-relaxed text-[#c8cdd8]">
+      <pre className={`code-font ${maxHeightClass} overflow-auto p-4 text-[11.5px] leading-relaxed text-[#c8cdd8]`}>
         {value}
       </pre>
     </div>
