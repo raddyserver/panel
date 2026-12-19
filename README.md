@@ -19,7 +19,7 @@ cp -n .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:3000` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) to create the initial admin account, then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
+Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) to create the initial admin account, then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
 
 ## Configuration
 
@@ -28,7 +28,7 @@ Open `http://127.0.0.1:3000` (put Raddy or a TLS reverse proxy in front for HTTP
 | `DATABASE_URL` | *(required)* | PostgreSQL connection string |
 | `JWT_SECRET` | *(required in Compose)* | 32+ byte random secret for signing admin session JWTs |
 | `PANEL_MASTER_KEY` | *(optional, recommended)* | 32+ byte random master key for encrypting secrets at rest in PostgreSQL |
-| `PANEL_LISTEN` | `0.0.0.0:3000` | HTTP listen address for API & embedded Web UI |
+| `PANEL_LISTEN` | `0.0.0.0:8480` | HTTP listen address for API & embedded Web UI |
 | `COOKIE_SECURE` | `false` | Set `true` behind HTTPS so session cookies carry the `Secure` flag |
 | `LOGIN_RATE_LIMIT_PER_MIN` | `30` | Per-IP login attempts per minute (`0` disables) |
 | `RADDY_BIN` | `raddy` | Path to local `raddy` binary for profile validation (preinstalled in Docker image) |

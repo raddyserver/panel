@@ -1678,18 +1678,20 @@ export function OverflowMenu({
 }
 
 export function formatUptime(secs?: number, locale: Locale = 'ru'): string {
-  if (!secs || secs <= 0) return '—';
-  const d = Math.floor(secs / 86400);
-  const h = Math.floor((secs % 86400) / 3600);
-  const m = Math.floor((secs % 3600) / 60);
+  if (secs == null || !Number.isFinite(secs) || secs < 0) return '—';
+  const whole = Math.floor(secs);
+  if (whole < 60) return locale === 'en' ? `${whole}s` : `${whole}с`;
+  const d = Math.floor(whole / 86400);
+  const h = Math.floor((whole % 86400) / 3600);
+  const m = Math.floor((whole % 3600) / 60);
   if (locale === 'en') {
     if (d > 0) return `${d}d ${h}h`;
     if (h > 0) return `${h}h ${m}m`;
-    return `${Math.max(1, m)}m`;
+    return `${m}m`;
   }
   if (d > 0) return `${d}д ${h}ч`;
   if (h > 0) return `${h}ч ${m}м`;
-  return `${Math.max(1, m)}м`;
+  return `${m}м`;
 }
 
 export function formatRelativeTime(iso: string | null, locale: Locale = 'ru'): string {

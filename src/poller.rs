@@ -113,6 +113,7 @@ async fn poll_one_node_inner(
             };
             let now = Utc::now();
             let mut payload = serde_json::to_value(&metrics).unwrap_or_default();
+            inject_reload_uptime(&mut payload, prev.as_ref());
             inject_stream_rates(&mut payload, prev, now);
 
             let res = sqlx::query(
@@ -234,4 +235,128 @@ fn inject_stream_rates(
 
     cur_stream.insert("bytes_in_per_sec".into(), Value::from(bps_in));
     cur_stream.insert("bytes_out_per_sec".into(), Value::from(bps_out));
+}
+
+/// Derives `raddy.since_reload_seconds` (time since last Raddy restart or successful `SIGUSR1`
+/// reload) when the node runs a Raddy build that does not yet report it natively.
+pub(crate) fn inject_reload_uptime(
+    payload: &mut Value,
+    prev: Option<&(Option<DateTime<Utc>>, Option<Value>)>,
+) {
+    let Some(cur_raddy) = payload.get_mut("raddy").and_then(Value::as_object_mut) else {
+        return;
+    };
+    if cur_raddy
+        .get("since_reload_seconds")
+        .and_then(Value::as_u64)
+        .is_some()
+    {
+        return;
+    }
+    let Some(cur_uptime) = cur_raddy.get("uptime_seconds").and_then(Value::as_u64) else {
+        return;
+    };
+    let cur_reloads_ok = cur_raddy
+        .get("reloads")
+        .and_then(|r| r.get("ok"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+
+    let prev_raddy = prev
+        .and_then(|(_, prev_metrics)| prev_metrics.as_ref())
+        .and_then(|m| m.get("raddy"));
+
+    let offset = if let Some(prev_r) = prev_raddy {
+        let prev_uptime = prev_r
+            .get("uptime_seconds")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let prev_reloads_ok = prev_r
+            .get("reloads")
+            .and_then(|r| r.get("ok"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let prev_offset = prev_r
+            .get("_reload_uptime_offset_secs")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+
+        if cur_uptime >= prev_uptime && cur_reloads_ok >= prev_reloads_ok {
+            if cur_reloads_ok > prev_reloads_ok {
+                cur_uptime
+            } else {
+                prev_offset.min(cur_uptime)
+            }
+        } else {
+            // Raddy process restarted (or upgraded via SIGUSR2) — uptime_seconds already reset.
+            0
+        }
+    } else {
+        0
+    };
+
+    cur_raddy.insert("_reload_uptime_offset_secs".into(), Value::from(offset));
+    cur_raddy.insert(
+        "since_reload_seconds".into(),
+        Value::from(cur_uptime.saturating_sub(offset)),
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::inject_reload_uptime;
+
+    #[test]
+    fn preserves_native_since_reload_seconds() {
+        let mut payload = json!({
+            "raddy": {
+                "uptime_seconds": 500,
+                "since_reload_seconds": 42,
+                "reloads": { "ok": 3, "error": 0 }
+            }
+        });
+        inject_reload_uptime(&mut payload, None);
+        assert_eq!(payload["raddy"]["since_reload_seconds"], 42);
+        assert!(payload["raddy"].get("_reload_uptime_offset_secs").is_none());
+    }
+
+    #[test]
+    fn tracks_reload_and_restart_for_legacy_raddy_metrics() {
+        // Initial poll: no reloads yet -> equals uptime_seconds
+        let mut p1 = json!({
+            "raddy": { "uptime_seconds": 3600, "reloads": { "ok": 0, "error": 0 } }
+        });
+        inject_reload_uptime(&mut p1, None);
+        assert_eq!(p1["raddy"]["since_reload_seconds"], 3600);
+
+        // External or panel SIGUSR1 reload succeeds -> reloads.ok increments -> resets to 0
+        let mut p2 = json!({
+            "raddy": { "uptime_seconds": 3610, "reloads": { "ok": 1, "error": 0 } }
+        });
+        inject_reload_uptime(&mut p2, Some(&(None, Some(p1.clone()))));
+        assert_eq!(p2["raddy"]["since_reload_seconds"], 0);
+
+        // Normal ticks after reload -> counts seconds since reload
+        let mut p3 = json!({
+            "raddy": { "uptime_seconds": 3675, "reloads": { "ok": 1, "error": 0 } }
+        });
+        inject_reload_uptime(&mut p3, Some(&(None, Some(p2.clone()))));
+        assert_eq!(p3["raddy"]["since_reload_seconds"], 65);
+
+        // Rejected reload (reloads.error increments, reloads.ok unchanged) -> keeps counting
+        let mut p4 = json!({
+            "raddy": { "uptime_seconds": 3690, "reloads": { "ok": 1, "error": 1 } }
+        });
+        inject_reload_uptime(&mut p4, Some(&(None, Some(p3.clone()))));
+        assert_eq!(p4["raddy"]["since_reload_seconds"], 80);
+
+        // Raddy restarts on its own -> uptime_seconds drops -> resets to new process uptime
+        let mut p5 = json!({
+            "raddy": { "uptime_seconds": 12, "reloads": { "ok": 0, "error": 0 } }
+        });
+        inject_reload_uptime(&mut p5, Some(&(None, Some(p4.clone()))));
+        assert_eq!(p5["raddy"]["since_reload_seconds"], 12);
+    }
 }

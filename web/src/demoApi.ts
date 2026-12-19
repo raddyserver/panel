@@ -490,6 +490,8 @@ header {
         host_uptime_secs: s.uptime,
       },
       raddy: {
+        uptime_seconds: s.uptime,
+        since_reload_seconds: s.uptime,
         active_connections: {
           http: Math.round(s.streams * 0.15),
           https: Math.round(s.streams * 0.85),
@@ -521,7 +523,7 @@ header {
       id: nodeDeId,
       name: 'DE-FRA-1',
       host: '185.199.108.14',
-      agent_port: 2222,
+      agent_port: 8481,
       region: 'DE',
       tags: ['edge', 'eu'],
       enabled: true,
@@ -547,7 +549,7 @@ header {
       id: nodeNlId,
       name: 'NL-AMS-2',
       host: '45.83.220.41',
-      agent_port: 2222,
+      agent_port: 8481,
       region: 'NL',
       tags: ['edge', 'eu'],
       enabled: true,
@@ -573,7 +575,7 @@ header {
       id: nodeFiId,
       name: 'FI-HEL-1',
       host: '95.217.14.88',
-      agent_port: 2222,
+      agent_port: 8481,
       region: 'FI',
       tags: ['cdn'],
       enabled: true,
@@ -599,7 +601,7 @@ header {
       id: nodeUsId,
       name: 'US-NYC-1',
       host: '104.248.55.12',
-      agent_port: 2222,
+      agent_port: 8481,
       region: 'US',
       tags: ['bridge'],
       enabled: true,
@@ -841,7 +843,7 @@ header {
       const id = uid();
       const name = String(payload.name ?? 'new-node');
       const host = String(payload.host ?? '203.0.113.50');
-      const port = Number(payload.agent_port ?? 2222);
+      const port = Number(payload.agent_port ?? 8481);
       const region = String(payload.region ?? 'DE');
       const templateId = (payload.template_id as string | null) ?? null;
       const vars = (payload.vars as Record<string, unknown>) ?? {};
@@ -946,7 +948,7 @@ header {
       await wait(220);
       return {
         node_cert: 'DEMO_ROTATED_CERT',
-        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:2222\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nNODE_CERT=eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9`,
+        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:8481\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nNODE_CERT=eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9`,
       };
     },
     pollNode: async (id) => {
@@ -1009,6 +1011,11 @@ header {
         node.active_config_sha256 = sha;
         node.last_deployed_sha256 = sha;
         node.last_error = null;
+        const st = liveMap.get(id);
+        if (st) {
+          st.uptime = 0;
+          node.last_metrics = makeMetricsPayload(st);
+        }
         revisions.unshift({
           id: uid(),
           node_id: id,
@@ -1047,8 +1054,14 @@ header {
         },
       };
     },
-    reloadNode: async () => {
+    reloadNode: async (id) => {
       await wait(220);
+      const st = liveMap.get(id);
+      const node = nodes.find((n) => n.id === id);
+      if (st) {
+        st.uptime = 0;
+        if (node) node.last_metrics = makeMetricsPayload(st);
+      }
       return { ok: true, raddy_healthy: true, error: null };
     },
     revisions: async (id) => revisions.filter((r) => r.node_id === id),
@@ -1064,6 +1077,11 @@ header {
       if (node) {
         node.active_config_sha256 = sha;
         node.last_deployed_sha256 = sha;
+        const st = liveMap.get(nodeId);
+        if (st) {
+          st.uptime = 0;
+          node.last_metrics = makeMetricsPayload(st);
+        }
       }
       if (targetRev) {
         revisions.unshift({

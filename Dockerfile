@@ -49,5 +49,5 @@ RUN apt-get update \
 COPY --from=rust-builder /tmp/raddy-panel /usr/local/bin/raddy-panel
 COPY --from=raddy-fetch /tmp/raddy /usr/local/bin/raddy
 USER raddy
-EXPOSE 3000
+EXPOSE 8480
 ENTRYPOINT ["/usr/local/bin/raddy-panel"]

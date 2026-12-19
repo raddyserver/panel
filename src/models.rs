@@ -316,7 +316,7 @@ where
 }
 
 fn default_agent_port() -> i32 {
-    2222
+    8481
 }
 
 fn default_format() -> String {

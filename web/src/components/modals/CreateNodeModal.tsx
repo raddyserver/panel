@@ -40,7 +40,7 @@ export function CreateNodeModal({
   const [name, setName] = useState('');
   const [region, setRegion] = useState('');
   const [host, setHost] = useState('');
-  const [portInput, setPortInput] = useState('2222');
+  const [portInput, setPortInput] = useState('8481');
   const [templateId, setTemplateId] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [busy, setBusy] = useState(false);
@@ -65,7 +65,7 @@ export function CreateNodeModal({
     setName('');
     setRegion('');
     setHost('');
-    setPortInput('2222');
+    setPortInput('8481');
     const firstTpl = templates[0];
     setTemplateId(firstTpl?.id ?? '');
     setVarsList(
@@ -277,7 +277,7 @@ export function CreateNodeModal({
                 <input
                   type="text"
                   inputMode="numeric"
-                  placeholder="2222"
+                  placeholder="8481"
                   value={portInput}
                   onChange={(e) => setPortInput(e.target.value.replace(/[^\d]/g, ''))}
                   className={`${inputCls} tabular-nums`}

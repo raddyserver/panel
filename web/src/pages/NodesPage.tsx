@@ -327,7 +327,7 @@ export function NodesPage({
       ? (tplById.get(node.template_id) ?? '—')
       : t('nodes.customProfile');
     const version = node.raddy_version?.replace(/^raddy\s+/i, 'v') ?? '—';
-    const uptime = formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale);
+    const uptime = formatUptime(r?.since_reload_seconds ?? r?.uptime_seconds, locale);
     const flag = regionFlag(node.region);
     const sparkData = sparksByNode[node.id] ?? padSparkline([bpsIn + bpsOut]);
     return {

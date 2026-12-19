@@ -10,7 +10,7 @@ use clap::Parser;
 )]
 pub struct PanelConfig {
     /// HTTP listen address for the panel API & embedded Web UI.
-    #[arg(long, env = "PANEL_LISTEN", default_value = "0.0.0.0:3000")]
+    #[arg(long, env = "PANEL_LISTEN", default_value = "0.0.0.0:8480")]
     pub listen: SocketAddr,
 
     /// PostgreSQL connection string (e.g. postgres://raddy:pass@postgres:5432/raddy_panel).

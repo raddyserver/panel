@@ -148,7 +148,7 @@ export function EditNodeModal({
 
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
-  const [portInput, setPortInput] = useState('2222');
+  const [portInput, setPortInput] = useState('8481');
   const [region, setRegion] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [customFormat, setCustomFormat] = useState<'caddyfile' | 'json'>('caddyfile');
@@ -760,7 +760,7 @@ export function EditNodeModal({
               </>
             )}
             <span className="text-[#4b5263]">·</span>
-            <span>{formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale)}</span>
+            <span>{formatUptime(r?.since_reload_seconds ?? r?.uptime_seconds, locale)}</span>
           </div>
         )
       }
@@ -1082,7 +1082,7 @@ export function EditNodeModal({
                 <input
                   type="text"
                   inputMode="numeric"
-                  placeholder="2222"
+                  placeholder="8481"
                   value={portInput}
                   onChange={(e) => setPortInput(e.target.value.replace(/[^\d]/g, ''))}
                   className={`${inputCls} tabular-nums`}

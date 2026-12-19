@@ -40,6 +40,7 @@ export interface NodeRow {
     };
     raddy?: {
       uptime_seconds?: number;
+      since_reload_seconds?: number;
       open_fds?: number;
       active_connections?: {
         http: number;

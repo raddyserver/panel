@@ -23,9 +23,9 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:8480:8480"
     environment:
-      PANEL_LISTEN: 0.0.0.0:3000
+      PANEL_LISTEN: 0.0.0.0:8480
       DATABASE_URL: postgres://raddy:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/raddy_panel
       JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
       PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:-}
