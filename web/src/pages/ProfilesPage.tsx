@@ -64,6 +64,92 @@ https://{{domain}} {
 }
 `;
 
+function substituteJsonVarsForValidation(
+  body: string,
+  defaultVars: Record<string, string>,
+): string {
+  // Replace {{key}} placeholders before JSON.parse so templates with unquoted
+  // numeric/boolean placeholders like `"port": {{port}}` validate accurately.
+  const builtIns: Record<string, string> = {
+    'node.name': 'node-1',
+    'node.host': '127.0.0.1',
+    'node.region': 'DE',
+  };
+  let result = '';
+  let inString = false;
+  let escaped = false;
+  let i = 0;
+  while (i < body.length) {
+    const ch = body[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        result += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '\\') {
+        escaped = true;
+        result += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+        result += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '{' && body[i + 1] === '{') {
+        const end = body.indexOf('}}', i + 2);
+        if (end !== -1) {
+          const key = body.slice(i + 2, end).trim();
+          const val = defaultVars[key] ?? builtIns[key] ?? 'placeholder';
+          result += val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          i = end + 2;
+          continue;
+        }
+      }
+      result += ch;
+      i += 1;
+    } else {
+      if (ch === '"') {
+        inString = true;
+        result += ch;
+        i += 1;
+        continue;
+      }
+      if (ch === '{' && body[i + 1] === '{') {
+        const end = body.indexOf('}}', i + 2);
+        if (end !== -1) {
+          const key = body.slice(i + 2, end).trim();
+          const raw = defaultVars[key] ?? builtIns[key];
+          if (raw !== undefined) {
+            const trimmed = raw.trim();
+            if (
+              trimmed === 'true' ||
+              trimmed === 'false' ||
+              trimmed === 'null' ||
+              /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed)
+            ) {
+              result += trimmed;
+            } else {
+              result += JSON.stringify(raw);
+            }
+          } else {
+            result += '0';
+          }
+          i = end + 2;
+          continue;
+        }
+      }
+      result += ch;
+      i += 1;
+    }
+  }
+  return result;
+}
+
 export function ProfilesPage({
   templates,
   nodes,
@@ -110,6 +196,19 @@ export function ProfilesPage({
   const [newName, setNewName] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
   const [copiedVarKey, setCopiedVarKey] = useState<string | null>(null);
+  const copyVarTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyVarTimerRef.current !== null) window.clearTimeout(copyVarTimerRef.current);
+    };
+  }, []);
+
+  const openCreateDrawer = () => {
+    setNewName('');
+    setNewFormat('caddyfile');
+    setCreateDrawerOpen(true);
+  };
 
   const [statusLine, setStatusLine] = useState<{ kind: 'ok' | 'err'; text: string }>(() => ({
     kind: 'ok',
@@ -197,9 +296,13 @@ export function ProfilesPage({
       notify('err', t('profiles.fieldNameReq'));
       return false;
     }
-    if (format === 'json') {
+    const default_vars: Record<string, string> = {};
+    for (const row of varsList) {
+      if (row.key.trim()) default_vars[row.key.trim()] = row.value;
+    }
+    if (format === 'json' && body.trim().length > 0) {
       try {
-        JSON.parse(body);
+        JSON.parse(substituteJsonVarsForValidation(body, default_vars));
       } catch (e) {
         const msg = `${new Date().toLocaleTimeString()} · ${t('profiles.jsonError', { msg: (e as Error).message })}`;
         setStatusLine({ kind: 'err', text: msg });
@@ -210,10 +313,6 @@ export function ProfilesPage({
 
     setBusy('save');
     try {
-      const default_vars: Record<string, string> = {};
-      for (const row of varsList) {
-        if (row.key.trim()) default_vars[row.key.trim()] = row.value;
-      }
       await api.updateTemplate(activeProfile.id, {
         name: name.trim(),
         description: activeProfile.description ?? '',
@@ -412,7 +511,7 @@ export function ProfilesPage({
           actions={
             <button
               type="button"
-              onClick={() => setCreateDrawerOpen(true)}
+              onClick={openCreateDrawer}
               className={btnPrimaryCls}
             >
               <Plus className="h-3.5 w-3.5" />
@@ -429,7 +528,7 @@ export function ProfilesPage({
           action={
             <button
               type="button"
-              onClick={() => setCreateDrawerOpen(true)}
+              onClick={openCreateDrawer}
               className={btnPrimaryCls}
             >
               <Plus className="h-3.5 w-3.5" />
@@ -628,10 +727,13 @@ export function ProfilesPage({
                               onClick={() => {
                                 if (copyText(`{{${key}}}`)) {
                                   setCopiedVarKey(key);
-                                  setTimeout(
-                                    () => setCopiedVarKey((cur) => (cur === key ? null : cur)),
-                                    1400,
-                                  );
+                                  if (copyVarTimerRef.current !== null) {
+                                    window.clearTimeout(copyVarTimerRef.current);
+                                  }
+                                  copyVarTimerRef.current = window.setTimeout(() => {
+                                    copyVarTimerRef.current = null;
+                                    setCopiedVarKey((cur) => (cur === key ? null : cur));
+                                  }, 1400);
                                 }
                               }}
                               className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.06] bg-[#0f1218] px-2.5 py-1 text-[11px] text-[#c8cdd8] transition-colors hover:border-indigo-400/35 hover:text-white"

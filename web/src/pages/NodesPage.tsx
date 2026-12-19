@@ -16,6 +16,7 @@ import {
 import {
   api,
   formatSpeed,
+  runWithConcurrency,
   type CertificateRow,
   type DashboardData,
   type ManagedFileRow,
@@ -44,6 +45,15 @@ import {
 import { useI18n } from '../i18n';
 
 type NodesView = 'cards' | 'rows' | 'table';
+
+const SPARKLINE_LEN = 14;
+
+function padSparkline(values: number[], targetLen = SPARKLINE_LEN): number[] {
+  if (values.length === 0) return Array<number>(targetLen).fill(0);
+  if (values.length >= targetLen) return values.slice(-targetLen);
+  const padVal = values[0];
+  return [...Array<number>(targetLen - values.length).fill(padVal), ...values];
+}
 
 function loadSavedView(): NodesView {
   try {
@@ -160,43 +170,53 @@ export function NodesPage({
     }
   }, [externalOpenCreate, onClearExternalCreate]);
 
-  // Fetch initial 1h sparkline history once per node (StrictMode-safe), then append live 2s readings
+  // Fetch initial 1h sparkline history once per node with bounded concurrency & AbortController,
+  // then append live readings into a fixed-length ring buffer so sparklines always scroll smoothly.
   useEffect(() => {
-    let cancelled = false;
-    const missing = nodes.filter((n) => !fetchedSparkIdsRef.current.has(n.id));
-    if (missing.length > 0) {
-      void Promise.allSettled(missing.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
-        if (cancelled) return;
+    const controller = new AbortController();
+    const missing = nodes.filter(
+      (n) => n.enabled && Boolean(n.last_seen_at) && !fetchedSparkIdsRef.current.has(n.id),
+    );
+    if (missing.length > 0 && !document.hidden) {
+      void runWithConcurrency(
+        missing,
+        4,
+        (n) => api.nodeMetrics(n.id, 60, controller.signal),
+        controller.signal,
+      ).then((results) => {
+        if (controller.signal.aborted) return;
         const updates: Record<string, number[]> = {};
         missing.forEach((n, idx) => {
-          fetchedSparkIdsRef.current.add(n.id);
           const res = results[idx];
-          if (res.status === 'fulfilled' && res.value.length >= 2) {
-            const pts = res.value;
-            const step = Math.max(1, Math.floor(pts.length / 14));
-            const sampled: number[] = [];
-            for (let i = 0; i < pts.length; i += step) {
-              const st = pts[i]?.payload?.raddy?.stream;
-              let ptIn = st?.bytes_in_per_sec ?? 0;
-              let ptOut = st?.bytes_out_per_sec ?? 0;
-              if (ptIn === 0 && ptOut === 0 && i > 0 && st) {
-                const prevSt = pts[i - 1]?.payload?.raddy?.stream;
-                const dt =
-                  (new Date(pts[i].recorded_at).getTime() -
-                    new Date(pts[i - 1].recorded_at).getTime()) /
-                  1000;
-                if (prevSt && dt >= 0.5 && dt <= 600) {
-                  if (st.bytes_in >= prevSt.bytes_in) {
-                    ptIn = Math.round((st.bytes_in - prevSt.bytes_in) / dt);
-                  }
-                  if (st.bytes_out >= prevSt.bytes_out) {
-                    ptOut = Math.round((st.bytes_out - prevSt.bytes_out) / dt);
+          if (res.status === 'fulfilled') {
+            fetchedSparkIdsRef.current.add(n.id);
+            if (res.value.length >= 2) {
+              const pts = res.value;
+              const step = Math.max(1, Math.floor(pts.length / SPARKLINE_LEN));
+              const sampled: number[] = [];
+              for (let i = 0; i < pts.length; i += step) {
+                const st = pts[i]?.payload?.raddy?.stream;
+                let ptIn = st?.bytes_in_per_sec ?? 0;
+                let ptOut = st?.bytes_out_per_sec ?? 0;
+                if (ptIn === 0 && ptOut === 0 && i > 0 && st) {
+                  const prevSt = pts[i - 1]?.payload?.raddy?.stream;
+                  const dt =
+                    (new Date(pts[i].recorded_at).getTime() -
+                      new Date(pts[i - 1].recorded_at).getTime()) /
+                    1000;
+                  if (prevSt && dt >= 0.5 && dt <= 600) {
+                    if (st.bytes_in >= prevSt.bytes_in) {
+                      ptIn = Math.round((st.bytes_in - prevSt.bytes_in) / dt);
+                    }
+                    if (st.bytes_out >= prevSt.bytes_out) {
+                      ptOut = Math.round((st.bytes_out - prevSt.bytes_out) / dt);
+                    }
                   }
                 }
+                sampled.push(ptIn + ptOut);
               }
-              sampled.push(ptIn + ptOut);
+              updates[n.id] = padSparkline(sampled);
             }
-            updates[n.id] = sampled.slice(-14);
           }
         });
         if (Object.keys(updates).length > 0) {
@@ -205,7 +225,7 @@ export function NodesPage({
       });
     }
 
-    // Append fresh 2-second speed readings whenever a node's last_seen_at advances
+    // Append fresh speed readings whenever a node's last_seen_at advances
     const fresh: Record<string, number> = {};
     for (const n of nodes) {
       const seen = n.last_seen_at ?? '';
@@ -221,14 +241,17 @@ export function NodesPage({
         const next = { ...prev };
         for (const [id, val] of Object.entries(fresh)) {
           const existing = next[id];
-          next[id] = existing && existing.length >= 2 ? [...existing.slice(-13), val] : [val, val];
+          next[id] =
+            existing && existing.length >= SPARKLINE_LEN
+              ? [...existing.slice(-(SPARKLINE_LEN - 1)), val]
+              : padSparkline(existing ? [...existing, val] : [val]);
         }
         return next;
       });
     }
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [nodes]);
 
@@ -306,7 +329,7 @@ export function NodesPage({
     const version = node.raddy_version?.replace(/^raddy\s+/i, 'v') ?? '—';
     const uptime = formatUptime(r?.uptime_seconds ?? h?.host_uptime_secs, locale);
     const flag = regionFlag(node.region);
-    const sparkData = sparksByNode[node.id] ?? [bpsIn + bpsOut, bpsIn + bpsOut];
+    const sparkData = sparksByNode[node.id] ?? padSparkline([bpsIn + bpsOut]);
     return {
       cpu,
       memPct,
@@ -498,7 +521,9 @@ export function NodesPage({
                               m.poolWaiters > 0 ? 'text-amber-300' : 'text-[#697084]'
                             }`}
                           >
-                            {m.poolWaiters > 0 ? `${m.poolWaiters} wait` : `${m.poolConns} conns`}
+                            {m.poolWaiters > 0
+                              ? t('nodes.waitShort', { count: m.poolWaiters })
+                              : t('nodes.connsShort', { count: m.poolConns })}
                           </span>
                         )}
                       </div>
@@ -556,7 +581,7 @@ export function NodesPage({
 
                 <div className="flex items-center justify-between border-t border-white/[0.05] pt-3 text-[11px] text-[#7e8599] tabular-nums">
                   <span>{m.version}</span>
-                  <span>up {m.uptime}</span>
+                  <span>{t('nodes.upPrefix', { uptime: m.uptime })}</span>
                 </div>
               </div>
             );
@@ -749,7 +774,7 @@ export function NodesPage({
                     <td className="px-5 py-3.5">
                       <div className="text-xs text-[#c8cdd8]">{m.profileName}</div>
                       <div className="mt-0.5 text-[11px] text-[#697084]">
-                        {m.version} · up {m.uptime}
+                        {m.version} · {t('nodes.upPrefix', { uptime: m.uptime })}
                       </div>
                     </td>
                     <td className="px-5 py-3.5 text-right">
@@ -845,7 +870,7 @@ export function NodesPage({
               />
               <MenuBtn
                 icon={<RotateCw className="h-3.5 w-3.5" />}
-                label="Reload (SIGUSR1)"
+                label={t('nodes.reloadSigusr1')}
                 onClick={async () => {
                   const target = activeMenuNode;
                   closeRowMenu();

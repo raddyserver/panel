@@ -52,6 +52,7 @@ pub struct NodeRow {
     pub last_error: Option<String>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub last_metrics: Option<Value>,
+    pub cert_sha256: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -122,8 +123,10 @@ pub struct UpdateNodeReq {
     pub region: Option<String>,
     pub tags: Option<Vec<String>>,
     pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub template_id: Option<Option<Uuid>>,
     pub format: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub override_body: Option<Option<String>>,
     pub vars: Option<Value>,
     pub file_ids: Option<Vec<Uuid>>,
@@ -162,6 +165,18 @@ pub struct UpsertFileReq {
     pub is_secret: bool,
 }
 
+#[derive(Debug, Deserialize)]
+pub struct UpdateFileReq {
+    pub name: String,
+    pub rel_path: String,
+    #[serde(default = "default_file_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub is_secret: bool,
+}
+
 #[derive(Debug, Clone, Serialize, FromRow)]
 pub struct AcmeProviderRow {
     pub id: Uuid,
@@ -194,6 +209,30 @@ pub struct CertificateRow {
     pub cert_pem: Option<String>,
     #[serde(skip_serializing)]
     pub key_pem_enc: Option<String>,
+    pub sha256: Option<String>,
+    pub issuer: Option<String>,
+    pub serial: Option<String>,
+    pub not_before: Option<DateTime<Utc>>,
+    pub not_after: Option<DateTime<Utc>>,
+    pub last_error: Option<String>,
+    pub last_issued_at: Option<DateTime<Utc>>,
+    pub last_attempt_at: Option<DateTime<Utc>>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct CertificateSummaryRow {
+    pub id: Uuid,
+    pub name: String,
+    pub domains: Vec<String>,
+    pub provider_id: Option<Uuid>,
+    pub environment: String,
+    pub auto_renew: bool,
+    pub renew_before_days: i32,
+    pub status: String,
+    pub issue_step: Option<String>,
+    pub has_cert: bool,
     pub sha256: Option<String>,
     pub issuer: Option<String>,
     pub serial: Option<String>,
@@ -258,11 +297,22 @@ pub struct CreateCertificateReq {
 pub struct UpdateCertificateReq {
     pub name: Option<String>,
     pub domains: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
     pub provider_id: Option<Option<Uuid>>,
     pub environment: Option<String>,
     pub auto_renew: Option<bool>,
     pub renew_before_days: Option<i32>,
     pub node_ids: Option<Vec<Uuid>>,
+}
+
+/// Deserializes a JSON field into `Option<Option<T>>` so omitted fields become `None`,
+/// explicit `null` becomes `Some(None)`, and present values become `Some(Some(T))`.
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 fn default_agent_port() -> i32 {

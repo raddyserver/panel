@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { api } from '../api';
+import { useEffect, useState } from 'react';
+import { api, isRateLimitError } from '../api';
 import { btnPrimaryCls, inputCls } from '../components/ui';
 import { useI18n } from '../i18n';
 
@@ -16,9 +16,19 @@ export function AuthScreen({
   const [username, setUsername] = useState('admin');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [cooldownSecs, setCooldownSecs] = useState(0);
+
+  useEffect(() => {
+    if (cooldownSecs <= 0) return;
+    const id = window.setInterval(() => {
+      setCooldownSecs((prev) => (prev <= 1 ? 0 : prev - 1));
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [cooldownSecs]);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (cooldownSecs > 0) return;
     setBusy(true);
     try {
       if (needsSetup) {
@@ -26,9 +36,16 @@ export function AuthScreen({
       } else {
         await api.login(username, password);
       }
+      setCooldownSecs(0);
       onSuccess();
     } catch (err) {
-      notify('err', (err as Error).message);
+      if (isRateLimitError(err)) {
+        const secs = err.retryAfter && err.retryAfter > 0 ? err.retryAfter : 30;
+        setCooldownSecs(secs);
+        notify('err', t('auth.rateLimited', { secs }));
+      } else {
+        notify('err', (err as Error).message);
+      }
     } finally {
       setBusy(false);
     }
@@ -80,12 +97,23 @@ export function AuthScreen({
           </div>
         </div>
 
-        <button disabled={busy} className={`${btnPrimaryCls} !h-10 w-full`}>
+        {cooldownSecs > 0 && (
+          <div
+            role="alert"
+            className="rounded-xl border border-amber-400/25 bg-amber-500/[0.08] px-3 py-2 text-xs text-amber-200 tabular-nums"
+          >
+            {t('auth.rateLimited', { secs: cooldownSecs })}
+          </div>
+        )}
+
+        <button disabled={busy || cooldownSecs > 0} className={`${btnPrimaryCls} !h-10 w-full`}>
           {busy
             ? t('auth.signingIn')
-            : needsSetup
-              ? t('auth.createAccount')
-              : t('auth.signIn')}
+            : cooldownSecs > 0
+              ? t('auth.retryIn', { secs: cooldownSecs })
+              : needsSetup
+                ? t('auth.createAccount')
+                : t('auth.signIn')}
         </button>
       </form>
     </div>

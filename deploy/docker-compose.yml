@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: raddy
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me-in-env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
       POSTGRES_DB: raddy_panel
     volumes:
       - pgdata:/var/lib/postgresql/data
@@ -26,9 +26,11 @@ services:
       - "127.0.0.1:3000:3000"
     environment:
       PANEL_LISTEN: 0.0.0.0:3000
-      DATABASE_URL: postgres://raddy:${POSTGRES_PASSWORD:-change-me-in-env}@postgres:5432/raddy_panel
-      JWT_SECRET: ${JWT_SECRET:-replace-with-32-byte-random-hex}
+      DATABASE_URL: postgres://raddy:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}@postgres:5432/raddy_panel
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be set}
+      PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      LOGIN_RATE_LIMIT_PER_MIN: ${LOGIN_RATE_LIMIT_PER_MIN:-30}
       POLL_INTERVAL_SECS: 10
       METRICS_RETENTION_DAYS: 14
 

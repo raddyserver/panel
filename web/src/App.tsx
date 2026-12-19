@@ -23,14 +23,23 @@ import { HomePage } from './pages/HomePage';
 import { NodesPage } from './pages/NodesPage';
 import { ProfilesPage } from './pages/ProfilesPage';
 
-function parseHash(): { route: NavRoute; profileId: string | null } {
-  const raw = window.location.hash.replace(/^#\/?/, '');
-  const [seg, id] = raw.split('/');
+function parseRouteSegments(raw: string): { route: NavRoute; profileId: string | null } | null {
+  const cleaned = raw.replace(/^#?\/+/, '').replace(/\/+$/, '');
+  if (!cleaned) return null;
+  const [seg, id] = cleaned.split('/');
   if (seg === 'home') return { route: 'home', profileId: null };
   if (seg === 'nodes') return { route: 'nodes', profileId: null };
   if (seg === 'profiles') return { route: 'profiles', profileId: id || null };
   if (seg === 'files') return { route: 'files', profileId: null };
   if (seg === 'certs') return { route: 'certs', profileId: null };
+  return null;
+}
+
+function parseHash(): { route: NavRoute; profileId: string | null } {
+  const fromHash = parseRouteSegments(window.location.hash);
+  if (fromHash) return fromHash;
+  const fromPath = parseRouteSegments(window.location.pathname);
+  if (fromPath) return fromPath;
   return { route: IS_DEMO_MODE ? 'home' : 'nodes', profileId: null };
 }
 
@@ -64,7 +73,9 @@ export default function App() {
   const [certificates, setCertificates] = useState<CertificateRow[]>([]);
   const [acmeProviders, setAcmeProviders] = useState<AcmeProviderRow[]>([]);
   const hasIssuingCertRef = useRef(false);
-  hasIssuingCertRef.current = certificates.some((c) => c.status === 'issuing');
+  useEffect(() => {
+    hasIssuingCertRef.current = certificates.some((c) => c.status === 'issuing');
+  }, [certificates]);
   const [liveTick, setLiveTick] = useState(0);
   const liveInFlightRef = useRef(false);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
@@ -183,7 +194,7 @@ export default function App() {
   useEffect(() => {
     if (auth?.authenticated) {
       void refreshAll();
-      const id = setInterval(() => void refreshLive(), 2000);
+      const id = setInterval(() => void refreshLive(), 5000);
       const onVisibility = () => {
         if (!document.hidden) void refreshLive();
       };

@@ -1,4 +1,7 @@
+use std::borrow::Cow;
+
 use axum::{
+    body::Bytes,
     http::{StatusCode, Uri, header},
     response::{IntoResponse, Response},
 };
@@ -6,6 +9,8 @@ use rust_embed::Embed;
 
 #[derive(Embed)]
 #[folder = "web/dist"]
+#[exclude = ".DS_Store"]
+#[exclude = "*.DS_Store"]
 struct WebAssets;
 
 pub async fn serve_spa(uri: Uri) -> Response {
@@ -13,23 +18,33 @@ pub async fn serve_spa(uri: Uri) -> Response {
     let requested = if path.is_empty() { "index.html" } else { path };
 
     if let Some(asset) = WebAssets::get(requested) {
-        return asset_response(requested, asset.data.into_owned());
+        return asset_response(requested, cow_to_bytes(asset.data));
     }
-    // SPA client-side route fallback (never hijack /api/*)
-    if !requested.starts_with("api/")
+    // SPA client-side route fallback (never hijack /api or /api/*)
+    if requested != "api"
+        && !requested.starts_with("api/")
         && let Some(index) = WebAssets::get("index.html")
     {
-        return asset_response("index.html", index.data.into_owned());
+        return asset_response("index.html", cow_to_bytes(index.data));
     }
     StatusCode::NOT_FOUND.into_response()
 }
 
-fn asset_response(path: &str, data: Vec<u8>) -> Response {
+fn cow_to_bytes(data: Cow<'static, [u8]>) -> Bytes {
+    match data {
+        Cow::Borrowed(slice) => Bytes::from_static(slice),
+        Cow::Owned(vec) => Bytes::from(vec),
+    }
+}
+
+fn asset_response(path: &str, data: Bytes) -> Response {
     let mime = mime_guess::from_path(path).first_or_octet_stream();
     let cache = if path == "index.html" {
         "no-cache"
-    } else {
+    } else if path.starts_with("assets/") {
         "public, max-age=31536000, immutable"
+    } else {
+        "public, max-age=3600"
     };
     (
         StatusCode::OK,

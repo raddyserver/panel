@@ -477,6 +477,38 @@ const ru = {
   'home.axisMinAgo': '-{n}м',
   'home.axisSecAgo': '-{n}с',
   'createNode.setupTitle': 'Установка',
+  'common.clearSearch': 'Очистить поиск',
+  'auth.rateLimited': 'Слишком много попыток входа. Повторите через {secs}с.',
+  'auth.retryIn': 'Повторить через {secs}с',
+  'files.pathRequiredErr': 'Укажите путь к файлу',
+  'files.secretHiddenNotice':
+    'Содержимое секрета скрыто — оставьте поле пустым, чтобы сохранить только путь/права, или введите новое содержимое для замены.',
+  'nodes.waitShort': '{count} ож.',
+  'nodes.connsShort': '{count} соед.',
+  'nodes.upPrefix': 'аптайм {uptime}',
+  'nodes.reloadSigusr1': 'Reload (SIGUSR1)',
+  'editNode.validate': 'Проверить',
+  'editNode.reload': 'Reload',
+  'editNode.deploy': 'Деплой',
+  'editNode.load': 'нагрузка',
+  'editNode.tabHistory': 'История',
+  'editNode.customFormat': 'Формат конфига',
+  'editNode.liveConfigTitle': 'Активный конфиг на ноде',
+  'editNode.liveConfigMissing': 'Файл конфига отсутствует на ноде',
+  'editNode.liveConfigRefresh': 'Обновить',
+  'editNode.revisionsTitle': 'История ревизий',
+  'editNode.revisionsEmpty': 'Ревизий пока нет — выполните первый деплой.',
+  'editNode.rollbackBtn': 'Откатить',
+  'editNode.rollbackConfirmTitle': 'Откатить «{name}» к ревизии #{rev}?',
+  'editNode.rollbackConfirmDesc':
+    'Агент проверит конфиг ревизии #{rev} через raddy validate и перезагрузит Raddy без обрыва туннелей.',
+  'editNode.rollbackOkToast': 'Откат выполнен (ревизия #{rev})',
+  'editNode.rollbackErrToast': 'Ошибка отката ({reason})',
+  'editNode.viewConfig': 'Показать',
+  'editNode.hideConfig': 'Скрыть',
+  'certs.colDomains': 'Домены',
+  'certs.addDomainPlaceholder': 'Добавить домен...',
+  'certs.noProviderOption': 'Не выбран',
 } as const;
 
 export type TranslationKey = keyof typeof ru;
@@ -954,12 +986,49 @@ const en: Record<TranslationKey, string> = {
   'home.axisMinAgo': '-{n}m',
   'home.axisSecAgo': '-{n}s',
   'createNode.setupTitle': 'Setup',
+  'common.clearSearch': 'Clear search',
+  'auth.rateLimited': 'Too many login attempts. Please wait {secs}s before retrying.',
+  'auth.retryIn': 'Retry in {secs}s',
+  'files.pathRequiredErr': 'Path is required',
+  'files.secretHiddenNotice':
+    'Secret file content is hidden — leave blank to save path/mode changes only, or enter new content to replace.',
+  'nodes.waitShort': '{count} wait',
+  'nodes.connsShort': '{count} conns',
+  'nodes.upPrefix': 'up {uptime}',
+  'nodes.reloadSigusr1': 'Reload (SIGUSR1)',
+  'editNode.validate': 'Validate',
+  'editNode.reload': 'Reload',
+  'editNode.deploy': 'Deploy',
+  'editNode.load': 'load',
+  'editNode.tabHistory': 'History',
+  'editNode.customFormat': 'Config format',
+  'editNode.liveConfigTitle': 'Live config on node',
+  'editNode.liveConfigMissing': 'Config file does not exist on node',
+  'editNode.liveConfigRefresh': 'Refresh',
+  'editNode.revisionsTitle': 'Config revisions',
+  'editNode.revisionsEmpty': 'No revisions yet — deploy once to record history.',
+  'editNode.rollbackBtn': 'Rollback',
+  'editNode.rollbackConfirmTitle': 'Roll back "{name}" to revision #{rev}?',
+  'editNode.rollbackConfirmDesc':
+    'The agent will validate revision #{rev} with raddy validate and reload without dropping tunnels.',
+  'editNode.rollbackOkToast': 'Rolled back cleanly (revision #{rev})',
+  'editNode.rollbackErrToast': 'Rollback failed ({reason})',
+  'editNode.viewConfig': 'View',
+  'editNode.hideConfig': 'Hide',
+  'certs.colDomains': 'Domains',
+  'certs.addDomainPlaceholder': 'Add domain...',
+  'certs.noProviderOption': 'None',
 };
 
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };
 
 function detectInitialLocale(): Locale {
-  // Temporarily locked to English while UI design is finalized; Russian dictionary remains ready.
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved === 'ru' || saved === 'en') return saved;
+  } catch {
+    // ignore storage errors
+  }
   return 'en';
 }
 

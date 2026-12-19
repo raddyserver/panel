@@ -21,9 +21,17 @@ pub struct PanelConfig {
     #[arg(long, env = "JWT_SECRET")]
     pub jwt_secret: Option<String>,
 
+    /// Optional external master key for encrypting secrets at rest in PostgreSQL.
+    #[arg(long, env = "PANEL_MASTER_KEY")]
+    pub panel_master_key: Option<String>,
+
     /// Set true when serving behind HTTPS so session cookies include the `Secure` attribute.
     #[arg(long, env = "COOKIE_SECURE", default_value_t = false)]
     pub cookie_secure: bool,
+
+    /// Per-IP login rate limit (requests per minute on POST /api/v1/auth/login; 0 disables).
+    #[arg(long, env = "LOGIN_RATE_LIMIT_PER_MIN", default_value_t = 30)]
+    pub login_rate_limit_per_min: u32,
 
     /// Optional bootstrap admin username created automatically if no admins exist.
     #[arg(long, env = "ADMIN_USERNAME")]

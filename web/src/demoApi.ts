@@ -744,8 +744,31 @@ header {
     }, steps.length * 950 + 400);
   }
 
+  const SECRET_MASK = '•••••••• (secret — write-only)';
+  const secretContents = new Map<string, string>();
+  const maskFileRow = (f: ManagedFileRow): ManagedFileRow => ({
+    ...f,
+    content: f.is_secret ? SECRET_MASK : f.content,
+  });
+
   const audit: AuditRow[] = [];
-  const revisions: RevisionRow[] = [];
+  const revisions: RevisionRow[] = nodes.map((n) => {
+    const tpl = templates.find((t) => t.id === n.template_id);
+    const rendered = n.override_body || tpl?.body || '';
+    return {
+      id: uid(),
+      node_id: n.id,
+      revision_num: 1,
+      format: tpl?.format ?? n.format,
+      rendered_content: rendered,
+      sha256: n.active_config_sha256 ?? fakeSha(rendered),
+      status: 'applied',
+      error_output: null,
+      created_by: 'demo',
+      created_at: n.updated_at,
+      applied_at: n.updated_at,
+    };
+  });
 
   return {
     authStatus: async () => ({
@@ -770,13 +793,18 @@ header {
       let bytesIn = 0;
       let bytesOut = 0;
       for (const n of nodes) {
-        if (n.status !== 'online') continue;
+        if (n.status !== 'online' && n.status !== 'degraded') continue;
         const r = n.last_metrics?.raddy;
         activeConnections +=
-          (r?.active_connections?.http ?? 0) + (r?.active_connections?.https ?? 0);
+          (r?.active_connections?.http ?? 0) +
+          (r?.active_connections?.https ?? 0) +
+          (r?.active_connections?.stream ?? 0) +
+          (r?.active_connections?.websocket ?? 0);
         poolStreams += r?.pool?.active_streams ?? 0;
-        bpsIn += r?.stream?.bytes_in_per_sec ?? 0;
-        bpsOut += r?.stream?.bytes_out_per_sec ?? 0;
+        if (n.status === 'online') {
+          bpsIn += r?.stream?.bytes_in_per_sec ?? 0;
+          bpsOut += r?.stream?.bytes_out_per_sec ?? 0;
+        }
         bytesIn += r?.stream?.bytes_in ?? 0;
         bytesOut += r?.stream?.bytes_out ?? 0;
       }
@@ -801,7 +829,8 @@ header {
     },
     audit: async () => audit,
 
-    listNodes: async () => nodes.map((n) => ({ ...n })),
+    listNodes: async () =>
+      nodes.map(({ file_ids: _f, cert_ids: _c, ...rest }) => ({ ...rest })),
     getNode: async (id) => {
       const found = nodes.find((n) => n.id === id);
       if (!found) throw new Error('Node not found');
@@ -865,7 +894,7 @@ header {
       return {
         node: { ...node },
         node_cert: 'DEMO_NODE_CERT_BASE64',
-        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:${port}\nRADDY_CONFIG=/etc/raddy/Raddyfile\nNODE_CERT=eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInNlcnZlcl9jZXJ0X3BlbSI6IkRFTU9fU0VSVkVSX0NFUlQifQ==`,
+        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:${port}\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nNODE_CERT=eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInNlcnZlcl9jZXJ0X3BlbSI6IkRFTU9fU0VSVkVSX0NFUlQifQ==`,
       };
     },
     updateNode: async (id, payload) => {
@@ -877,6 +906,7 @@ header {
       if (payload.agent_port !== undefined) node.agent_port = Number(payload.agent_port);
       if (payload.region !== undefined) node.region = String(payload.region);
       if (payload.template_id !== undefined) node.template_id = (payload.template_id as string | null);
+      if (payload.format === 'caddyfile' || payload.format === 'json') node.format = payload.format;
       if (payload.override_body !== undefined) node.override_body = (payload.override_body as string | null);
       if (payload.vars !== undefined) node.vars = payload.vars as Record<string, unknown>;
       if (payload.file_ids !== undefined) node.file_ids = payload.file_ids as string[];
@@ -916,7 +946,7 @@ header {
       await wait(220);
       return {
         node_cert: 'DEMO_ROTATED_CERT',
-        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:2222\nRADDY_CONFIG=/etc/raddy/Raddyfile\nNODE_CERT=eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9`,
+        agent_env_snippet: `AGENT_LISTEN=0.0.0.0:2222\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nNODE_CERT=eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9`,
       };
     },
     pollNode: async (id) => {
@@ -925,7 +955,7 @@ header {
       if (!node) throw new Error('Node not found');
       return { ...node };
     },
-    nodeMetrics: async (id) => [...(historyMap.get(id) ?? [])],
+    nodeMetrics: async (id, _minutes = 60, _signal?: AbortSignal) => [...(historyMap.get(id) ?? [])],
     renderNode: async (id) => {
       const node = nodes.find((n) => n.id === id);
       const tpl = templates.find((t) => t.id === node?.template_id);
@@ -969,24 +999,42 @@ header {
     deployNode: async (id) => {
       await wait(420);
       const node = nodes.find((n) => n.id === id);
+      const tpl = templates.find((t) => t.id === node?.template_id);
+      const rendered = node?.override_body || tpl?.body || '';
       const sha = fakeSha(`${id}:${Date.now()}`);
+      const nextRevNum =
+        revisions.filter((r) => r.node_id === id).reduce((max, r) => Math.max(max, r.revision_num), 0) + 1;
+      const now = new Date().toISOString();
       if (node) {
         node.active_config_sha256 = sha;
         node.last_deployed_sha256 = sha;
         node.last_error = null;
+        revisions.unshift({
+          id: uid(),
+          node_id: id,
+          revision_num: nextRevNum,
+          format: tpl?.format ?? node.format,
+          rendered_content: rendered,
+          sha256: sha,
+          status: 'applied',
+          error_output: null,
+          created_by: 'demo',
+          created_at: now,
+          applied_at: now,
+        });
       }
       for (const c of certificates) {
         const st = c.node_states.find((s) => s.node_id === id);
         if (st && c.sha256) {
           st.synced = true;
           st.last_pushed_sha256 = c.sha256;
-          st.last_pushed_at = new Date().toISOString();
+          st.last_pushed_at = now;
           st.last_push_error = null;
         }
       }
       return {
         ok: true,
-        revision_num: 12,
+        revision_num: nextRevNum,
         result: {
           ok: true,
           stage: 'reload',
@@ -1003,21 +1051,50 @@ header {
       await wait(220);
       return { ok: true, raddy_healthy: true, error: null };
     },
-    revisions: async () => revisions,
-    rollback: async () => ({
-      ok: true,
-      revision_num: 11,
-      result: {
+    revisions: async (id) => revisions.filter((r) => r.node_id === id),
+    rollback: async (nodeId, revId) => {
+      await wait(320);
+      const targetRev = revisions.find((r) => r.id === revId && r.node_id === nodeId);
+      const node = nodes.find((n) => n.id === nodeId);
+      const nextRevNum =
+        revisions.filter((r) => r.node_id === nodeId).reduce((max, r) => Math.max(max, r.revision_num), 0) +
+        1;
+      const sha = targetRev?.sha256 ?? fakeSha(`rollback:${Date.now()}`);
+      const now = new Date().toISOString();
+      if (node) {
+        node.active_config_sha256 = sha;
+        node.last_deployed_sha256 = sha;
+      }
+      if (targetRev) {
+        revisions.unshift({
+          id: uid(),
+          node_id: nodeId,
+          revision_num: nextRevNum,
+          format: targetRev.format,
+          rendered_content: targetRev.rendered_content,
+          sha256: sha,
+          status: 'applied',
+          error_output: null,
+          created_by: 'demo',
+          created_at: now,
+          applied_at: now,
+        });
+      }
+      return {
         ok: true,
-        stage: 'reload',
-        dry_run: false,
-        rolled_back: false,
-        active_config_sha256: fakeSha('rollback'),
-        stdout: 'rolled back cleanly',
-        stderr: '',
-        error: null,
-      },
-    }),
+        revision_num: nextRevNum,
+        result: {
+          ok: true,
+          stage: 'reload',
+          dry_run: false,
+          rolled_back: false,
+          active_config_sha256: sha,
+          stdout: 'rolled back cleanly',
+          stderr: '',
+          error: null,
+        },
+      };
+    },
 
     listTemplates: async () => templates.map((t) => ({ ...t })),
     createTemplate: async (payload) => {
@@ -1067,8 +1144,15 @@ header {
         }
       }
       if (format === 'json') {
+        const renderedJson = body.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_full, k: string) => {
+          if (k in default_vars) return String(default_vars[k]);
+          if (k === 'node.name') return 'demo-node';
+          if (k === 'node.host') return '127.0.0.1';
+          if (k === 'node.region') return 'DE';
+          return '0';
+        });
         try {
-          JSON.parse(body);
+          JSON.parse(renderedJson);
           return {
             ok: true,
             unresolved_vars: unresolved,
@@ -1114,41 +1198,58 @@ header {
       };
     },
 
-    listFiles: async () => files.map((f) => ({ ...f })),
+    listFiles: async () => files.map(maskFileRow),
     createFile: async (payload) => {
       await wait(160);
       const content = String(payload.content ?? '');
+      const id = uid();
+      const isSecret = Boolean(payload.is_secret);
+      if (isSecret) secretContents.set(id, content);
       const f: ManagedFileRow = {
-        id: uid(),
+        id,
         name: String(payload.name ?? 'file.txt'),
         rel_path: String(payload.rel_path ?? 'file.txt'),
         kind: (payload.kind as ManagedFileRow['kind']) ?? 'cidr_list',
-        content: payload.is_secret ? '' : content,
-        is_secret: Boolean(payload.is_secret),
+        content,
+        is_secret: isSecret,
         sha256: fakeSha(content),
         updated_at: new Date().toISOString(),
       };
       files = [f, ...files];
-      return { ...f };
+      return maskFileRow(f);
     },
     updateFile: async (id, payload) => {
       await wait(160);
       const f = files.find((x) => x.id === id);
       if (!f) throw new Error('File not found');
+      if (payload.content === SECRET_MASK) {
+        throw new Error('Refusing to overwrite file with masked secret placeholder');
+      }
       if (payload.name !== undefined) f.name = String(payload.name);
       if (payload.rel_path !== undefined) f.rel_path = String(payload.rel_path);
       if (payload.kind !== undefined) f.kind = payload.kind as ManagedFileRow['kind'];
+      const prevSecret = f.is_secret;
       if (payload.is_secret !== undefined) f.is_secret = Boolean(payload.is_secret);
-      if (payload.content !== undefined && String(payload.content).length > 0) {
-        f.content = f.is_secret ? '' : String(payload.content);
-        f.sha256 = fakeSha(String(payload.content));
+      if (payload.content !== undefined && payload.content !== null) {
+        const nextContent = String(payload.content);
+        f.content = nextContent;
+        f.sha256 = fakeSha(nextContent);
+        if (f.is_secret) secretContents.set(id, nextContent);
+        else secretContents.delete(id);
+      } else if (prevSecret && !f.is_secret) {
+        const restored = secretContents.get(id);
+        if (restored !== undefined) f.content = restored;
+        secretContents.delete(id);
+      } else if (!prevSecret && f.is_secret) {
+        secretContents.set(id, f.content);
       }
       f.updated_at = new Date().toISOString();
-      return { ...f };
+      return maskFileRow(f);
     },
     deleteFile: async (id) => {
       await wait(140);
       files = files.filter((x) => x.id !== id);
+      secretContents.delete(id);
       return { ok: true };
     },
 

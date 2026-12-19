@@ -3,10 +3,20 @@ use std::{sync::Arc, time::Duration};
 use chrono::{DateTime, Utc};
 use futures_util::stream::{self, StreamExt};
 use serde_json::Value;
+use tokio::time::MissedTickBehavior;
 use tracing::{debug, warn};
 use uuid::Uuid;
 
 use crate::AppState;
+
+type PollNodeRow = (
+    Uuid,
+    String,
+    i32,
+    Option<String>,
+    Option<DateTime<Utc>>,
+    Option<Value>,
+);
 
 /// Periodically polls enabled nodes over mTLS (`GET /v1/metrics`), persists snapshots to
 /// PostgreSQL `node_metrics`, updates live node status, and prunes expired metric history.
@@ -15,30 +25,46 @@ pub fn spawn_poller(state: Arc<AppState>) {
         let interval_secs = state.config.poll_interval_secs.max(2);
         let history_every = (10 / interval_secs).max(1);
         let mut tick = tokio::time::interval(Duration::from_secs(interval_secs));
+        tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut tick_counter: u64 = 0;
 
         loop {
             tick.tick().await;
             let record_history = tick_counter.is_multiple_of(history_every);
-            let nodes: Vec<(Uuid, String, i32)> =
-                match sqlx::query_as("SELECT id, host, agent_port FROM nodes WHERE enabled = TRUE")
-                    .fetch_all(&state.db)
-                    .await
-                {
-                    Ok(rows) => rows,
-                    Err(err) => {
-                        warn!(%err, "poller failed to query enabled nodes");
-                        continue;
-                    }
-                };
+            let nodes: Vec<PollNodeRow> = match sqlx::query_as(
+                "SELECT id, host, agent_port, cert_sha256, last_seen_at, last_metrics
+                 FROM nodes
+                 WHERE enabled = TRUE",
+            )
+            .fetch_all(&state.db)
+            .await
+            {
+                Ok(rows) => rows,
+                Err(err) => {
+                    warn!(%err, "poller failed to query enabled nodes");
+                    continue;
+                }
+            };
 
             stream::iter(nodes)
-                .for_each_concurrent(16, |(id, host, port)| {
-                    let state = state.clone();
-                    async move {
-                        poll_one_node_inner(&state, id, &host, port, record_history).await;
-                    }
-                })
+                .for_each_concurrent(
+                    12,
+                    |(id, host, port, cert_sha256, last_seen_at, last_metrics)| {
+                        let state = state.clone();
+                        async move {
+                            poll_one_node_inner(
+                                &state,
+                                id,
+                                &host,
+                                port,
+                                cert_sha256.as_deref(),
+                                Some((last_seen_at, last_metrics)),
+                                record_history,
+                            )
+                            .await;
+                        }
+                    },
+                )
                 .await;
 
             tick_counter = tick_counter.wrapping_add(1);
@@ -58,8 +84,15 @@ pub fn spawn_poller(state: Arc<AppState>) {
     });
 }
 
-pub async fn poll_one_node(state: &AppState, node_id: Uuid, host: &str, port: i32) {
-    poll_one_node_inner(state, node_id, host, port, true).await;
+pub async fn poll_one_node(
+    state: &AppState,
+    node_id: Uuid,
+    host: &str,
+    port: i32,
+    cert_sha256: Option<&str>,
+    prev: Option<(Option<DateTime<Utc>>, Option<Value>)>,
+) {
+    poll_one_node_inner(state, node_id, host, port, cert_sha256, prev, true).await;
 }
 
 async fn poll_one_node_inner(
@@ -67,17 +100,11 @@ async fn poll_one_node_inner(
     node_id: Uuid,
     host: &str,
     port: i32,
+    cert_sha256: Option<&str>,
+    prev: Option<(Option<DateTime<Utc>>, Option<Value>)>,
     record_history: bool,
 ) {
-    let prev: Option<(Option<DateTime<Utc>>, Option<Value>)> =
-        sqlx::query_as("SELECT last_seen_at, last_metrics FROM nodes WHERE id = $1")
-            .bind(node_id)
-            .fetch_optional(&state.db)
-            .await
-            .ok()
-            .flatten();
-
-    match state.agent.metrics(host, port).await {
+    match state.agent.metrics(host, port, cert_sha256).await {
         Ok(metrics) => {
             let status = if metrics.raddy_healthy {
                 "online"
@@ -161,8 +188,14 @@ fn inject_stream_rates(
         return;
     };
 
-    let cur_in = cur_stream.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
-    let cur_out = cur_stream.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
+    let cur_in = cur_stream
+        .get("bytes_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let cur_out = cur_stream
+        .get("bytes_out")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
 
     let mut bps_in = 0u64;
     let mut bps_out = 0u64;
@@ -171,9 +204,15 @@ fn inject_stream_rates(
         && let Some(prev_stream) = prev_metrics.get("raddy").and_then(|r| r.get("stream"))
     {
         let elapsed_secs = (now - prev_ts).num_milliseconds() as f64 / 1000.0;
-        if elapsed_secs >= 0.5 && elapsed_secs <= 300.0 {
-            let prev_in = prev_stream.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
-            let prev_out = prev_stream.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
+        if (0.5..=300.0).contains(&elapsed_secs) {
+            let prev_in = prev_stream
+                .get("bytes_in")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let prev_out = prev_stream
+                .get("bytes_out")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
             if cur_in >= prev_in {
                 bps_in = ((cur_in - prev_in) as f64 / elapsed_secs).round() as u64;
             }

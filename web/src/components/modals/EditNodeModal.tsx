@@ -5,11 +5,13 @@ import {
   Copy,
   ExternalLink,
   FileCode2,
+  History,
   KeyRound,
   Loader2,
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   RotateCw,
   Save,
   Server,
@@ -26,6 +28,7 @@ import {
   type DeployResult,
   type ManagedFileRow,
   type NodeRow,
+  type RevisionRow,
   type TemplateRow,
 } from '../../api';
 import { CodeEditor } from '../CodeEditor';
@@ -46,13 +49,23 @@ import {
   btnGhostCls,
   btnPrimaryCls,
   copyText,
+  formatRelativeTime,
   formatUptime,
   inputCls,
   regionFlag,
   type ConfirmOptions,
 } from '../ui';
 
-export type NodeDrawerTab = 'overview' | 'config';
+export type NodeDrawerTab = 'overview' | 'config' | 'history';
+
+const DRAWER_SPARK_LEN = 14;
+
+function padDrawerSeries(values: number[]): number[] {
+  if (values.length === 0) return [];
+  if (values.length >= DRAWER_SPARK_LEN) return values.slice(-DRAWER_SPARK_LEN);
+  const first = values[0];
+  return [...Array<number>(DRAWER_SPARK_LEN - values.length).fill(first), ...values];
+}
 
 function flattenVars(
   obj: unknown,
@@ -125,17 +138,20 @@ export function EditNodeModal({
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const { locale, t } = useI18n();
-  const lastNodeRef = useRef<NodeRow | null>(null);
-  if (node) lastNodeRef.current = node;
-  const activeNode = node ?? lastNodeRef.current;
+  const [cachedNode, setCachedNode] = useState<NodeRow | null>(node);
+  useEffect(() => {
+    if (node) setCachedNode(node);
+  }, [node]);
+  const activeNode = node ?? cachedNode;
 
   const [tab, setTab] = useState<NodeDrawerTab>(initialTab);
 
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
-  const [port, setPort] = useState(2222);
+  const [portInput, setPortInput] = useState('2222');
   const [region, setRegion] = useState('');
   const [templateId, setTemplateId] = useState('');
+  const [customFormat, setCustomFormat] = useState<'caddyfile' | 'json'>('caddyfile');
   const [overrideBody, setOverrideBody] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
@@ -147,20 +163,52 @@ export function EditNodeModal({
   const [memSeries, setMemSeries] = useState<number[]>([]);
   const lastSparkSeenRef = useRef<string>('');
   const secondaryReqIdRef = useRef(0);
-  const currentNodeIdRef = useRef<string | null>(null);
-  currentNodeIdRef.current = node?.id ?? null;
+  const secondaryAbortRef = useRef<AbortController | null>(null);
+  const currentNodeIdRef = useRef<string | null>(node?.id ?? null);
+  const filesTouchedRef = useRef(false);
+  const certsTouchedRef = useRef(false);
+  const copiedAddrTimerRef = useRef<number | null>(null);
+  const copiedAttachmentTimerRef = useRef<number | null>(null);
+
+  const [revisions, setRevisions] = useState<RevisionRow[]>([]);
+  const [revisionsLoading, setRevisionsLoading] = useState(false);
+  const [expandedRevId, setExpandedRevId] = useState<string | null>(null);
+  const [liveConfig, setLiveConfig] = useState<{
+    path: string;
+    exists: boolean;
+    content: string;
+    sha256: string | null;
+  } | null>(null);
+  const [liveConfigLoading, setLiveConfigLoading] = useState(false);
+  const [liveConfigError, setLiveConfigError] = useState<string | null>(null);
+  const [liveConfigExpanded, setLiveConfigExpanded] = useState(false);
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
   const [rotatedEnv, setRotatedEnv] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
+  useEffect(() => {
+    currentNodeIdRef.current = node?.id ?? null;
+  }, [node?.id]);
+
+  useEffect(() => {
+    return () => {
+      secondaryAbortRef.current?.abort();
+      if (copiedAddrTimerRef.current !== null) window.clearTimeout(copiedAddrTimerRef.current);
+      if (copiedAttachmentTimerRef.current !== null) {
+        window.clearTimeout(copiedAttachmentTimerRef.current);
+      }
+    };
+  }, []);
+
   const makeSig = (
     n: string,
     h: string,
-    p: number,
+    p: string,
     r: string,
-    t: string,
+    tId: string,
+    fmt: 'caddyfile' | 'json',
     ov: string,
     v: Array<{ key: string; value: string }>,
     f: string[],
@@ -169,10 +217,11 @@ export function EditNodeModal({
     JSON.stringify({
       n: n.trim(),
       h: h.trim(),
-      p: Number(p),
+      p: p.trim(),
       r: r.trim(),
-      t,
-      ov: t ? '' : ov.trim(),
+      t: tId,
+      fmt: tId ? '' : fmt,
+      ov: tId ? '' : ov.trim(),
       v: v
         .filter((x) => x.key.trim())
         .map((x) => [x.key.trim(), x.value] as const)
@@ -186,9 +235,10 @@ export function EditNodeModal({
       makeSig(
         name,
         host,
-        port,
+        portInput,
         region,
         templateId,
+        customFormat,
         overrideBody,
         varsList,
         attachedFiles,
@@ -197,9 +247,10 @@ export function EditNodeModal({
     [
       name,
       host,
-      port,
+      portInput,
       region,
       templateId,
+      customFormat,
       overrideBody,
       varsList,
       attachedFiles,
@@ -220,11 +271,15 @@ export function EditNodeModal({
     const cids = src.cert_ids ?? [];
     const hasCustomOverride = Boolean(src.override_body?.trim());
     const effectiveTemplateId = hasCustomOverride ? '' : (src.template_id ?? '');
+    const portStr = String(src.agent_port);
+    filesTouchedRef.current = false;
+    certsTouchedRef.current = false;
     setName(src.name);
     setHost(src.host);
-    setPort(src.agent_port);
+    setPortInput(portStr);
     setRegion(src.region ?? '');
     setTemplateId(effectiveTemplateId);
+    setCustomFormat(src.format);
     setOverrideBody(src.override_body ?? '');
     setVarsList(vars);
     setAttachedFiles(fids);
@@ -233,9 +288,10 @@ export function EditNodeModal({
       makeSig(
         src.name,
         src.host,
-        src.agent_port,
+        portStr,
         src.region ?? '',
         effectiveTemplateId,
+        src.format,
         src.override_body ?? '',
         vars,
         fids,
@@ -245,17 +301,26 @@ export function EditNodeModal({
   }, []);
 
   const fetchSecondaryData = useCallback(async (nodeId: string, updateFilesBaseline: boolean) => {
+    secondaryAbortRef.current?.abort();
+    const controller = new AbortController();
+    secondaryAbortRef.current = controller;
     const reqId = ++secondaryReqIdRef.current;
     const [detailRes, metricsRes] = await Promise.allSettled([
       api.getNode(nodeId),
-      api.nodeMetrics(nodeId, 60),
+      api.nodeMetrics(nodeId, 60, controller.signal),
     ]);
-    if (reqId !== secondaryReqIdRef.current || currentNodeIdRef.current !== nodeId) return;
+    if (
+      controller.signal.aborted ||
+      reqId !== secondaryReqIdRef.current ||
+      currentNodeIdRef.current !== nodeId
+    ) {
+      return;
+    }
     if (detailRes.status === 'fulfilled' && updateFilesBaseline) {
       const fids = detailRes.value.file_ids ?? [];
       const cids = detailRes.value.cert_ids ?? [];
-      setAttachedFiles(fids);
-      setAttachedCerts(cids);
+      if (!filesTouchedRef.current) setAttachedFiles(fids);
+      if (!certsTouchedRef.current) setAttachedCerts(cids);
       setBaselineSig((prev) => {
         if (!prev) return prev;
         try {
@@ -268,7 +333,7 @@ export function EditNodeModal({
     }
     if (metricsRes.status === 'fulfilled' && metricsRes.value.length >= 2) {
       const pts = metricsRes.value;
-      const step = Math.max(1, Math.floor(pts.length / 14));
+      const step = Math.max(1, Math.floor(pts.length / DRAWER_SPARK_LEN));
       const c: number[] = [];
       const m: number[] = [];
       for (let i = 0; i < pts.length; i += step) {
@@ -278,28 +343,65 @@ export function EditNodeModal({
         const pct = tot > 0 ? Math.round(((h?.memory_used_bytes ?? 0) / tot) * 100) : 0;
         m.push(pct);
       }
-      setCpuSeries(c.slice(-14));
-      setMemSeries(m.slice(-14));
+      setCpuSeries(padDrawerSeries(c));
+      setMemSeries(padDrawerSeries(m));
     } else {
       setCpuSeries([]);
       setMemSeries([]);
     }
   }, []);
 
+  const fetchHistoryData = useCallback(async (nodeId: string) => {
+    setRevisionsLoading(true);
+    setLiveConfigLoading(true);
+    setLiveConfigError(null);
+    const [revRes, liveRes] = await Promise.allSettled([
+      api.revisions(nodeId),
+      api.liveConfig(nodeId),
+    ]);
+    if (currentNodeIdRef.current !== nodeId) return;
+    if (revRes.status === 'fulfilled') {
+      setRevisions(revRes.value);
+    }
+    if (liveRes.status === 'fulfilled') {
+      setLiveConfig(liveRes.value);
+    } else {
+      setLiveConfig(null);
+      setLiveConfigError(
+        liveRes.reason instanceof Error ? liveRes.reason.message : String(liveRes.reason),
+      );
+    }
+    setRevisionsLoading(false);
+    setLiveConfigLoading(false);
+  }, []);
+
   const openedNodeId = node?.id ?? null;
 
   useEffect(() => {
-    if (!node) return;
+    if (!node) {
+      secondaryAbortRef.current?.abort();
+      return;
+    }
     setTab(initialTab);
     setActionResult(null);
     setRotatedEnv(null);
+    setRevisions([]);
+    setExpandedRevId(null);
+    setLiveConfig(null);
+    setLiveConfigError(null);
+    setLiveConfigExpanded(false);
     lastSparkSeenRef.current = node.last_seen_at ?? '';
     hydrateFromNode(node);
     void fetchSecondaryData(node.id, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [openedNodeId, initialTab]);
 
-  // Append fresh 2-second live points to drawer CPU/RAM sparklines
+  useEffect(() => {
+    if (!openedNodeId || tab !== 'history') return;
+    void fetchHistoryData(openedNodeId);
+  }, [openedNodeId, tab, fetchHistoryData]);
+
+  // Append fresh live points to drawer CPU/RAM sparklines in a fixed-length ring buffer
   useEffect(() => {
     if (!node || !node.last_seen_at) return;
     if (node.last_seen_at === lastSparkSeenRef.current) return;
@@ -309,9 +411,26 @@ export function EditNodeModal({
     const nextCpu = Math.round((hostMetrics.cpu_usage_percent ?? 0) * 10) / 10;
     const tot = hostMetrics.memory_total_bytes ?? 0;
     const nextMem = tot > 0 ? Math.round(((hostMetrics.memory_used_bytes ?? 0) / tot) * 100) : 0;
-    setCpuSeries((prev) => (prev.length >= 2 ? [...prev.slice(-13), nextCpu] : [nextCpu, nextCpu]));
-    setMemSeries((prev) => (prev.length >= 2 ? [...prev.slice(-13), nextMem] : [nextMem, nextMem]));
+    setCpuSeries((prev) =>
+      prev.length >= DRAWER_SPARK_LEN
+        ? [...prev.slice(-(DRAWER_SPARK_LEN - 1)), nextCpu]
+        : padDrawerSeries([...prev, nextCpu]),
+    );
+    setMemSeries((prev) =>
+      prev.length >= DRAWER_SPARK_LEN
+        ? [...prev.slice(-(DRAWER_SPARK_LEN - 1)), nextMem]
+        : padDrawerSeries([...prev, nextMem]),
+    );
   }, [node]);
+
+  const parsedPort = Number(portInput.trim());
+  const portValid =
+    portInput.trim().length > 0 &&
+    Number.isInteger(parsedPort) &&
+    parsedPort >= 1 &&
+    parsedPort <= 65535;
+
+  const activeProfile = templates.find((tpl) => tpl.id === templateId);
 
   const buildPayload = useCallback(() => {
     const vars: Record<string, string> = {};
@@ -321,18 +440,30 @@ export function EditNodeModal({
     return {
       name: name.trim(),
       host: host.trim(),
-      agent_port: Number(port),
+      agent_port: parsedPort,
       region: region.trim(),
       template_id: templateId || null,
+      format: activeProfile ? activeProfile.format : customFormat,
       override_body: templateId ? null : overrideBody.trim() ? overrideBody : null,
       vars,
       file_ids: attachedFiles,
       cert_ids: attachedCerts,
     };
-  }, [name, host, port, region, templateId, overrideBody, varsList, attachedFiles, attachedCerts]);
+  }, [
+    name,
+    host,
+    parsedPort,
+    region,
+    templateId,
+    activeProfile,
+    customFormat,
+    overrideBody,
+    varsList,
+    attachedFiles,
+    attachedCerts,
+  ]);
 
-  const formValid =
-    name.trim().length > 0 && host.trim().length > 0 && Number.isFinite(port) && port > 0 && port <= 65535;
+  const formValid = name.trim().length > 0 && host.trim().length > 0 && portValid;
 
   const handleSave = useCallback(
     async (alsoDeploy = false) => {
@@ -361,13 +492,28 @@ export function EditNodeModal({
         }
         await onRefresh();
         await fetchSecondaryData(activeNode.id, false);
+        if (tab === 'history') {
+          void fetchHistoryData(activeNode.id);
+        }
       } catch (e) {
         notify('err', (e as Error).message);
       } finally {
         setBusyAction(null);
       }
     },
-    [activeNode, buildPayload, currentSig, fetchSecondaryData, formValid, isDirty, notify, onRefresh, t],
+    [
+      activeNode,
+      buildPayload,
+      currentSig,
+      fetchHistoryData,
+      fetchSecondaryData,
+      formValid,
+      isDirty,
+      notify,
+      onRefresh,
+      t,
+      tab,
+    ],
   );
 
   useEffect(() => {
@@ -453,6 +599,35 @@ export function EditNodeModal({
     });
   };
 
+  const handleRollback = (rev: RevisionRow) => {
+    if (!activeNode) return;
+    onConfirm({
+      title: t('editNode.rollbackConfirmTitle', { name: activeNode.name, rev: rev.revision_num }),
+      description: t('editNode.rollbackConfirmDesc', { rev: rev.revision_num }),
+      confirmLabel: t('editNode.rollbackBtn'),
+      danger: true,
+      onConfirm: async () => {
+        setBusyAction('rollback');
+        try {
+          const res = await api.rollback(activeNode.id, rev.id);
+          setActionResult(res.result);
+          notify(
+            res.ok ? 'ok' : 'err',
+            res.ok
+              ? t('editNode.rollbackOkToast', { rev: res.revision_num })
+              : t('editNode.rollbackErrToast', {
+                  reason: res.result.rolled_back ? t('editNode.autoRollback') : res.result.stage,
+                }),
+          );
+          await onRefresh();
+          await fetchHistoryData(activeNode.id);
+        } finally {
+          setBusyAction(null);
+        }
+      },
+    });
+  };
+
   const handleDelete = () => {
     if (!activeNode) return;
     onConfirm({
@@ -499,7 +674,6 @@ export function EditNodeModal({
     (r?.active_connections?.stream ?? 0) +
     (r?.active_connections?.websocket ?? 0);
   const streams = r?.pool?.active_streams || conns;
-  const activeProfile = templates.find((t) => t.id === templateId);
   const livePreview = useMemo(
     () =>
       activeProfile
@@ -559,7 +733,13 @@ export function EditNodeModal({
               onClick={() => {
                 if (!copyText(`${activeNode.host}:${activeNode.agent_port}`)) return;
                 setCopiedAddr(true);
-                setTimeout(() => setCopiedAddr(false), 1500);
+                if (copiedAddrTimerRef.current !== null) {
+                  window.clearTimeout(copiedAddrTimerRef.current);
+                }
+                copiedAddrTimerRef.current = window.setTimeout(() => {
+                  copiedAddrTimerRef.current = null;
+                  setCopiedAddr(false);
+                }, 1500);
               }}
               title={t('editNode.copyAddr')}
               className="group inline-flex items-center gap-1 transition-colors hover:text-white"
@@ -622,6 +802,7 @@ export function EditNodeModal({
           tabs={[
             { id: 'overview', label: t('editNode.tabOverview') },
             { id: 'config', label: t('editNode.tabConfig') },
+            { id: 'history', label: t('editNode.tabHistory') },
           ]}
         />
       }
@@ -639,7 +820,7 @@ export function EditNodeModal({
               ) : (
                 <Play className="h-3.5 w-3.5 text-indigo-300" />
               )}
-              Validate
+              {t('editNode.validate')}
             </button>
             <button
               type="button"
@@ -649,7 +830,7 @@ export function EditNodeModal({
               className={`${btnGhostCls} !px-3`}
             >
               <RotateCw className={`h-3.5 w-3.5 ${busyAction === 'reload' ? 'animate-spin' : ''}`} />
-              Reload
+              {t('editNode.reload')}
             </button>
           </div>
 
@@ -678,7 +859,7 @@ export function EditNodeModal({
               ) : (
                 <Upload className="h-3.5 w-3.5" />
               )}
-              Deploy
+              {t('editNode.deploy')}
             </button>
           </div>
         </>
@@ -759,7 +940,7 @@ export function EditNodeModal({
                   </span>
                   {h?.load_avg_1m != null && (
                     <span className="text-[11px] text-[#697084]">
-                      load{' '}
+                      {t('editNode.load')}{' '}
                       <AnimatedNumber
                         value={h.load_avg_1m}
                         format={(v) => v.toFixed(2)}
@@ -899,9 +1080,11 @@ export function EditNodeModal({
                   {t('createNode.portLabel')}
                 </label>
                 <input
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="2222"
+                  value={portInput}
+                  onChange={(e) => setPortInput(e.target.value.replace(/[^\d]/g, ''))}
                   className={`${inputCls} tabular-nums`}
                 />
               </div>
@@ -1006,11 +1189,12 @@ export function EditNodeModal({
                     >
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          certsTouchedRef.current = true;
                           setAttachedCerts((prev) =>
                             checked ? prev.filter((id) => id !== c.id) : [...prev, c.id],
-                          )
-                        }
+                          );
+                        }}
                         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                       >
                         <span
@@ -1036,13 +1220,13 @@ export function EditNodeModal({
                           if (copyText(snippet)) {
                             setCopiedAttachment(`cert:${c.id}`);
                             notify('ok', t('certs.tlsCopied'));
-                            setTimeout(
-                              () =>
-                                setCopiedAttachment((cur) =>
-                                  cur === `cert:${c.id}` ? null : cur,
-                                ),
-                              1500,
-                            );
+                            if (copiedAttachmentTimerRef.current !== null) {
+                              window.clearTimeout(copiedAttachmentTimerRef.current);
+                            }
+                            copiedAttachmentTimerRef.current = window.setTimeout(() => {
+                              copiedAttachmentTimerRef.current = null;
+                              setCopiedAttachment((cur) => (cur === `cert:${c.id}` ? null : cur));
+                            }, 1500);
                           }
                         }}
                         className="inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] text-[#7e8599] transition-colors hover:bg-white/[0.06] hover:text-white"
@@ -1085,11 +1269,12 @@ export function EditNodeModal({
                     >
                       <button
                         type="button"
-                        onClick={() =>
+                        onClick={() => {
+                          filesTouchedRef.current = true;
                           setAttachedFiles((prev) =>
                             checked ? prev.filter((id) => id !== f.id) : [...prev, f.id],
-                          )
-                        }
+                          );
+                        }}
                         className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
                       >
                         <span
@@ -1109,13 +1294,13 @@ export function EditNodeModal({
                         onClick={() => {
                           if (copyText(path)) {
                             setCopiedAttachment(`file:${f.id}`);
-                            setTimeout(
-                              () =>
-                                setCopiedAttachment((cur) =>
-                                  cur === `file:${f.id}` ? null : cur,
-                                ),
-                              1500,
-                            );
+                            if (copiedAttachmentTimerRef.current !== null) {
+                              window.clearTimeout(copiedAttachmentTimerRef.current);
+                            }
+                            copiedAttachmentTimerRef.current = window.setTimeout(() => {
+                              copiedAttachmentTimerRef.current = null;
+                              setCopiedAttachment((cur) => (cur === `file:${f.id}` ? null : cur));
+                            }, 1500);
                           }
                         }}
                         className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-0.5 text-[11px] text-[#697084] transition-colors hover:bg-white/[0.06] hover:text-white"
@@ -1151,12 +1336,205 @@ export function EditNodeModal({
                 />
               </div>
             ) : (
-              <CodeEditor
-                value={overrideBody}
-                onChange={setOverrideBody}
-                format={activeNode.format}
-                height="300px"
-              />
+              <div>
+                <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
+                  <span className="text-[11px] font-medium text-[#8b93a7]">
+                    {t('editNode.customFormat')}
+                  </span>
+                  <div className="inline-flex rounded-lg border border-white/[0.06] bg-[#0f1218] p-0.5">
+                    {(['caddyfile', 'json'] as const).map((fmt) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => setCustomFormat(fmt)}
+                        className={`rounded-md px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                          customFormat === fmt
+                            ? 'bg-white/[0.11] text-white'
+                            : 'text-[#7e8599] hover:text-[#d8dce6]'
+                        }`}
+                      >
+                        {fmt === 'json' ? 'raddy.json' : 'Raddyfile'}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <CodeEditor
+                  value={overrideBody}
+                  onChange={setOverrideBody}
+                  format={customFormat}
+                  height="300px"
+                />
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'history' && activeNode && (
+        <div className="animate-page-enter space-y-5 text-xs">
+          {/* 1. Live Config on Node */}
+          <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#11141c]">
+            <div className="flex items-center justify-between gap-2 px-4 py-3">
+              <div className="flex min-w-0 items-center gap-2">
+                <FileCode2 className="h-3.5 w-3.5 shrink-0 text-indigo-300" />
+                <span className="font-medium text-[#eceef2]">{t('editNode.liveConfigTitle')}</span>
+                {liveConfig?.sha256 && (
+                  <span className="code-font truncate rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10.5px] text-[#7e8599]">
+                    {liveConfig.sha256.slice(0, 10)}
+                  </span>
+                )}
+              </div>
+              <div className="flex shrink-0 items-center gap-1.5">
+                {liveConfig?.exists && (
+                  <button
+                    type="button"
+                    onClick={() => setLiveConfigExpanded((v) => !v)}
+                    className="rounded-lg bg-white/[0.05] px-2.5 py-1 text-[11px] text-[#c8cdd8] transition-colors hover:bg-white/[0.1] hover:text-white"
+                  >
+                    {liveConfigExpanded ? t('editNode.hideConfig') : t('editNode.viewConfig')}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={liveConfigLoading}
+                  onClick={() => void fetchHistoryData(activeNode.id)}
+                  title={t('editNode.liveConfigRefresh')}
+                  className="rounded-lg bg-white/[0.05] p-1.5 text-[#8b93a7] transition-colors hover:bg-white/[0.1] hover:text-white disabled:opacity-45"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${liveConfigLoading ? 'animate-spin' : ''}`} />
+                </button>
+              </div>
+            </div>
+
+            {liveConfigError ? (
+              <div className="border-t border-white/[0.06] px-4 py-3 text-[11.5px] text-rose-200/90">
+                {liveConfigError}
+              </div>
+            ) : liveConfigLoading && !liveConfig ? (
+              <div className="border-t border-white/[0.06] px-4 py-4 text-[11.5px] text-[#7e8599]">
+                {t('common.loading')}
+              </div>
+            ) : liveConfig && !liveConfig.exists ? (
+              <div className="border-t border-white/[0.06] px-4 py-3 text-[11.5px] text-[#7e8599]">
+                {t('editNode.liveConfigMissing')} ({liveConfig.path})
+              </div>
+            ) : (
+              liveConfig &&
+              liveConfigExpanded && (
+                <div className="border-t border-white/[0.06]">
+                  <div className="border-b border-white/[0.05] bg-[#0e1118] px-4 py-1.5 text-[11px] text-[#7e8599]">
+                    {liveConfig.path}
+                  </div>
+                  <CodeEditor
+                    value={liveConfig.content}
+                    format={liveConfig.path.endsWith('.json') ? 'json' : 'caddyfile'}
+                    readOnly
+                    height="240px"
+                  />
+                </div>
+              )
+            )}
+          </div>
+
+          {/* 2. Config Revisions & Rollback */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-[#eceef2]">
+                <History className="h-3.5 w-3.5 text-[#7e8599]" />
+                <span>{t('editNode.revisionsTitle')}</span>
+                <span className="text-[11px] font-normal text-[#697084] tabular-nums">
+                  {revisions.length}
+                </span>
+              </div>
+            </div>
+
+            {revisionsLoading && revisions.length === 0 ? (
+              <div className="py-6 text-center text-xs text-[#697084]">{t('common.loading')}</div>
+            ) : revisions.length === 0 ? (
+              <div className="rounded-xl border border-white/[0.05] bg-[#0f1218] px-4 py-6 text-center text-xs text-[#697084]">
+                {t('editNode.revisionsEmpty')}
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {revisions.map((rev) => {
+                  const expanded = expandedRevId === rev.id;
+                  const statusCls =
+                    rev.status === 'applied'
+                      ? 'border-emerald-400/20 bg-emerald-500/10 text-emerald-300'
+                      : rev.status === 'failed'
+                        ? 'border-rose-400/25 bg-rose-500/10 text-rose-300'
+                        : rev.status === 'rolled_back'
+                          ? 'border-amber-400/25 bg-amber-500/10 text-amber-300'
+                          : 'border-white/[0.08] bg-white/[0.05] text-[#98a0b4]';
+                  const statusLabel =
+                    rev.status === 'applied'
+                      ? t('status.applied')
+                      : rev.status === 'failed'
+                        ? t('status.failed')
+                        : rev.status === 'rolled_back'
+                          ? t('status.rolled_back')
+                          : t('status.pending');
+                  return (
+                    <div
+                      key={rev.id}
+                      className="overflow-hidden rounded-xl border border-white/[0.06] bg-[#0f1218]"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5">
+                        <div className="flex min-w-0 items-center gap-2.5 tabular-nums">
+                          <span className="font-medium text-white">#{rev.revision_num}</span>
+                          <span
+                            className={`rounded-md border px-1.5 py-0.5 text-[10.5px] font-medium ${statusCls}`}
+                          >
+                            {statusLabel}
+                          </span>
+                          <span className="code-font text-[10.5px] text-[#697084]">
+                            {rev.sha256.slice(0, 10)}
+                          </span>
+                          <span className="hidden text-[11px] text-[#7e8599] sm:inline">
+                            {rev.created_by} · {formatRelativeTime(rev.created_at, locale)}
+                          </span>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setExpandedRevId(expanded ? null : rev.id)}
+                            className="rounded-lg px-2 py-1 text-[11px] text-[#8b93a7] transition-colors hover:bg-white/[0.06] hover:text-white"
+                          >
+                            {expanded ? t('editNode.hideConfig') : t('editNode.viewConfig')}
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={() => handleRollback(rev)}
+                            className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.04] px-2.5 py-1 text-[11px] font-medium text-[#d8dce6] transition-colors hover:border-indigo-400/35 hover:bg-indigo-500/15 hover:text-white disabled:opacity-45"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            <span>{t('editNode.rollbackBtn')}</span>
+                          </button>
+                        </div>
+                      </div>
+
+                      {rev.error_output && (
+                        <div className="border-t border-rose-500/15 bg-rose-500/[0.05] px-3.5 py-2 text-[11px] text-rose-200/90 break-words">
+                          {rev.error_output}
+                        </div>
+                      )}
+
+                      {expanded && (
+                        <div className="border-t border-white/[0.06]">
+                          <CodeEditor
+                            value={rev.rendered_content}
+                            format={rev.format === 'json' ? 'json' : 'caddyfile'}
+                            readOnly
+                            height="220px"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             )}
           </div>
         </div>

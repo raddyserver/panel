@@ -245,9 +245,9 @@ async fn find_cloudflare_zone(http: &reqwest::Client, token: &str, domain: &str)
         let zname = z.name.trim_end_matches('.').to_ascii_lowercase();
         let matches = clean == zname || clean.ends_with(&format!(".{zname}"));
         if matches
-            && best
-                .as_ref()
-                .is_none_or(|b| zname.len() > b.name.len() || (zname.len() == b.name.len() && z.status == "active"))
+            && best.as_ref().is_none_or(|b| {
+                zname.len() > b.name.len() || (zname.len() == b.name.len() && z.status == "active")
+            })
         {
             best = Some(CfZone {
                 id: z.id.clone(),
@@ -266,11 +266,7 @@ async fn find_cloudflare_zone(http: &reqwest::Client, token: &str, domain: &str)
         );
     }
 
-    let sample: Vec<String> = accessible
-        .iter()
-        .take(5)
-        .map(|z| z.name.clone())
-        .collect();
+    let sample: Vec<String> = accessible.iter().take(5).map(|z| z.name.clone()).collect();
     bail!(
         "no Cloudflare zone found for {domain} (token sees {} zone(s): {})",
         accessible.len(),
@@ -344,8 +340,14 @@ async fn wait_for_txt_propagation(
     expected: &str,
 ) -> Result<()> {
     let endpoints = [
-        ("1.1.1.1", format!("https://1.1.1.1/dns-query?name={fqdn}&type=TXT")),
-        ("dns.google", format!("https://dns.google/resolve?name={fqdn}&type=TXT")),
+        (
+            "1.1.1.1",
+            format!("https://1.1.1.1/dns-query?name={fqdn}&type=TXT"),
+        ),
+        (
+            "dns.google",
+            format!("https://dns.google/resolve?name={fqdn}&type=TXT"),
+        ),
     ];
 
     let deadline = tokio::time::Instant::now() + Duration::from_secs(90);
@@ -389,10 +391,16 @@ async fn wait_for_txt_propagation(
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct CertMetadata {
+    pub issuer: String,
+    pub serial: String,
+    pub not_before: Option<DateTime<Utc>>,
+    pub not_after: Option<DateTime<Utc>>,
+}
+
 /// Parses issuer, serial, not_before, and not_after from the leaf PEM certificate.
-pub fn parse_cert_metadata(
-    cert_pem: &str,
-) -> Result<(String, String, Option<DateTime<Utc>>, Option<DateTime<Utc>>)> {
+pub fn parse_cert_metadata(cert_pem: &str) -> Result<CertMetadata> {
     let (_, pem) =
         parse_x509_pem(cert_pem.as_bytes()).map_err(|e| anyhow!("invalid PEM certificate: {e}"))?;
     let x509 = pem
@@ -417,7 +425,12 @@ pub fn parse_cert_metadata(
     let not_before = DateTime::from_timestamp(x509.validity().not_before.timestamp(), 0);
     let not_after = DateTime::from_timestamp(x509.validity().not_after.timestamp(), 0);
 
-    Ok((issuer, serial, not_before, not_after))
+    Ok(CertMetadata {
+        issuer,
+        serial,
+        not_before,
+        not_after,
+    })
 }
 
 async fn load_or_create_acme_account(
@@ -438,8 +451,9 @@ async fn load_or_create_acme_account(
         ),
     };
 
+    let account_aad = format!("acme_provider_account:{}:{environment}", provider.id);
     if let Some(enc) = cached_enc
-        && let Ok(json_str) = state.cipher.decrypt(enc)
+        && let Ok(json_str) = state.cipher.decrypt_with_aad(enc, account_aad.as_bytes())
         && let Ok(creds) = serde_json::from_str::<AccountCredentials>(&json_str)
     {
         match Account::builder()?.from_credentials(creds).await {
@@ -450,8 +464,8 @@ async fn load_or_create_acme_account(
         }
     }
 
-    let contact = (!provider.email.trim().is_empty())
-        .then(|| format!("mailto:{}", provider.email.trim()));
+    let contact =
+        (!provider.email.trim().is_empty()).then(|| format!("mailto:{}", provider.email.trim()));
     let contacts: Vec<&str> = contact.as_deref().into_iter().collect();
 
     let (account, credentials) = Account::builder()?
@@ -468,7 +482,9 @@ async fn load_or_create_acme_account(
         .with_context(|| format!("failed to register Let's Encrypt ({environment}) account"))?;
 
     let creds_json = serde_json::to_string(&credentials)?;
-    let creds_enc = state.cipher.encrypt(&creds_json)?;
+    let creds_enc = state
+        .cipher
+        .encrypt_with_aad(&creds_json, account_aad.as_bytes())?;
     let sql = format!("UPDATE acme_providers SET {column} = $2, updated_at = NOW() WHERE id = $1");
     sqlx::query(&sql)
         .bind(provider.id)
@@ -480,13 +496,12 @@ async fn load_or_create_acme_account(
 }
 
 async fn set_issue_step(state: &AppState, cert_id: Uuid, step: Option<&str>) {
-    let _ = sqlx::query(
-        "UPDATE certificates SET issue_step = $2, updated_at = NOW() WHERE id = $1",
-    )
-    .bind(cert_id)
-    .bind(step)
-    .execute(&state.db)
-    .await;
+    let _ =
+        sqlx::query("UPDATE certificates SET issue_step = $2, updated_at = NOW() WHERE id = $1")
+            .bind(cert_id)
+            .bind(step)
+            .execute(&state.db)
+            .await;
 }
 
 /// Runs a full Let's Encrypt DNS-01 issuance via Cloudflare for the requested domains.
@@ -503,9 +518,10 @@ pub async fn issue_certificate_dns01(
 
     set_issue_step(state, cert_id, Some("acme_order")).await;
 
+    let token_aad = format!("acme_provider_token:{}", provider.id);
     let cf_token = state
         .cipher
-        .decrypt(&provider.api_token_enc)
+        .decrypt_with_aad(&provider.api_token_enc, token_aad.as_bytes())
         .context("could not decrypt Cloudflare API token")?;
     let http = cf_client()?;
     let account = load_or_create_acme_account(state, provider, environment).await?;
@@ -523,40 +539,40 @@ pub async fn issue_certificate_dns01(
     let mut created_records: Vec<(String, String)> = Vec::new();
 
     let flow_res: Result<(String, String)> = async {
-        let mut authorizations = order.authorizations();
-        while let Some(authz) = authorizations.next().await {
-            let mut authz = authz.context("failed to fetch ACME authorization")?;
-            if authz.status == AuthorizationStatus::Valid {
-                continue;
+        {
+            let mut authorizations = order.authorizations();
+            while let Some(authz) = authorizations.next().await {
+                let mut authz = authz.context("failed to fetch ACME authorization")?;
+                if authz.status == AuthorizationStatus::Valid {
+                    continue;
+                }
+                if authz.status != AuthorizationStatus::Pending {
+                    bail!("unexpected ACME authorization status: {:?}", authz.status);
+                }
+
+                let mut challenge = authz
+                    .challenge(ChallengeType::Dns01)
+                    .ok_or_else(|| anyhow!("CA did not offer a DNS-01 challenge"))?;
+                let identifier = challenge.identifier().to_string();
+                let base = identifier.trim_start_matches("*.");
+                let txt_name = format!("_acme-challenge.{base}");
+                let txt_value = challenge.key_authorization().dns_value();
+
+                set_issue_step(state, cert_id, Some("dns_txt")).await;
+                let zone = find_cloudflare_zone(&http, &cf_token, base).await?;
+                let record_id =
+                    create_txt_record(&http, &cf_token, &zone.id, &txt_name, &txt_value).await?;
+                created_records.push((zone.id.clone(), record_id));
+
+                info!(%txt_name, zone = %zone.name, "created Cloudflare TXT record for DNS-01");
+                set_issue_step(state, cert_id, Some("dns_wait")).await;
+                wait_for_txt_propagation(&http, &txt_name, &txt_value).await?;
+
+                challenge.set_ready().await.with_context(|| {
+                    format!("failed to mark DNS-01 challenge ready for {identifier}")
+                })?;
             }
-            if authz.status != AuthorizationStatus::Pending {
-                bail!("unexpected ACME authorization status: {:?}", authz.status);
-            }
-
-            let mut challenge = authz
-                .challenge(ChallengeType::Dns01)
-                .ok_or_else(|| anyhow!("CA did not offer a DNS-01 challenge"))?;
-            let identifier = challenge.identifier().to_string();
-            let base = identifier.trim_start_matches("*.");
-            let txt_name = format!("_acme-challenge.{base}");
-            let txt_value = challenge.key_authorization().dns_value();
-
-            set_issue_step(state, cert_id, Some("dns_txt")).await;
-            let zone = find_cloudflare_zone(&http, &cf_token, base).await?;
-            let record_id =
-                create_txt_record(&http, &cf_token, &zone.id, &txt_name, &txt_value).await?;
-            created_records.push((zone.id.clone(), record_id));
-
-            info!(%txt_name, zone = %zone.name, "created Cloudflare TXT record for DNS-01");
-            set_issue_step(state, cert_id, Some("dns_wait")).await;
-            wait_for_txt_propagation(&http, &txt_name, &txt_value).await?;
-
-            challenge
-                .set_ready()
-                .await
-                .with_context(|| format!("failed to mark DNS-01 challenge ready for {identifier}"))?;
         }
-        drop(authorizations);
 
         set_issue_step(state, cert_id, Some("finalizing")).await;
         let policy = RetryPolicy::default().timeout(Duration::from_secs(120));
@@ -590,16 +606,16 @@ pub async fn issue_certificate_dns01(
 
     let (cert_pem, key_pem) = flow_res?;
     let sha256 = hex::encode(Sha256::digest(cert_pem.as_bytes()));
-    let (issuer, serial, not_before, not_after) = parse_cert_metadata(&cert_pem)?;
+    let meta = parse_cert_metadata(&cert_pem)?;
 
     Ok(IssuedCert {
         cert_pem,
         key_pem,
         sha256,
-        issuer,
-        serial,
-        not_before,
-        not_after,
+        issuer: meta.issuer,
+        serial: meta.serial,
+        not_before: meta.not_before,
+        not_after: meta.not_after,
     })
 }
 
@@ -661,7 +677,11 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
         .await
     {
         Ok(issued) => {
-            let key_enc = match state.cipher.encrypt(&issued.key_pem) {
+            let key_aad = format!("certificate_key:{cert_id}");
+            let key_enc = match state
+                .cipher
+                .encrypt_with_aad(&issued.key_pem, key_aad.as_bytes())
+            {
                 Ok(enc) => enc,
                 Err(err) => {
                     let _ =
@@ -699,6 +719,12 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
             .await
             {
                 warn!(%cert_id, %err, "failed to store issued certificate");
+                let _ = mark_cert_error(
+                    &state,
+                    cert_id,
+                    &format!("failed to store issued certificate: {err}"),
+                )
+                .await;
                 return;
             }
 
@@ -744,7 +770,10 @@ async fn mark_cert_error(state: &AppState, cert_id: Uuid, error: &str) -> Result
     Ok(())
 }
 
-pub fn compute_cert_status(not_after: Option<DateTime<Utc>>, renew_before_days: i32) -> &'static str {
+pub fn compute_cert_status(
+    not_after: Option<DateTime<Utc>>,
+    renew_before_days: i32,
+) -> &'static str {
     let Some(exp) = not_after else {
         return "pending";
     };
@@ -761,10 +790,15 @@ pub fn compute_cert_status(not_after: Option<DateTime<Utc>>, renew_before_days: 
 /// Spawns the background auto-renewal loop (runs hourly).
 pub fn spawn_renewer(state: Arc<AppState>) {
     tokio::spawn(async move {
-        // Recover any rows stuck in 'issuing' from an abrupt restart.
+        // Recover any rows stuck in 'issuing' from an abrupt restart with expiry-aware status.
         let _ = sqlx::query(
             "UPDATE certificates
-             SET status = CASE WHEN cert_pem IS NOT NULL THEN 'valid' ELSE 'error' END,
+             SET status = CASE
+                     WHEN cert_pem IS NOT NULL AND not_after IS NOT NULL AND not_after <= NOW() THEN 'expired'
+                     WHEN cert_pem IS NOT NULL AND not_after IS NOT NULL AND not_after <= NOW() + (renew_before_days || ' days')::interval THEN 'expiring'
+                     WHEN cert_pem IS NOT NULL THEN 'valid'
+                     ELSE 'error'
+                 END,
                  issue_step = NULL,
                  last_error = COALESCE(last_error, 'interrupted by panel restart'),
                  updated_at = NOW()
@@ -816,7 +850,19 @@ async fn refresh_statuses_and_renew(state: &Arc<AppState>) -> Result<()> {
     .await?;
 
     for (cert_id,) in due_ids {
-        run_certificate_issuance(state.clone(), cert_id, "auto-renew".to_owned()).await;
+        // Atomically claim the certificate so auto-renew never races with a manual issue request.
+        let claimed: Option<(Uuid,)> = sqlx::query_as(
+            "UPDATE certificates
+             SET status = 'issuing', issue_step = 'acme_order', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
+             WHERE id = $1 AND status != 'issuing'
+             RETURNING id",
+        )
+        .bind(cert_id)
+        .fetch_optional(&state.db)
+        .await?;
+        if claimed.is_some() {
+            run_certificate_issuance(state.clone(), cert_id, "auto-renew".to_owned()).await;
+        }
     }
 
     Ok(())

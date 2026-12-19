@@ -1,8 +1,9 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowRight, Plus } from 'lucide-react';
 import {
   api,
   formatSpeed,
+  runWithConcurrency,
   type CertificateRow,
   type DashboardData,
   type ManagedFileRow,
@@ -78,9 +79,8 @@ export function HomePage({
 
   const nodeIdsSig = nodes.map((n) => n.id).join(',');
 
-  // Hydrate initial 1-hour history once per node set (StrictMode-safe: mark hydrated only after resolve)
+  // Hydrate initial 1-hour history once per node set with bounded concurrency & AbortController
   useEffect(() => {
-    let cancelled = false;
     if (nodes.length === 0) {
       setBuckets([]);
       hydratedSigRef.current = '';
@@ -88,8 +88,20 @@ export function HomePage({
     }
     if (hydratedSigRef.current === nodeIdsSig) return;
 
-    void Promise.allSettled(nodes.map((n) => api.nodeMetrics(n.id, 60))).then((results) => {
-      if (cancelled) return;
+    const controller = new AbortController();
+    const targetNodes = nodes.filter((n) => n.enabled && Boolean(n.last_seen_at));
+    if (targetNodes.length === 0) {
+      hydratedSigRef.current = nodeIdsSig;
+      return;
+    }
+
+    void runWithConcurrency(
+      targetNodes,
+      4,
+      (n) => api.nodeMetrics(n.id, 60, controller.signal),
+      controller.signal,
+    ).then((results) => {
+      if (controller.signal.aborted) return;
       hydratedSigRef.current = nodeIdsSig;
       const bucketCount = 20;
       const acc: SeriesBucket[] = Array.from({ length: bucketCount }, (_, i) => ({
@@ -150,25 +162,33 @@ export function HomePage({
     });
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [nodeIdsSig]);
 
-  // Append fresh 2-second live cluster readings smoothly
+  // Append fresh live cluster readings smoothly with fixed-length ring buffer
   const liveStamp = nodes.map((n) => n.last_seen_at ?? '').join('|');
   useEffect(() => {
     if (!liveStamp || liveStamp === lastLiveStampRef.current || nodes.length === 0) return;
     lastLiveStampRef.current = liveStamp;
+    const now = Date.now();
     const nextPt: SeriesBucket = {
-      ts: Date.now(),
+      ts: now,
       bpsIn,
       bpsOut,
       streams: activeStreams,
     };
-    setBuckets((prev) =>
-      prev.length >= 2 ? [...prev.slice(-19), nextPt] : [nextPt, nextPt],
-    );
+    setBuckets((prev) => {
+      if (prev.length >= 20) return [...prev.slice(-19), nextPt];
+      const seed = prev[0] ?? nextPt;
+      const missing = 19 - prev.length;
+      const pad = Array.from({ length: Math.max(0, missing) }, (_, i) => ({
+        ...seed,
+        ts: now - (missing - i + prev.length) * 5000,
+      }));
+      return [...pad, ...prev, nextPt];
+    });
   }, [liveStamp, nodes.length, bpsIn, bpsOut, activeStreams]);
 
   const peakStreams = useMemo(() => {
@@ -488,6 +508,23 @@ function ChartMetricSwitcher({
   );
 }
 
+function computeOverviewScale(
+  prev: { metric: OverviewMetric; max: number },
+  metric: OverviewMetric,
+  rawMax: number,
+): { metric: OverviewMetric; max: number } {
+  if (prev.metric !== metric) {
+    return { metric, max: Math.max(rawMax * 1.18, 1) };
+  }
+  if (rawMax > prev.max * 0.96) {
+    return { metric, max: Math.max(rawMax * 1.2, 1) };
+  }
+  if (rawMax < prev.max * 0.35) {
+    return { metric, max: Math.max(rawMax * 1.28, 1) };
+  }
+  return prev;
+}
+
 function OverviewChart({
   buckets,
   metric,
@@ -500,6 +537,11 @@ function OverviewChart({
   const idSecondary = useId();
   const clipId = useId();
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const hoverPrimaryDotRef = useRef<SVGCircleElement | null>(null);
+  const hoverSecondaryDotRef = useRef<SVGCircleElement | null>(null);
+  const hoverXRef = useRef<number | null>(null);
+  const primarySamplerRef = useRef<((x: number) => number | null) | null>(null);
+  const secondarySamplerRef = useRef<((x: number) => number | null) | null>(null);
   const [width, setWidth] = useState(640);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
 
@@ -539,42 +581,20 @@ function OverviewChart({
 
   const rawMax = Math.max(...primaryVals, ...(secondaryVals ?? []), 1);
 
-  // Hysteresis ceiling so Y-axis stays rock-steady while the oscilloscope ribbon glides left
-  const scaleRef = useRef<{ metric: OverviewMetric; max: number } | null>(null);
-  if (!scaleRef.current || scaleRef.current.metric !== metric) {
-    scaleRef.current = { metric, max: rawMax * 1.18 };
-  } else if (rawMax > scaleRef.current.max * 0.96) {
-    scaleRef.current = { metric, max: rawMax * 1.2 };
-  } else if (rawMax < scaleRef.current.max * 0.35) {
-    scaleRef.current = { metric, max: Math.max(rawMax * 1.28, 1) };
-  }
-  const maxVal = scaleRef.current.max;
+  // Hysteresis ceiling computed purely from state and committed in useLayoutEffect
+  const [scale, setScale] = useState<{ metric: OverviewMetric; max: number }>(() => ({
+    metric,
+    max: Math.max(rawMax * 1.18, 1),
+  }));
+  const effectiveScale = computeOverviewScale(scale, metric, rawMax);
+  useLayoutEffect(() => {
+    if (effectiveScale.metric !== scale.metric || effectiveScale.max !== scale.max) {
+      setScale(effectiveScale);
+    }
+  }, [effectiveScale.metric, effectiveScale.max, scale.metric, scale.max]);
+  const maxVal = effectiveScale.max;
 
   const lastTs = series[series.length - 1]?.ts ?? 0;
-
-  const oscPrimary = useOscilloscopeSeries({
-    values: primaryVals,
-    padL,
-    plotW,
-    padT,
-    plotH,
-    baseY,
-    maxVal,
-    resetKey: metric,
-    tickKey: lastTs,
-  });
-
-  const oscSecondary = useOscilloscopeSeries({
-    values: secondaryVals ?? primaryVals.map(() => 0),
-    padL,
-    plotW,
-    padT,
-    plotH,
-    baseY,
-    maxVal,
-    resetKey: metric,
-    tickKey: lastTs,
-  });
 
   // Visible window corresponds to indices [1 .. series.length - 1] when scrolling (>= 3 pts)
   const visibleSeries = series.length >= 3 ? series.slice(1) : series;
@@ -584,15 +604,6 @@ function OverviewChart({
       : visibleSeries.map((b) => b.streams);
   const visibleSecondaryVals =
     metric === 'throughput' ? visibleSeries.map((b) => b.bpsIn) : null;
-
-  const fmtTick = (v: number) =>
-    metric === 'throughput' ? formatSpeed(v) : Math.round(v).toLocaleString();
-
-  const xTickIndices = useMemo(() => {
-    const last = visibleSeries.length - 1;
-    if (last <= 1) return [0, last];
-    return [0, Math.round(last / 3), Math.round((last * 2) / 3), last];
-  }, [visibleSeries.length]);
 
   const hovered = hoverIdx !== null && visibleSeries[hoverIdx] ? visibleSeries[hoverIdx] : null;
   const hoverX =
@@ -607,6 +618,75 @@ function OverviewChart({
     hoverIdx !== null && visibleSecondaryVals && visibleSecondaryVals[hoverIdx] !== undefined
       ? padT + (1 - Math.min(1, visibleSecondaryVals[hoverIdx] / maxVal)) * plotH
       : baseY;
+
+  const syncPrimaryHoverDot = useCallback(() => {
+    const hx = hoverXRef.current;
+    if (hx === null || !hoverPrimaryDotRef.current) return;
+    const y = primarySamplerRef.current?.(hx);
+    if (y !== null && y !== undefined) {
+      hoverPrimaryDotRef.current.setAttribute('cy', y.toFixed(1));
+    }
+  }, []);
+
+  const syncSecondaryHoverDot = useCallback(() => {
+    const hx = hoverXRef.current;
+    if (hx === null || !hoverSecondaryDotRef.current) return;
+    const y = secondarySamplerRef.current?.(hx);
+    if (y !== null && y !== undefined) {
+      hoverSecondaryDotRef.current.setAttribute('cy', y.toFixed(1));
+    }
+  }, []);
+
+  const oscPrimary = useOscilloscopeSeries({
+    values: primaryVals,
+    padL,
+    plotW,
+    padT,
+    plotH,
+    baseY,
+    maxVal,
+    resetKey: metric,
+    tickKey: lastTs,
+    onFrame: syncPrimaryHoverDot,
+  });
+
+  const oscSecondary = useOscilloscopeSeries({
+    values: secondaryVals ?? primaryVals.map(() => 0),
+    padL,
+    plotW,
+    padT,
+    plotH,
+    baseY,
+    maxVal,
+    resetKey: metric,
+    tickKey: lastTs,
+    onFrame: syncSecondaryHoverDot,
+  });
+
+  useLayoutEffect(() => {
+    primarySamplerRef.current = oscPrimary.sampleYAtX;
+    secondarySamplerRef.current = oscSecondary.sampleYAtX;
+    hoverXRef.current = hoverIdx !== null && hovered ? hoverX : null;
+    syncPrimaryHoverDot();
+    syncSecondaryHoverDot();
+  }, [
+    oscPrimary.sampleYAtX,
+    oscSecondary.sampleYAtX,
+    hoverIdx,
+    hovered,
+    hoverX,
+    syncPrimaryHoverDot,
+    syncSecondaryHoverDot,
+  ]);
+
+  const fmtTick = (v: number) =>
+    metric === 'throughput' ? formatSpeed(v) : Math.round(v).toLocaleString();
+
+  const xTickIndices = useMemo(() => {
+    const last = visibleSeries.length - 1;
+    if (last <= 1) return [0, last];
+    return [0, Math.round(last / 3), Math.round((last * 2) / 3), last];
+  }, [visibleSeries.length]);
 
   return (
     <div ref={wrapRef} className="relative w-full select-none">
@@ -767,6 +847,7 @@ function OverviewChart({
             />
             {metric === 'throughput' && (
               <circle
+                ref={hoverSecondaryDotRef}
                 cx={hoverX}
                 cy={hoverSecondaryY}
                 r="4"
@@ -776,6 +857,7 @@ function OverviewChart({
               />
             )}
             <circle
+              ref={hoverPrimaryDotRef}
               cx={hoverX}
               cy={hoverPrimaryY}
               r="4"

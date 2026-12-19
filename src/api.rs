@@ -1,9 +1,14 @@
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+};
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
-    http::StatusCode,
+    extract::{ConnectInfo, FromRequestParts, Path, Query, State},
+    http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
     routing::{get, patch, post},
 };
@@ -17,19 +22,45 @@ use crate::{
     acme::{compute_cert_status, run_certificate_issuance, verify_cloudflare_token},
     agent_client::{AgentDeployRequest, AgentManagedFile},
     auth::{
-        AuthUser, clear_session_cookie, hash_password, issue_jwt, session_cookie, verify_password,
+        AuthUser, clear_session_cookie, dummy_password_hash, hash_password_async, issue_jwt,
+        session_cookie, verify_password_async,
     },
-    crypto::mask_token,
+    crypto::{SecretCipher, mask_token},
     models::{
-        AcmeProviderRow, AuditRow, CertificateRow, CreateAcmeProviderReq, CreateCertificateReq,
-        CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeCertificateRow,
-        NodeRow, RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq,
-        UpdateNodeReq, UpsertFileReq, UpsertTemplateReq, ValidateTemplateReq,
-        VerifyCloudflareTokenReq,
+        AcmeProviderRow, AuditRow, CertificateRow, CertificateSummaryRow, CreateAcmeProviderReq,
+        CreateCertificateReq, CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow,
+        NodeCertificateRow, NodeRow, RevisionRow, TemplateRow, UpdateAcmeProviderReq,
+        UpdateCertificateReq, UpdateFileReq, UpdateNodeReq, UpsertFileReq, UpsertTemplateReq,
+        ValidateTemplateReq, VerifyCloudflareTokenReq,
     },
+    pki::{extract_cert_sans, generate_ephemeral_dummy_cert},
     poller::poll_one_node,
     template::{render_config, sha256_str},
 };
+
+const SECRET_MASK_PLACEHOLDER: &str = "•••••••• (secret — write-only)";
+const SETUP_ADVISORY_LOCK_KEY: i64 = 72_837_192;
+
+struct ClientIp(IpAddr);
+
+impl<S> FromRequestParts<S> for ClientIp
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        _state: &S,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        let ip = parts
+            .extensions
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|ci| ci.0.ip())
+            .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        Ok(Self(ip))
+    }
+}
 
 #[derive(Debug)]
 pub struct ApiError(pub StatusCode, pub String);
@@ -44,13 +75,31 @@ impl From<sqlx::Error> for ApiError {
     fn from(err: sqlx::Error) -> Self {
         match &err {
             sqlx::Error::RowNotFound => Self(StatusCode::NOT_FOUND, "resource not found".into()),
-            sqlx::Error::Database(db_err) if db_err.code().as_deref() == Some("23505") => {
-                Self(StatusCode::CONFLICT, "resource already exists".into())
+            sqlx::Error::Database(db_err) => match db_err.code().as_deref() {
+                Some("23505") => Self(StatusCode::CONFLICT, "resource already exists".into()),
+                Some("23503") => Self(
+                    StatusCode::BAD_REQUEST,
+                    "referenced resource does not exist".into(),
+                ),
+                Some("23514") => Self(
+                    StatusCode::BAD_REQUEST,
+                    "invalid field value violates constraint".into(),
+                ),
+                _ => {
+                    tracing::error!(error = %err, "database query error");
+                    Self(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal database error".into(),
+                    )
+                }
+            },
+            _ => {
+                tracing::error!(error = %err, "database error");
+                Self(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal database error".into(),
+                )
             }
-            _ => Self(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("database error: {err}"),
-            ),
         }
     }
 }
@@ -188,8 +237,36 @@ async fn auth_setup(
     jar: CookieJar,
     Json(req): Json<CredentialsReq>,
 ) -> ApiResult<(CookieJar, Json<Value>)> {
-    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
+    let username = req.username.trim().to_owned();
+    if username.len() < 3 || req.password.len() < 8 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "username must be >= 3 chars and password >= 8 chars".into(),
+        ));
+    }
+
+    // Fast pre-check so post-setup spam does not waste Argon2id CPU.
+    let pre_count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
         .fetch_one(&state.db)
+        .await?;
+    if pre_count.0 > 0 {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "panel administrator already exists".into(),
+        ));
+    }
+
+    // Hash password outside the DB transaction so locks are held only for microseconds.
+    let hash = hash_password_async(req.password).await?;
+
+    let mut tx = state.db.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SETUP_ADVISORY_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
+
+    let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
+        .fetch_one(&mut *tx)
         .await?;
     if count.0 > 0 {
         return Err(ApiError(
@@ -197,28 +274,22 @@ async fn auth_setup(
             "panel administrator already exists".into(),
         ));
     }
-    let username = req.username.trim();
-    if username.len() < 3 || req.password.len() < 8 {
-        return Err(ApiError(
-            StatusCode::BAD_REQUEST,
-            "username must be >= 3 chars and password >= 8 chars".into(),
-        ));
-    }
+
     let id = Uuid::new_v4();
-    let hash = hash_password(&req.password)?;
     sqlx::query(
-        "INSERT INTO admins (id, username, password_hash, role) VALUES ($1, $2, $3, 'admin')",
+        "INSERT INTO admins (id, username, password_hash, role, token_version) VALUES ($1, $2, $3, 'admin', 0)",
     )
     .bind(id)
-    .bind(username)
+    .bind(&username)
     .bind(hash)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
-    let token = issue_jwt(&state.jwt_secret, id, username, "admin")?;
+    let token = issue_jwt(&state.jwt_secret, id, &username, "admin", 0)?;
     record_audit(
         &state,
-        username,
+        &username,
         "admin.setup",
         "admin",
         &id.to_string(),
@@ -233,38 +304,73 @@ async fn auth_setup(
 
 async fn auth_login(
     State(state): State<Arc<AppState>>,
+    ClientIp(client_ip): ClientIp,
     jar: CookieJar,
     Json(req): Json<CredentialsReq>,
-) -> ApiResult<(CookieJar, Json<Value>)> {
-    let row: Option<(Uuid, String, String, String)> =
-        sqlx::query_as("SELECT id, username, password_hash, role FROM admins WHERE username = $1")
-            .bind(req.username.trim())
-            .fetch_optional(&state.db)
-            .await?;
-
-    let Some((id, username, hash, role)) = row else {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "invalid username or password".into(),
-        ));
-    };
-    if !verify_password(&req.password, &hash) {
-        return Err(ApiError(
-            StatusCode::UNAUTHORIZED,
-            "invalid username or password".into(),
-        ));
+) -> Response {
+    if let Err(retry_after) = state.login_limiter.check_and_record(client_ip) {
+        return (
+            StatusCode::TOO_MANY_REQUESTS,
+            [(header::RETRY_AFTER, retry_after.to_string())],
+            Json(json!({ "error": "too many login attempts; please retry later" })),
+        )
+            .into_response();
     }
-    let token = issue_jwt(&state.jwt_secret, id, &username, &role)?;
-    Ok((
+
+    let row: Option<(Uuid, String, String, String, i64)> = match sqlx::query_as(
+        "SELECT id, username, password_hash, role, token_version FROM admins WHERE username = $1",
+    )
+    .bind(req.username.trim())
+    .fetch_optional(&state.db)
+    .await
+    {
+        Ok(row) => row,
+        Err(err) => return ApiError::from(err).into_response(),
+    };
+
+    // Always run Argon2id verification (against a precomputed dummy hash when user is absent)
+    // so invalid-username and wrong-password latency are indistinguishable.
+    let (target_hash, matched_admin) = match row {
+        Some((id, username, hash, role, token_version)) => {
+            (hash, Some((id, username, role, token_version)))
+        }
+        None => (dummy_password_hash().to_owned(), None),
+    };
+
+    let password_ok = verify_password_async(req.password, target_hash).await;
+    let Some((id, username, role, token_version)) = matched_admin.filter(|_| password_ok) else {
+        return ApiError(
+            StatusCode::UNAUTHORIZED,
+            "invalid username or password".into(),
+        )
+        .into_response();
+    };
+
+    let token = match issue_jwt(&state.jwt_secret, id, &username, &role, token_version) {
+        Ok(token) => token,
+        Err(err) => return ApiError::from(err).into_response(),
+    };
+    (
         jar.add(session_cookie(token.clone(), state.config.cookie_secure)),
         Json(json!({ "ok": true, "username": username, "token": token })),
-    ))
+    )
+        .into_response()
 }
 
 async fn auth_logout(
     State(state): State<Arc<AppState>>,
+    user: Option<AuthUser>,
     jar: CookieJar,
 ) -> (CookieJar, Json<Value>) {
+    if let Some(u) = user
+        && let Err(err) =
+            sqlx::query("UPDATE admins SET token_version = token_version + 1 WHERE id = $1")
+                .bind(u.id)
+                .execute(&state.db)
+                .await
+    {
+        tracing::error!(admin_id = %u.id, error = %err, "failed to revoke admin token version on logout");
+    }
     (
         jar.add(clear_session_cookie(state.config.cookie_secure)),
         Json(json!({ "ok": true })),
@@ -276,13 +382,11 @@ async fn auth_logout(
 // ---------------------------------------------------------------------------
 
 async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
-    let nodes: Vec<NodeRow> = sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC")
-        .fetch_all(&state.db)
-        .await?;
-    let recent_audit: Vec<AuditRow> =
+    let (nodes, recent_audit): (Vec<NodeRow>, Vec<AuditRow>) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
         sqlx::query_as("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 20")
-            .fetch_all(&state.db)
-            .await?;
+            .fetch_all(&state.db),
+    )?;
 
     let mut online = 0usize;
     let mut offline = 0usize;
@@ -298,6 +402,7 @@ async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiRe
     let mut expiring_certs = Vec::new();
 
     for n in &nodes {
+        let is_live = matches!(n.status.as_str(), "online" | "degraded");
         match n.status.as_str() {
             "online" => online += 1,
             "degraded" => degraded += 1,
@@ -311,29 +416,37 @@ async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiRe
         if let Some(m) = &n.last_metrics
             && let Some(raddy) = m.get("raddy")
         {
-            if let Some(ac) = raddy.get("active_connections") {
-                for k in ["http", "https", "stream", "websocket"] {
-                    total_active_conns += ac.get(k).and_then(Value::as_i64).unwrap_or(0);
+            if is_live {
+                if let Some(ac) = raddy.get("active_connections") {
+                    for k in ["http", "https", "stream", "websocket"] {
+                        total_active_conns += ac.get(k).and_then(Value::as_i64).unwrap_or(0);
+                    }
                 }
-            }
-            if let Some(pool) = raddy.get("pool") {
-                total_pool_streams += pool
-                    .get("active_streams")
-                    .and_then(Value::as_i64)
-                    .unwrap_or(0);
-                total_pool_waiters += pool.get("waiters").and_then(Value::as_i64).unwrap_or(0);
+                if let Some(pool) = raddy.get("pool") {
+                    total_pool_streams += pool
+                        .get("active_streams")
+                        .and_then(Value::as_i64)
+                        .unwrap_or(0);
+                    total_pool_waiters += pool.get("waiters").and_then(Value::as_i64).unwrap_or(0);
+                }
             }
             if let Some(st) = raddy.get("stream") {
                 total_stream_bytes_in += st.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
                 total_stream_bytes_out += st.get("bytes_out").and_then(Value::as_u64).unwrap_or(0);
-                if n.status == "online" {
-                    total_stream_bps_in +=
-                        st.get("bytes_in_per_sec").and_then(Value::as_u64).unwrap_or(0);
-                    total_stream_bps_out +=
-                        st.get("bytes_out_per_sec").and_then(Value::as_u64).unwrap_or(0);
+                if is_live {
+                    total_stream_bps_in += st
+                        .get("bytes_in_per_sec")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
+                    total_stream_bps_out += st
+                        .get("bytes_out_per_sec")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(0);
                 }
             }
-            if let Some(certs) = raddy.get("cert_expiry_seconds").and_then(Value::as_object) {
+            if is_live
+                && let Some(certs) = raddy.get("cert_expiry_seconds").and_then(Value::as_object)
+            {
                 for (host, secs) in certs {
                     if let Some(remaining) = secs.as_i64()
                         && remaining < 14 * 86_400
@@ -428,31 +541,131 @@ async fn get_node(
     Ok(Json(val))
 }
 
-async fn create_node(
-    State(state): State<Arc<AppState>>,
-    user: AuthUser,
-    Json(req): Json<CreateNodeReq>,
-) -> ApiResult<(StatusCode, Json<Value>)> {
-    if req.name.trim().is_empty() || req.host.trim().is_empty() {
+/// Validates node name, host (strict IPv4/IPv6 or RFC hostname without URL/port/userinfo injection),
+/// agent port (`1..=65535`), and config format (`caddyfile` or `json`).
+pub(crate) fn validate_node_fields(
+    name: &str,
+    host: &str,
+    agent_port: i32,
+    format: &str,
+) -> Result<(), ApiError> {
+    let trimmed_name = name.trim();
+    if trimmed_name.is_empty() || trimmed_name.len() > 128 {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "name and host are required".into(),
+            "name is required (1..=128 chars)".into(),
         ));
     }
-    if !(1..=65535).contains(&req.agent_port) {
+    validate_node_host(host)?;
+    if !(1..=65535).contains(&agent_port) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
             "agent_port must be 1..=65535".into(),
         ));
     }
-    let id = Uuid::new_v4();
-    let node_cert = state
-        .pki
-        .issue_node_cert_bundle(req.name.trim(), req.host.trim())?;
+    if format != "caddyfile" && format != "json" {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "format must be 'caddyfile' or 'json'".into(),
+        ));
+    }
+    Ok(())
+}
 
+fn validate_node_host(host: &str) -> Result<(), ApiError> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() || trimmed.len() > 253 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "host must be a non-empty IP address or hostname".into(),
+        ));
+    }
+    if trimmed.chars().any(|c| {
+        c.is_whitespace() || c.is_control() || matches!(c, '/' | '@' | '?' | '#' | '\\' | '%')
+    }) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "host contains forbidden URL characters".into(),
+        ));
+    }
+
+    // Allow bracketed IPv6 only when the inner value parses strictly as an IPv6 address.
+    let candidate = if trimmed.starts_with('[') || trimmed.ends_with(']') {
+        let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "invalid bracketed IPv6 host".into(),
+            ));
+        };
+        if inner.parse::<std::net::Ipv6Addr>().is_err() {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "invalid bracketed IPv6 host".into(),
+            ));
+        }
+        inner
+    } else {
+        trimmed
+    };
+
+    if let Ok(ip) = candidate.parse::<IpAddr>() {
+        // Block cloud instance metadata endpoints (169.254.169.254 and IPv4-mapped ::ffff:169.254.169.254).
+        let is_metadata = match ip {
+            IpAddr::V4(v4) => v4.octets() == [169, 254, 169, 254],
+            IpAddr::V6(v6) => v6
+                .to_ipv4_mapped()
+                .is_some_and(|v4| v4.octets() == [169, 254, 169, 254]),
+        };
+        if is_metadata {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "cloud metadata IP address is not allowed as node host".into(),
+            ));
+        }
+        return Ok(());
+    }
+
+    // Not a valid IP address: reject any embedded `:port` and validate as RFC 1123 hostname.
+    if candidate.contains(':') {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "host must not include an embedded port; use agent_port instead".into(),
+        ));
+    }
+    let valid_hostname = !candidate.starts_with('.')
+        && !candidate.ends_with('.')
+        && !candidate.contains("..")
+        && candidate.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        });
+    if !valid_hostname {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "host must be a valid IP address or DNS hostname".into(),
+        ));
+    }
+    Ok(())
+}
+
+async fn create_node(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<CreateNodeReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    validate_node_fields(&req.name, &req.host, req.agent_port, &req.format)?;
+    let id = Uuid::new_v4();
+    let (node_cert, cert_sha256) = state
+        .pki
+        .issue_node_cert(req.name.trim(), req.host.trim())?;
+
+    let mut tx = state.db.begin().await?;
     let node: NodeRow = sqlx::query_as(
-        "INSERT INTO nodes (id, name, host, agent_port, region, tags, template_id, format, override_body, vars)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+        "INSERT INTO nodes (id, name, host, agent_port, region, tags, template_id, format, override_body, vars, cert_sha256)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
          RETURNING *",
     )
     .bind(id)
@@ -465,7 +678,8 @@ async fn create_node(
     .bind(&req.format)
     .bind(&req.override_body)
     .bind(&req.vars)
-    .fetch_one(&state.db)
+    .bind(&cert_sha256)
+    .fetch_one(&mut *tx)
     .await?;
 
     for file_id in &req.file_ids {
@@ -474,9 +688,10 @@ async fn create_node(
         )
         .bind(id)
         .bind(file_id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
 
     record_audit(
         &state,
@@ -509,9 +724,10 @@ async fn update_node(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateNodeReq>,
 ) -> ApiResult<Json<NodeRow>> {
+    let mut tx = state.db.begin().await?;
     let mut node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
         .bind(id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
 
     if let Some(name) = req.name {
@@ -545,6 +761,8 @@ async fn update_node(
         node.vars = vars;
     }
 
+    validate_node_fields(&node.name, &node.host, node.agent_port, &node.format)?;
+
     let updated: NodeRow = sqlx::query_as(
         "UPDATE nodes
          SET name = $2, host = $3, agent_port = $4, region = $5, tags = $6,
@@ -564,13 +782,13 @@ async fn update_node(
     .bind(&node.format)
     .bind(&node.override_body)
     .bind(&node.vars)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     if let Some(file_ids) = req.file_ids {
         sqlx::query("DELETE FROM node_files WHERE node_id = $1")
             .bind(id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
         for fid in file_ids {
             sqlx::query(
@@ -578,29 +796,29 @@ async fn update_node(
             )
             .bind(id)
             .bind(fid)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
         }
     }
 
     if let Some(cert_ids) = req.cert_ids {
-        sqlx::query(
-            "DELETE FROM node_certificates WHERE node_id = $1 AND NOT (cert_id = ANY($2))",
-        )
-        .bind(id)
-        .bind(&cert_ids)
-        .execute(&state.db)
-        .await?;
+        sqlx::query("DELETE FROM node_certificates WHERE node_id = $1 AND NOT (cert_id = ANY($2))")
+            .bind(id)
+            .bind(&cert_ids)
+            .execute(&mut *tx)
+            .await?;
         for cid in cert_ids {
             sqlx::query(
                 "INSERT INTO node_certificates (node_id, cert_id) VALUES ($1, $2) ON CONFLICT DO NOTHING",
             )
             .bind(id)
             .bind(cid)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
         }
     }
+
+    tx.commit().await?;
 
     record_audit(
         &state,
@@ -620,13 +838,18 @@ async fn delete_node(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let res = sqlx::query("DELETE FROM nodes WHERE id = $1")
-        .bind(id)
-        .execute(&state.db)
-        .await?;
-    if res.rows_affected() == 0 {
+    let deleted: Option<(Option<String>,)> =
+        sqlx::query_as("DELETE FROM nodes WHERE id = $1 RETURNING cert_sha256")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((old_sha,)) = deleted else {
         return Err(ApiError(StatusCode::NOT_FOUND, "node not found".into()));
+    };
+    if let Some(sha) = old_sha {
+        state.agent.evict_pinned_cert(&sha);
     }
+    state.remove_node_deploy_lock(id);
     record_audit(
         &state,
         &user.username,
@@ -648,18 +871,27 @@ async fn rotate_node_cert(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    let node_cert = state.pki.issue_node_cert_bundle(&node.name, &node.host)?;
+    let (node_cert, new_sha256) = state.pki.issue_node_cert(&node.name, &node.host)?;
+    sqlx::query("UPDATE nodes SET cert_sha256 = $2, updated_at = NOW() WHERE id = $1")
+        .bind(id)
+        .bind(&new_sha256)
+        .execute(&state.db)
+        .await?;
+    if let Some(old_sha) = node.cert_sha256.as_deref() {
+        state.agent.evict_pinned_cert(old_sha);
+    }
     record_audit(
         &state,
         &user.username,
         "node.rotate_cert",
         "node",
         &id.to_string(),
-        json!({ "name": node.name }),
+        json!({ "name": node.name, "cert_sha256": new_sha256 }),
     )
     .await;
     Ok(Json(json!({
         "node_cert": node_cert,
+        "cert_sha256": new_sha256,
         "agent_env_snippet": format!(
             "AGENT_LISTEN=0.0.0.0:{}\nNODE_CERT={}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=/etc/raddy/Raddyfile\nRADDY_METRICS_URL=http://127.0.0.1:9100\n",
             node.agent_port, node_cert
@@ -676,7 +908,15 @@ async fn poll_node_now(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    poll_one_node(&state, node.id, &node.host, node.agent_port).await;
+    poll_one_node(
+        &state,
+        node.id,
+        &node.host,
+        node.agent_port,
+        node.cert_sha256.as_deref(),
+        Some((node.last_seen_at, node.last_metrics)),
+    )
+    .await;
     let refreshed: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
         .bind(id)
         .fetch_one(&state.db)
@@ -697,11 +937,14 @@ async fn node_metrics(
 ) -> ApiResult<Json<Vec<MetricPointRow>>> {
     let minutes = q.minutes.unwrap_or(60).clamp(5, 14 * 24 * 60);
     let rows: Vec<MetricPointRow> = sqlx::query_as(
-        "SELECT recorded_at, payload
-         FROM node_metrics
-         WHERE node_id = $1 AND recorded_at >= NOW() - ($2::bigint * INTERVAL '1 minute')
-         ORDER BY recorded_at ASC
-         LIMIT 500",
+        "SELECT recorded_at, payload FROM (
+             SELECT recorded_at, payload
+             FROM node_metrics
+             WHERE node_id = $1 AND recorded_at >= NOW() - ($2::bigint * INTERVAL '1 minute')
+             ORDER BY recorded_at DESC
+             LIMIT 500
+         ) sub
+         ORDER BY recorded_at ASC",
     )
     .bind(id)
     .bind(minutes)
@@ -710,10 +953,115 @@ async fn node_metrics(
     Ok(Json(rows))
 }
 
-async fn resolve_node_render(
+fn decrypt_managed_file_content(
+    cipher: &SecretCipher,
+    id: Uuid,
+    stored: &str,
+) -> Result<String, ApiError> {
+    if SecretCipher::is_encrypted(stored) {
+        let aad = format!("managed_file:{id}");
+        cipher.decrypt_with_aad(stored, aad.as_bytes()).map_err(|err| {
+            tracing::error!(file_id = %id, error = %err, "could not decrypt secret managed file");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not decrypt secret managed file".into(),
+            )
+        })
+    } else {
+        // Transparent backwards-compatible fallback for legacy plaintext rows.
+        Ok(stored.to_owned())
+    }
+}
+
+async fn load_node_payload_files(
     state: &AppState,
-    node: &NodeRow,
-) -> ApiResult<(String, String, String, Vec<String>, Vec<AgentManagedFile>)> {
+    node_id: Uuid,
+) -> ApiResult<Vec<AgentManagedFile>> {
+    let files: Vec<ManagedFileRow> = sqlx::query_as(
+        "SELECT mf.*
+         FROM managed_files mf
+         INNER JOIN node_files nf ON nf.file_id = mf.id
+         WHERE nf.node_id = $1
+         ORDER BY mf.rel_path ASC",
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut payload_files = Vec::with_capacity(files.len());
+    for f in files {
+        let content = if f.is_secret {
+            decrypt_managed_file_content(&state.cipher, f.id, &f.content)?
+        } else {
+            f.content
+        };
+        payload_files.push(AgentManagedFile {
+            rel_path: f.rel_path,
+            content,
+            is_secret: f.is_secret,
+        });
+    }
+
+    // Also include any issued managed TLS certificates attached to this node.
+    let certs: Vec<CertificateRow> = sqlx::query_as(
+        "SELECT c.*
+         FROM certificates c
+         INNER JOIN node_certificates nc ON nc.cert_id = c.id
+         WHERE nc.node_id = $1
+           AND c.cert_pem IS NOT NULL
+           AND c.key_pem_enc IS NOT NULL
+         ORDER BY c.name ASC",
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    for cert in certs {
+        if let (Some(cert_pem), Some(key_enc)) = (cert.cert_pem, cert.key_pem_enc) {
+            let key_aad = format!("certificate_key:{}", cert.id);
+            let key_pem = state
+                .cipher
+                .decrypt_with_aad(&key_enc, key_aad.as_bytes())
+                .map_err(|err| {
+                    tracing::error!(
+                        cert_id = %cert.id,
+                        cert_name = %cert.name,
+                        error = %err,
+                        "could not decrypt certificate private key"
+                    );
+                    ApiError(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        format!(
+                            "could not decrypt private key for certificate {}",
+                            cert.name
+                        ),
+                    )
+                })?;
+            payload_files.push(AgentManagedFile {
+                rel_path: format!("certs/{}.crt", cert.name),
+                content: cert_pem,
+                is_secret: false,
+            });
+            payload_files.push(AgentManagedFile {
+                rel_path: format!("certs/{}.key", cert.name),
+                content: key_pem,
+                is_secret: true,
+            });
+        }
+    }
+
+    Ok(payload_files)
+}
+
+struct RenderedNodeConfig {
+    format: String,
+    rendered: String,
+    sha256: String,
+    unresolved: Vec<String>,
+    files: Vec<AgentManagedFile>,
+}
+
+async fn resolve_node_render(state: &AppState, node: &NodeRow) -> ApiResult<RenderedNodeConfig> {
     let template: Option<TemplateRow> = if let Some(tid) = node.template_id {
         sqlx::query_as("SELECT * FROM templates WHERE id = $1")
             .bind(tid)
@@ -747,68 +1095,15 @@ async fn resolve_node_render(
         &node.vars,
     );
 
-    let files: Vec<ManagedFileRow> = sqlx::query_as(
-        "SELECT mf.*
-         FROM managed_files mf
-         INNER JOIN node_files nf ON nf.file_id = mf.id
-         WHERE nf.node_id = $1
-         ORDER BY mf.rel_path ASC",
-    )
-    .bind(node.id)
-    .fetch_all(&state.db)
-    .await?;
+    let payload_files = load_node_payload_files(state, node.id).await?;
 
-    let mut payload_files: Vec<AgentManagedFile> = files
-        .into_iter()
-        .map(|f| AgentManagedFile {
-            rel_path: f.rel_path,
-            content: f.content,
-            is_secret: f.is_secret,
-        })
-        .collect();
-
-    // Also include any issued managed TLS certificates attached to this node.
-    let certs: Vec<CertificateRow> = sqlx::query_as(
-        "SELECT c.*
-         FROM certificates c
-         INNER JOIN node_certificates nc ON nc.cert_id = c.id
-         WHERE nc.node_id = $1
-           AND c.cert_pem IS NOT NULL
-           AND c.key_pem_enc IS NOT NULL
-         ORDER BY c.name ASC",
-    )
-    .bind(node.id)
-    .fetch_all(&state.db)
-    .await?;
-
-    for cert in certs {
-        if let (Some(cert_pem), Some(key_enc)) = (cert.cert_pem, cert.key_pem_enc) {
-            let key_pem = state.cipher.decrypt(&key_enc).map_err(|e| {
-                ApiError(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("could not decrypt private key for certificate {}: {e}", cert.name),
-                )
-            })?;
-            payload_files.push(AgentManagedFile {
-                rel_path: format!("certs/{}.crt", cert.name),
-                content: cert_pem,
-                is_secret: false,
-            });
-            payload_files.push(AgentManagedFile {
-                rel_path: format!("certs/{}.key", cert.name),
-                content: key_pem,
-                is_secret: true,
-            });
-        }
-    }
-
-    Ok((
+    Ok(RenderedNodeConfig {
         format,
-        rendered.rendered,
-        rendered.sha256,
-        rendered.unresolved,
-        payload_files,
-    ))
+        rendered: rendered.rendered,
+        sha256: rendered.sha256,
+        unresolved: rendered.unresolved,
+        files: payload_files,
+    })
 }
 
 async fn render_node_config(
@@ -820,13 +1115,13 @@ async fn render_node_config(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    let (format, rendered, sha256, unresolved, files) = resolve_node_render(&state, &node).await?;
+    let resolved = resolve_node_render(&state, &node).await?;
     Ok(Json(json!({
-        "format": format,
-        "rendered": rendered,
-        "sha256": sha256,
-        "unresolved_vars": unresolved,
-        "files": files.iter().map(|f| json!({
+        "format": resolved.format,
+        "rendered": resolved.rendered,
+        "sha256": resolved.sha256,
+        "unresolved_vars": resolved.unresolved,
+        "files": resolved.files.iter().map(|f| json!({
             "rel_path": f.rel_path,
             "is_secret": f.is_secret,
             "bytes": f.content.len(),
@@ -845,7 +1140,7 @@ async fn fetch_live_config(
         .await?;
     let live = state
         .agent
-        .live_config(&node.host, node.agent_port)
+        .live_config(&node.host, node.agent_port, node.cert_sha256.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(serde_json::to_value(live).unwrap_or_default()))
@@ -860,25 +1155,26 @@ async fn validate_node_config(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    let (format, rendered, sha256, unresolved, files) = resolve_node_render(&state, &node).await?;
+    let resolved = resolve_node_render(&state, &node).await?;
     let result = state
         .agent
         .deploy(
             &node.host,
             node.agent_port,
+            node.cert_sha256.as_deref(),
             &AgentDeployRequest {
                 revision_id: None,
-                format,
-                content: rendered,
-                files,
+                format: resolved.format,
+                content: resolved.rendered,
+                files: resolved.files,
                 dry_run: true,
             },
         )
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     Ok(Json(json!({
-        "sha256": sha256,
-        "unresolved_vars": unresolved,
+        "sha256": resolved.sha256,
+        "unresolved_vars": resolved.unresolved,
         "result": result,
     })))
 }
@@ -892,11 +1188,21 @@ async fn execute_node_deploy(
     sha256: String,
     files: Vec<AgentManagedFile>,
 ) -> ApiResult<Value> {
+    // Serialize concurrent deploys per node so revision_num allocation, agent swaps,
+    // and last_deployed_sha256 updates never race.
+    let node_lock = state.node_deploy_lock(node.id);
+    let _deploy_guard = node_lock.lock().await;
+
+    let mut tx = state.db.begin().await?;
+    let _: (Uuid,) = sqlx::query_as("SELECT id FROM nodes WHERE id = $1 FOR UPDATE")
+        .bind(node.id)
+        .fetch_one(&mut *tx)
+        .await?;
     let next_rev: (i32,) = sqlx::query_as(
         "SELECT COALESCE(MAX(revision_num), 0) + 1 FROM config_revisions WHERE node_id = $1",
     )
     .bind(node.id)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     let rev_id = Uuid::new_v4();
@@ -911,14 +1217,16 @@ async fn execute_node_deploy(
     .bind(&rendered)
     .bind(&sha256)
     .bind(actor)
-    .execute(&state.db)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
 
     let agent_res = state
         .agent
         .deploy(
             &node.host,
             node.agent_port,
+            node.cert_sha256.as_deref(),
             &AgentDeployRequest {
                 revision_id: Some(rev_id.to_string()),
                 format,
@@ -1032,21 +1340,24 @@ async fn deploy_node_config(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    let (format, rendered, sha256, unresolved, files) = resolve_node_render(&state, &node).await?;
-    if !unresolved.is_empty() {
+    let resolved = resolve_node_render(&state, &node).await?;
+    if !resolved.unresolved.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            format!("unresolved template variables: {}", unresolved.join(", ")),
+            format!(
+                "unresolved template variables: {}",
+                resolved.unresolved.join(", ")
+            ),
         ));
     }
     let out = execute_node_deploy(
         &state,
         &node,
         &user.username,
-        format,
-        rendered,
-        sha256,
-        files,
+        resolved.format,
+        resolved.rendered,
+        resolved.sha256,
+        resolved.files,
     )
     .await?;
     Ok(Json(out))
@@ -1063,7 +1374,7 @@ async fn reload_node(
         .await?;
     let res = state
         .agent
-        .reload(&node.host, node.agent_port)
+        .reload(&node.host, node.agent_port, node.cert_sha256.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
     record_audit(
@@ -1107,22 +1418,7 @@ async fn rollback_revision(
             .bind(node_id)
             .fetch_one(&state.db)
             .await?;
-    let files: Vec<ManagedFileRow> = sqlx::query_as(
-        "SELECT mf.* FROM managed_files mf
-         INNER JOIN node_files nf ON nf.file_id = mf.id
-         WHERE nf.node_id = $1",
-    )
-    .bind(node_id)
-    .fetch_all(&state.db)
-    .await?;
-    let payload_files = files
-        .into_iter()
-        .map(|f| AgentManagedFile {
-            rel_path: f.rel_path,
-            content: f.content,
-            is_secret: f.is_secret,
-        })
-        .collect();
+    let payload_files = load_node_payload_files(&state, node_id).await?;
 
     let out = execute_node_deploy(
         &state,
@@ -1252,8 +1548,61 @@ async fn delete_template(
     Ok(Json(json!({ "ok": true })))
 }
 
+struct TempDirGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempDirGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path: Some(path) }
+    }
+
+    async fn cleanup(mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = tokio::fs::remove_dir_all(path).await;
+        }
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(path) = self.path.take() {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+async fn create_dir_mode(path: &std::path::Path, mode: u32) -> std::io::Result<()> {
+    let mut builder = tokio::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        builder.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    builder.create(path).await
+}
+
+async fn write_file_mode(path: &std::path::Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+
+    let mut opts = tokio::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        opts.mode(mode);
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut file = opts.open(path).await?;
+    file.write_all(bytes).await?;
+    file.flush().await
+}
+
 /// Validates a profile draft locally on the panel using the local `raddy validate` binary,
-/// staging managed files & issued certificates into a temporary directory so paths resolve cleanly.
+/// staging non-secret managed files and ephemeral dummy TLS certs/placeholders into a `0o700`
+/// temporary directory with a clean environment so no panel secrets can leak.
 async fn validate_template_local(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
@@ -1282,55 +1631,99 @@ async fn validate_template_local(
 
     let tmp_dir = std::env::temp_dir().join(format!("raddy-panel-validate-{}", Uuid::new_v4()));
     let managed_dir = tmp_dir.join("managed");
-    if let Err(err) = tokio::fs::create_dir_all(&managed_dir).await {
+    if let Err(err) = create_dir_mode(&tmp_dir, 0o700).await {
         return Err(ApiError(
             StatusCode::INTERNAL_SERVER_ERROR,
             format!("could not create validation temp dir: {err}"),
         ));
     }
+    // RAII guard ensures /tmp is cleaned up even if the client disconnects and Axum cancels the future.
+    let tmp_guard = TempDirGuard::new(tmp_dir.clone());
+
+    if let Err(err) = create_dir_mode(&managed_dir, 0o700).await {
+        tmp_guard.cleanup().await;
+        return Err(ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("could not create validation managed dir: {err}"),
+        ));
+    }
 
     let result = async {
-        // Stage managed files so directives like `remote_ip_file managed/...` validate accurately.
+        // Load managed file metadata and issued ACME cert domains so our throwaway ephemeral
+        // dummy TLS cert covers every real site SAN without ever reading or staging real secrets.
         let files: Vec<ManagedFileRow> = sqlx::query_as("SELECT * FROM managed_files")
             .fetch_all(&state.db)
             .await?;
+        let certs: Vec<(String, Vec<String>)> = sqlx::query_as(
+            "SELECT name, domains FROM certificates WHERE cert_pem IS NOT NULL AND key_pem_enc IS NOT NULL",
+        )
+        .fetch_all(&state.db)
+        .await?;
+
+        let mut dummy_sans: Vec<String> = Vec::new();
+        for f in &files {
+            if !f.is_secret && (f.kind == "tls_cert" || f.content.contains("BEGIN CERTIFICATE")) {
+                dummy_sans.extend(extract_cert_sans(&f.content));
+            }
+        }
+        for (_, domains) in &certs {
+            dummy_sans.extend(domains.iter().cloned());
+        }
+
+        // Generate ONE throwaway ephemeral self-signed cert/key pair so TLS directives validate
+        // without ever decrypting or writing real private keys or write-only secrets to /tmp.
+        let (dummy_cert_pem, dummy_key_pem) =
+            generate_ephemeral_dummy_cert(&dummy_sans).map_err(|err| {
+                tracing::error!(error = %err, "failed to generate ephemeral validation certificate");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "could not prepare validation certificates".into(),
+                )
+            })?;
+
+        // Stage managed files so directives like `remote_ip_file managed/...` validate accurately.
+        // Never stage real `is_secret` file contents or real TLS keys!
         for f in files {
             if validate_rel_path(&f.rel_path).is_err() {
                 continue;
             }
             let target = managed_dir.join(&f.rel_path);
             if let Some(parent) = target.parent() {
-                let _ = tokio::fs::create_dir_all(parent).await;
+                let _ = create_dir_mode(parent, 0o700).await;
             }
-            let _ = tokio::fs::write(&target, f.content.as_bytes()).await;
+            if f.kind == "tls_cert" {
+                let _ = write_file_mode(&target, dummy_cert_pem.as_bytes(), 0o600).await;
+            } else if f.kind == "tls_key" {
+                let _ = write_file_mode(&target, dummy_key_pem.as_bytes(), 0o600).await;
+            } else if f.is_secret {
+                let placeholder = b"# placeholder for write-only secret managed file\n";
+                let _ = write_file_mode(&target, placeholder, 0o600).await;
+            } else {
+                let _ = write_file_mode(&target, f.content.as_bytes(), 0o600).await;
+            }
         }
 
-        // Stage issued certificates so directives like `tls managed/certs/X.crt managed/certs/X.key` validate.
-        let certs: Vec<CertificateRow> = sqlx::query_as(
-            "SELECT * FROM certificates WHERE cert_pem IS NOT NULL AND key_pem_enc IS NOT NULL",
-        )
-        .fetch_all(&state.db)
-        .await?;
+        // Stage throwaway dummy certs for issued ACME certificates so `tls managed/certs/X.{crt,key}`
+        // paths and syntax validate with zero real key exposure.
         if !certs.is_empty() {
             let certs_dir = managed_dir.join("certs");
-            let _ = tokio::fs::create_dir_all(&certs_dir).await;
-            for c in certs {
-                if let (Some(cert_pem), Some(key_enc)) = (c.cert_pem, c.key_pem_enc)
-                    && let Ok(key_pem) = state.cipher.decrypt(&key_enc)
-                {
-                    let _ = tokio::fs::write(certs_dir.join(format!("{}.crt", c.name)), cert_pem).await;
-                    let key_path = certs_dir.join(format!("{}.key", c.name));
-                    let _ = tokio::fs::write(&key_path, key_pem).await;
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        let _ = tokio::fs::set_permissions(
-                            &key_path,
-                            std::fs::Permissions::from_mode(0o600),
-                        )
-                        .await;
-                    }
+            let _ = create_dir_mode(&certs_dir, 0o700).await;
+            for (name, _) in certs {
+                if validate_cert_name(&name).is_err() {
+                    continue;
                 }
+                let _ = write_file_mode(
+                    &certs_dir.join(format!("{name}.crt")),
+                    dummy_cert_pem.as_bytes(),
+                    0o600,
+                )
+                .await;
+                let _ = write_file_mode(
+                    &certs_dir.join(format!("{name}.key")),
+                    dummy_key_pem.as_bytes(),
+                    0o600,
+                )
+                .await;
             }
         }
 
@@ -1340,7 +1733,7 @@ async fn validate_template_local(
             "Raddyfile"
         };
         let cfg_path = tmp_dir.join(filename);
-        tokio::fs::write(&cfg_path, rendered.rendered.as_bytes())
+        write_file_mode(&cfg_path, rendered.rendered.as_bytes(), 0o600)
             .await
             .map_err(|e| {
                 ApiError(
@@ -1350,22 +1743,23 @@ async fn validate_template_local(
             })?;
 
         let bin = resolve_raddy_bin(&state.config.raddy_bin);
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tokio::process::Command::new(&bin)
-                .args(["validate", "--config"])
-                .arg(&cfg_path)
-                .current_dir(&tmp_dir)
-                .output(),
-        )
-        .await
-        .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "raddy validate timed out".into()))?
-        .map_err(|e| {
-            ApiError(
-                StatusCode::BAD_REQUEST,
-                format!("could not execute local raddy binary ({bin}): {e}"),
-            )
-        })?;
+        let mut cmd = tokio::process::Command::new(&bin);
+        cmd.env_clear()
+            .env("PATH", "/usr/local/bin:/usr/bin:/bin")
+            .kill_on_drop(true)
+            .args(["validate", "--config"])
+            .arg(&cfg_path)
+            .current_dir(&tmp_dir);
+
+        let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
+            .await
+            .map_err(|_| ApiError(StatusCode::GATEWAY_TIMEOUT, "raddy validate timed out".into()))?
+            .map_err(|e| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("could not execute local raddy binary ({bin}): {e}"),
+                )
+            })?;
 
         let tmp_prefix = format!("{}/", tmp_dir.display());
         let clean = |bytes: &[u8]| {
@@ -1397,7 +1791,7 @@ async fn validate_template_local(
     }
     .await;
 
-    let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+    tmp_guard.cleanup().await;
     Ok(Json(result?))
 }
 
@@ -1427,15 +1821,15 @@ async fn deploy_template_nodes(
     let mut results = Vec::with_capacity(nodes.len());
     for node in &nodes {
         let outcome = match resolve_node_render(&state, node).await {
-            Ok((format, rendered, sha256, unresolved, files)) if unresolved.is_empty() => {
+            Ok(resolved) if resolved.unresolved.is_empty() => {
                 match execute_node_deploy(
                     &state,
                     node,
                     &user.username,
-                    format,
-                    rendered,
-                    sha256,
-                    files,
+                    resolved.format,
+                    resolved.rendered,
+                    resolved.sha256,
+                    resolved.files,
                 )
                 .await
                 {
@@ -1443,9 +1837,9 @@ async fn deploy_template_nodes(
                     Err(e) => json!({ "ok": false, "error": e.1 }),
                 }
             }
-            Ok((_, _, _, unresolved, _)) => json!({
+            Ok(resolved) => json!({
                 "ok": false,
-                "error": format!("unresolved vars: {}", unresolved.join(", "))
+                "error": format!("unresolved vars: {}", resolved.unresolved.join(", "))
             }),
             Err(e) => json!({ "ok": false, "error": e.1 }),
         };
@@ -1466,7 +1860,7 @@ async fn deploy_template_nodes(
 
 fn mask_secret_file(mut row: ManagedFileRow) -> ManagedFileRow {
     if row.is_secret {
-        row.content = "•••••••• (secret — write-only)".to_owned();
+        row.content = SECRET_MASK_PLACEHOLDER.to_owned();
     }
     row
 }
@@ -1500,8 +1894,30 @@ async fn create_file(
     Json(req): Json<UpsertFileReq>,
 ) -> ApiResult<(StatusCode, Json<ManagedFileRow>)> {
     validate_rel_path(&req.rel_path)?;
+    if req.content == SECRET_MASK_PLACEHOLDER {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "refusing to store secret mask placeholder as file content".into(),
+        ));
+    }
     let id = Uuid::new_v4();
     let sha = sha256_str(&req.content);
+    let stored_content = if req.is_secret {
+        let aad = format!("managed_file:{id}");
+        state
+            .cipher
+            .encrypt_with_aad(&req.content, aad.as_bytes())
+            .map_err(|err| {
+                tracing::error!(file_id = %id, error = %err, "failed to encrypt secret managed file");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal encryption error".into(),
+                )
+            })?
+    } else {
+        req.content.clone()
+    };
+
     let row: ManagedFileRow = sqlx::query_as(
         "INSERT INTO managed_files (id, name, rel_path, kind, content, is_secret, sha256)
          VALUES ($1, $2, $3, $4, $5, $6, $7)
@@ -1511,7 +1927,7 @@ async fn create_file(
     .bind(req.name.trim())
     .bind(req.rel_path.trim())
     .bind(&req.kind)
-    .bind(&req.content)
+    .bind(&stored_content)
     .bind(req.is_secret)
     .bind(&sha)
     .fetch_one(&state.db)
@@ -1533,10 +1949,50 @@ async fn update_file(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
-    Json(req): Json<UpsertFileReq>,
+    Json(req): Json<UpdateFileReq>,
 ) -> ApiResult<Json<ManagedFileRow>> {
     validate_rel_path(&req.rel_path)?;
-    let sha = sha256_str(&req.content);
+    let existing: ManagedFileRow = sqlx::query_as("SELECT * FROM managed_files WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    let plaintext = match req.content {
+        Some(content) => {
+            if content == SECRET_MASK_PLACEHOLDER {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "refusing to overwrite file with secret mask placeholder".into(),
+                ));
+            }
+            content
+        }
+        None => {
+            if existing.is_secret {
+                decrypt_managed_file_content(&state.cipher, id, &existing.content)?
+            } else {
+                existing.content
+            }
+        }
+    };
+
+    let sha = sha256_str(&plaintext);
+    let stored_content = if req.is_secret {
+        let aad = format!("managed_file:{id}");
+        state
+            .cipher
+            .encrypt_with_aad(&plaintext, aad.as_bytes())
+            .map_err(|err| {
+                tracing::error!(file_id = %id, error = %err, "failed to encrypt secret managed file");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal encryption error".into(),
+                )
+            })?
+    } else {
+        plaintext
+    };
+
     let row: ManagedFileRow = sqlx::query_as(
         "UPDATE managed_files
          SET name = $2, rel_path = $3, kind = $4, content = $5, is_secret = $6, sha256 = $7, updated_at = NOW()
@@ -1547,7 +2003,7 @@ async fn update_file(
     .bind(req.name.trim())
     .bind(req.rel_path.trim())
     .bind(&req.kind)
-    .bind(&req.content)
+    .bind(&stored_content)
     .bind(req.is_secret)
     .bind(&sha)
     .fetch_one(&state.db)
@@ -1645,9 +2101,7 @@ fn normalize_and_validate_domains(domains: &[String]) -> Result<Vec<String>, Api
                 !label.is_empty()
                     && !label.starts_with('-')
                     && !label.ends_with('-')
-                    && label
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
             });
         if !valid {
             return Err(ApiError(
@@ -1724,10 +2178,17 @@ async fn verify_saved_acme_provider(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
+    let token_aad = format!("acme_provider_token:{}", provider.id);
     let token = state
         .cipher
-        .decrypt(&provider.api_token_enc)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        .decrypt_with_aad(&provider.api_token_enc, token_aad.as_bytes())
+        .map_err(|err| {
+            tracing::error!(provider_id = %provider.id, error = %err, "failed to decrypt provider API token");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal encryption error".into(),
+            )
+        })?;
     let result = verify_cloudflare_token(&token)
         .await
         .map_err(|e| ApiError(StatusCode::BAD_REQUEST, format!("{e:#}")))?;
@@ -1760,12 +2221,19 @@ async fn create_acme_provider(
         ));
     }
 
+    let id = Uuid::new_v4();
+    let token_aad = format!("acme_provider_token:{id}");
     let token_enc = state
         .cipher
-        .encrypt(token)
-        .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+        .encrypt_with_aad(token, token_aad.as_bytes())
+        .map_err(|err| {
+            tracing::error!(provider_id = %id, error = %err, "failed to encrypt provider API token");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal encryption error".into(),
+            )
+        })?;
     let hint = mask_token(token);
-    let id = Uuid::new_v4();
 
     let row: AcmeProviderRow = sqlx::query_as(
         "INSERT INTO acme_providers (id, name, provider, email, token_hint, api_token_enc)
@@ -1829,10 +2297,17 @@ async fn update_acme_provider(
     if let Some(raw_token) = req.api_token {
         let trimmed = raw_token.trim();
         if !trimmed.is_empty() {
+            let token_aad = format!("acme_provider_token:{id}");
             row.api_token_enc = state
                 .cipher
-                .encrypt(trimmed)
-                .map_err(|e| ApiError(StatusCode::INTERNAL_SERVER_ERROR, format!("{e:#}")))?;
+                .encrypt_with_aad(trimmed, token_aad.as_bytes())
+                .map_err(|err| {
+                    tracing::error!(provider_id = %id, error = %err, "failed to encrypt provider API token");
+                    ApiError(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal encryption error".into(),
+                    )
+                })?;
             row.token_hint = mask_token(trimmed);
         }
     }
@@ -1911,15 +2386,18 @@ fn serialize_cert_with_nodes(
     provider_name: Option<&str>,
     links: &[NodeCertificateRow],
 ) -> Value {
-    let effective_status = if cert.status == "issuing" || cert.status == "error" || cert.status == "pending" {
-        cert.status.as_str()
-    } else {
-        compute_cert_status(cert.not_after, cert.renew_before_days)
-    };
+    let effective_status =
+        if cert.status == "issuing" || cert.status == "error" || cert.status == "pending" {
+            cert.status.as_str()
+        } else {
+            compute_cert_status(cert.not_after, cert.renew_before_days)
+        };
     let node_states: Vec<Value> = links
         .iter()
         .map(|l| {
-            let synced = cert.sha256.is_some() && l.last_pushed_sha256 == cert.sha256 && l.last_push_error.is_none();
+            let synced = cert.sha256.is_some()
+                && l.last_pushed_sha256 == cert.sha256
+                && l.last_push_error.is_none();
             json!({
                 "node_id": l.node_id,
                 "synced": synced,
@@ -1960,34 +2438,100 @@ fn serialize_cert_with_nodes(
     })
 }
 
+fn serialize_cert_summary_with_nodes(
+    cert: &CertificateSummaryRow,
+    provider_name: Option<&str>,
+    links: &[NodeCertificateRow],
+) -> Value {
+    let effective_status =
+        if cert.status == "issuing" || cert.status == "error" || cert.status == "pending" {
+            cert.status.as_str()
+        } else {
+            compute_cert_status(cert.not_after, cert.renew_before_days)
+        };
+    let node_states: Vec<Value> = links
+        .iter()
+        .map(|l| {
+            let synced = cert.sha256.is_some()
+                && l.last_pushed_sha256 == cert.sha256
+                && l.last_push_error.is_none();
+            json!({
+                "node_id": l.node_id,
+                "synced": synced,
+                "last_pushed_sha256": l.last_pushed_sha256,
+                "last_pushed_at": l.last_pushed_at,
+                "last_push_error": l.last_push_error,
+            })
+        })
+        .collect();
+    let node_ids: Vec<Uuid> = links.iter().map(|l| l.node_id).collect();
+
+    json!({
+        "id": cert.id,
+        "name": cert.name,
+        "domains": cert.domains,
+        "provider_id": cert.provider_id,
+        "provider_name": provider_name,
+        "environment": cert.environment,
+        "auto_renew": cert.auto_renew,
+        "renew_before_days": cert.renew_before_days,
+        "status": effective_status,
+        "issue_step": cert.issue_step,
+        "has_cert": cert.has_cert,
+        "cert_path": format!("managed/certs/{}.crt", cert.name),
+        "key_path": format!("managed/certs/{}.key", cert.name),
+        "sha256": cert.sha256,
+        "issuer": cert.issuer,
+        "serial": cert.serial,
+        "not_before": cert.not_before,
+        "not_after": cert.not_after,
+        "last_error": cert.last_error,
+        "last_issued_at": cert.last_issued_at,
+        "last_attempt_at": cert.last_attempt_at,
+        "node_ids": node_ids,
+        "node_states": node_states,
+        "created_at": cert.created_at,
+        "updated_at": cert.updated_at,
+    })
+}
+
 async fn list_certificates(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Value>> {
-    let certs: Vec<CertificateRow> =
-        sqlx::query_as("SELECT * FROM certificates ORDER BY created_at DESC")
-            .fetch_all(&state.db)
-            .await?;
-    let providers: Vec<AcmeProviderRow> = sqlx::query_as("SELECT * FROM acme_providers")
-        .fetch_all(&state.db)
-        .await?;
-    let links: Vec<NodeCertificateRow> = sqlx::query_as("SELECT * FROM node_certificates")
-        .fetch_all(&state.db)
-        .await?;
+    let (certs, providers, links): (
+        Vec<CertificateSummaryRow>,
+        Vec<(Uuid, String)>,
+        Vec<NodeCertificateRow>,
+    ) = tokio::try_join!(
+        sqlx::query_as(
+            "SELECT id, name, domains, provider_id, environment, auto_renew, renew_before_days,
+                    status, issue_step, (cert_pem IS NOT NULL) AS has_cert, sha256, issuer,
+                    serial, not_before, not_after, last_error, last_issued_at, last_attempt_at,
+                    created_at, updated_at
+             FROM certificates
+             ORDER BY created_at DESC",
+        )
+        .fetch_all(&state.db),
+        sqlx::query_as("SELECT id, name FROM acme_providers").fetch_all(&state.db),
+        sqlx::query_as("SELECT * FROM node_certificates").fetch_all(&state.db),
+    )?;
+
+    let provider_map: HashMap<Uuid, String> = providers.into_iter().collect();
+    let mut links_by_cert: HashMap<Uuid, Vec<NodeCertificateRow>> = HashMap::new();
+    for link in links {
+        links_by_cert.entry(link.cert_id).or_default().push(link);
+    }
 
     let items: Vec<Value> = certs
         .iter()
         .map(|c| {
             let pname = c
                 .provider_id
-                .and_then(|pid| providers.iter().find(|p| p.id == pid))
-                .map(|p| p.name.as_str());
-            let cert_links: Vec<NodeCertificateRow> = links
-                .iter()
-                .filter(|l| l.cert_id == c.id)
-                .cloned()
-                .collect();
-            serialize_cert_with_nodes(c, pname, &cert_links)
+                .and_then(|pid| provider_map.get(&pid))
+                .map(String::as_str);
+            let cert_links = links_by_cert.get(&c.id).map(Vec::as_slice).unwrap_or(&[]);
+            serialize_cert_summary_with_nodes(c, pname, cert_links)
         })
         .collect();
 
@@ -2049,6 +2593,7 @@ async fn create_certificate(
     };
 
     let id = Uuid::new_v4();
+    let mut tx = state.db.begin().await?;
     let cert: CertificateRow = sqlx::query_as(
         "INSERT INTO certificates (id, name, domains, provider_id, environment, auto_renew, renew_before_days, status)
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
@@ -2062,7 +2607,7 @@ async fn create_certificate(
     .bind(req.auto_renew)
     .bind(renew_days)
     .bind(initial_status)
-    .fetch_one(&state.db)
+    .fetch_one(&mut *tx)
     .await?;
 
     for node_id in &req.node_ids {
@@ -2071,9 +2616,10 @@ async fn create_certificate(
         )
         .bind(node_id)
         .bind(id)
-        .execute(&state.db)
+        .execute(&mut *tx)
         .await?;
     }
+    tx.commit().await?;
 
     record_audit(
         &state,
@@ -2120,16 +2666,28 @@ async fn update_certificate(
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateCertificateReq>,
 ) -> ApiResult<Json<Value>> {
+    let mut tx = state.db.begin().await?;
     let mut cert: CertificateRow = sqlx::query_as("SELECT * FROM certificates WHERE id = $1")
         .bind(id)
-        .fetch_one(&state.db)
+        .fetch_one(&mut *tx)
         .await?;
 
+    let mut name_changed = false;
+    let mut needs_reissue = false;
+
     if let Some(name) = req.name {
-        cert.name = validate_cert_name(&name)?;
+        let validated = validate_cert_name(&name)?;
+        if validated != cert.name {
+            name_changed = true;
+            cert.name = validated;
+        }
     }
     if let Some(domains) = req.domains {
-        cert.domains = normalize_and_validate_domains(&domains)?;
+        let normalized = normalize_and_validate_domains(&domains)?;
+        if normalized != cert.domains {
+            needs_reissue = true;
+            cert.domains = normalized;
+        }
     }
     if let Some(provider_id) = req.provider_id {
         cert.provider_id = provider_id;
@@ -2141,7 +2699,10 @@ async fn update_certificate(
                 "environment must be 'production' or 'staging'".into(),
             ));
         }
-        cert.environment = env;
+        if env != cert.environment {
+            needs_reissue = true;
+            cert.environment = env;
+        }
     }
     if let Some(auto_renew) = req.auto_renew {
         cert.auto_renew = auto_renew;
@@ -2149,11 +2710,14 @@ async fn update_certificate(
     if let Some(days) = req.renew_before_days {
         cert.renew_before_days = days.clamp(1, 60);
     }
+    if needs_reissue && cert.status != "issuing" {
+        cert.status = "pending".to_owned();
+    }
 
     let updated: CertificateRow = sqlx::query_as(
         "UPDATE certificates
          SET name = $2, domains = $3, provider_id = $4, environment = $5,
-             auto_renew = $6, renew_before_days = $7, updated_at = NOW()
+             auto_renew = $6, renew_before_days = $7, status = $8, updated_at = NOW()
          WHERE id = $1
          RETURNING *",
     )
@@ -2164,18 +2728,24 @@ async fn update_certificate(
     .bind(&cert.environment)
     .bind(cert.auto_renew)
     .bind(cert.renew_before_days)
-    .fetch_one(&state.db)
+    .bind(&cert.status)
+    .fetch_one(&mut *tx)
     .await?;
+
+    if name_changed {
+        sqlx::query("UPDATE node_certificates SET last_pushed_sha256 = NULL WHERE cert_id = $1")
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
 
     if let Some(node_ids) = req.node_ids {
         // Remove detached nodes while preserving push metadata on still-attached nodes.
-        sqlx::query(
-            "DELETE FROM node_certificates WHERE cert_id = $1 AND NOT (node_id = ANY($2))",
-        )
-        .bind(id)
-        .bind(&node_ids)
-        .execute(&state.db)
-        .await?;
+        sqlx::query("DELETE FROM node_certificates WHERE cert_id = $1 AND NOT (node_id = ANY($2))")
+            .bind(id)
+            .bind(&node_ids)
+            .execute(&mut *tx)
+            .await?;
 
         for nid in &node_ids {
             sqlx::query(
@@ -2183,10 +2753,12 @@ async fn update_certificate(
             )
             .bind(nid)
             .bind(id)
-            .execute(&state.db)
+            .execute(&mut *tx)
             .await?;
         }
     }
+
+    tx.commit().await?;
 
     record_audit(
         &state,
@@ -2262,16 +2834,20 @@ async fn issue_certificate(
             "assign a Cloudflare DNS provider before issuing".into(),
         ));
     }
-    if cert.status == "issuing" {
-        return Ok(Json(json!({ "ok": true, "status": "issuing" })));
-    }
 
-    sqlx::query(
-        "UPDATE certificates SET status = 'issuing', last_error = NULL, updated_at = NOW() WHERE id = $1",
+    let claimed: Option<(Uuid,)> = sqlx::query_as(
+        "UPDATE certificates
+         SET status = 'issuing', issue_step = 'acme_order', last_error = NULL, updated_at = NOW()
+         WHERE id = $1 AND status != 'issuing'
+         RETURNING id",
     )
     .bind(id)
-    .execute(&state.db)
+    .fetch_optional(&state.db)
     .await?;
+
+    if claimed.is_none() {
+        return Ok(Json(json!({ "ok": true, "status": "issuing" })));
+    }
 
     record_audit(
         &state,
@@ -2315,6 +2891,7 @@ pub(crate) async fn push_certificate_to_nodes(
          FROM nodes n
          INNER JOIN node_certificates nc ON nc.node_id = n.id
          WHERE nc.cert_id = $1
+           AND n.enabled = TRUE
          ORDER BY n.name ASC",
     )
     .bind(cert_id)
@@ -2324,9 +2901,37 @@ pub(crate) async fn push_certificate_to_nodes(
     let mut results = Vec::new();
     for node in nodes {
         match resolve_node_render(state, &node).await {
-            Ok((format, rendered, sha256, _, files)) => {
-                match execute_node_deploy(state, &node, actor, format, rendered, sha256, files)
-                    .await
+            Ok(resolved) if !resolved.unresolved.is_empty() => {
+                let msg = format!(
+                    "unresolved template variables: {}",
+                    resolved.unresolved.join(", ")
+                );
+                let _ = sqlx::query(
+                    "UPDATE node_certificates SET last_push_error = $3 WHERE node_id = $1 AND cert_id = $2",
+                )
+                .bind(node.id)
+                .bind(cert_id)
+                .bind(&msg)
+                .execute(&state.db)
+                .await;
+                results.push(json!({
+                    "node_id": node.id,
+                    "node_name": node.name,
+                    "ok": false,
+                    "error": msg,
+                }));
+            }
+            Ok(resolved) => {
+                match execute_node_deploy(
+                    state,
+                    &node,
+                    actor,
+                    resolved.format,
+                    resolved.rendered,
+                    resolved.sha256,
+                    resolved.files,
+                )
+                .await
                 {
                     Ok(deploy_val) => {
                         let ok = deploy_val

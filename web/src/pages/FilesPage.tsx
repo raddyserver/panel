@@ -62,6 +62,15 @@ export function FilesPage({
   const pathInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    };
+  }, []);
 
   const activeFile = useMemo(() => {
     if (creating) return null;
@@ -145,7 +154,11 @@ export function FilesPage({
       setRelPath(prefill?.relPath ?? '');
       setContent(prefill?.content ?? '');
       setIsSecret(prefill?.isSecret ?? false);
-      setTimeout(() => pathInputRef.current?.focus(), 20);
+      if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = window.setTimeout(() => {
+        focusTimerRef.current = null;
+        pathInputRef.current?.focus();
+      }, 20);
     };
     guardDirty(run);
   };
@@ -186,23 +199,32 @@ export function FilesPage({
 
   const handleSave = useCallback(async () => {
     if (!cleanRelPath) {
-      notify('err', 'Path is required');
+      notify('err', t('files.pathRequiredErr'));
       pathInputRef.current?.focus();
       return;
     }
-    if (!content.trim()) {
+    const isEditingExistingSecret = !creating && Boolean(activeFile?.is_secret);
+    const hasNewContent = content.trim().length > 0;
+    if (!hasNewContent && !isEditingExistingSecret) {
       notify('err', t('files.emptyContentErr'));
       return;
     }
     setBusy(true);
     try {
-      const payload = {
-        name: creating ? cleanRelPath : activeFile && cleanRelPath === activeFile.rel_path ? activeFile.name : cleanRelPath,
+      const payload: Record<string, unknown> = {
+        name:
+          creating
+            ? cleanRelPath
+            : activeFile && cleanRelPath === activeFile.rel_path
+              ? activeFile.name
+              : cleanRelPath,
         rel_path: cleanRelPath,
         kind: activeFile?.kind ?? 'snippet',
-        content,
         is_secret: isSecret,
       };
+      if (creating || !activeFile || hasNewContent) {
+        payload.content = content;
+      }
       if (creating || !activeFile) {
         const created = await api.createFile(payload);
         setCreating(false);
@@ -210,7 +232,7 @@ export function FilesPage({
         notify('ok', t('files.createdToast', { name: created.rel_path }));
       } else {
         await api.updateFile(activeFile.id, payload);
-        notify('ok', t('files.updatedToast', { name: payload.rel_path }));
+        notify('ok', t('files.updatedToast', { name: cleanRelPath }));
       }
       await onRefresh();
     } catch (err) {
@@ -252,7 +274,11 @@ export function FilesPage({
     if (!cleanRelPath) return;
     if (!copyText(`managed/${cleanRelPath}`)) return;
     setCopiedPath(true);
-    setTimeout(() => setCopiedPath(false), 1400);
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null;
+      setCopiedPath(false);
+    }, 1400);
   };
 
   const editorFormat: 'caddyfile' | 'json' = cleanRelPath.toLowerCase().endsWith('.json')
@@ -459,7 +485,7 @@ export function FilesPage({
               <div className="flex items-center justify-between gap-3 border-b border-amber-400/15 bg-amber-500/[0.06] px-5 py-2 text-[11.5px] text-amber-200/85">
                 <span className="flex items-center gap-2">
                   <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
-                  <span>Secret file content is hidden — enter new content or load from disk to replace.</span>
+                  <span>{t('files.secretHiddenNotice')}</span>
                 </span>
               </div>
             )}

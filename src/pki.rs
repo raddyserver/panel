@@ -1,4 +1,7 @@
-use std::net::IpAddr;
+use std::{
+    collections::BTreeSet,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
+};
 
 use anyhow::{Context, Result};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -7,7 +10,10 @@ use rcgen::{
     Issuer, KeyPair, KeyUsagePurpose, SanType,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use sqlx::PgPool;
+use time::{Duration, OffsetDateTime};
+use x509_parser::{extensions::GeneralName, pem::parse_x509_pem};
 
 #[derive(Debug, Clone)]
 pub struct PanelPki {
@@ -22,6 +28,89 @@ pub struct NodeCertBundle {
     pub ca_cert_pem: String,
     pub server_cert_pem: String,
     pub server_key_pem: String,
+}
+
+/// Computes the lowercase hex SHA-256 fingerprint of a DER-encoded X.509 certificate.
+pub fn cert_der_sha256(der: &[u8]) -> String {
+    hex::encode(Sha256::digest(der))
+}
+
+/// Extracts public Subject Alternative Names (DNS names and IP addresses, with Subject CN fallback)
+/// from a non-secret PEM certificate so local `raddy validate` can build a matching ephemeral dummy cert.
+pub fn extract_cert_sans(cert_pem: &str) -> Vec<String> {
+    let Ok((_, pem)) = parse_x509_pem(cert_pem.as_bytes()) else {
+        return Vec::new();
+    };
+    let Ok(x509) = pem.parse_x509() else {
+        return Vec::new();
+    };
+
+    let mut sans = Vec::new();
+    if let Ok(Some(san_ext)) = x509.subject_alternative_name() {
+        for name in &san_ext.value.general_names {
+            match name {
+                GeneralName::DNSName(dns) => sans.push((*dns).to_owned()),
+                GeneralName::IPAddress(bytes) => {
+                    if let Ok(octets) = <[u8; 4]>::try_from(*bytes) {
+                        sans.push(Ipv4Addr::from(octets).to_string());
+                    } else if let Ok(octets) = <[u8; 16]>::try_from(*bytes) {
+                        sans.push(Ipv6Addr::from(octets).to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if sans.is_empty() {
+        for cn in x509.subject().iter_common_name() {
+            if let Ok(s) = cn.as_str()
+                && !s.trim().is_empty()
+            {
+                sans.push(s.trim().to_owned());
+            }
+        }
+    }
+    sans
+}
+
+/// Generates a short-lived throwaway self-signed ECDSA certificate + key PEM pair
+/// covering `extra_sans` (plus `validate.invalid` and `localhost`) for safe local
+/// `raddy validate` staging without ever exposing real ACME/TLS private keys.
+pub fn generate_ephemeral_dummy_cert(extra_sans: &[String]) -> Result<(String, String)> {
+    let now = OffsetDateTime::now_utc();
+    let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params.not_before = now - Duration::hours(1);
+    params.not_after = now + Duration::days(1);
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, "raddy-validate-dummy");
+    params.distinguished_name = dn;
+
+    let mut unique = BTreeSet::new();
+    unique.insert("validate.invalid".to_owned());
+    unique.insert("localhost".to_owned());
+    for raw in extra_sans {
+        let trimmed = raw
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if !trimmed.is_empty() {
+            unique.insert(trimmed);
+        }
+    }
+
+    for san in unique {
+        if let Ok(ip) = san.parse::<IpAddr>() {
+            params.subject_alt_names.push(SanType::IpAddress(ip));
+        } else if let Ok(dns) = san.as_str().try_into() {
+            params.subject_alt_names.push(SanType::DnsName(dns));
+        }
+    }
+
+    let key = KeyPair::generate()?;
+    let cert = params.self_signed(&key)?;
+    Ok((cert.pem(), key.serialize_pem()))
 }
 
 impl PanelPki {
@@ -71,9 +160,12 @@ impl PanelPki {
     }
 
     fn ca_params() -> Result<CertificateParams> {
+        let now = OffsetDateTime::now_utc();
         let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
-        ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        ca_params.not_before = now - Duration::hours(1);
+        ca_params.not_after = now + Duration::days(365 * 10);
         let mut ca_dn = DistinguishedName::new();
         ca_dn.push(DnType::CommonName, "Raddy Panel Root CA");
         ca_dn.push(DnType::OrganizationName, "raddyserver");
@@ -89,8 +181,11 @@ impl PanelPki {
         let ca_key_pem = ca_key.serialize_pem();
         let issuer = Issuer::new(Self::ca_params()?, ca_key);
 
+        let now = OffsetDateTime::now_utc();
         let mut client_params = CertificateParams::new(vec!["raddy-panel.internal".to_owned()])?;
         client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
+        client_params.not_before = now - Duration::hours(1);
+        client_params.not_after = now + Duration::days(365 * 2);
         let mut cli_dn = DistinguishedName::new();
         cli_dn.push(DnType::CommonName, "raddy-panel-client");
         client_params.distinguished_name = cli_dn;
@@ -106,14 +201,17 @@ impl PanelPki {
         })
     }
 
-    /// Signs a unique server certificate for a `raddy-agent` node and encodes
-    /// `{ ca_cert_pem, server_cert_pem, server_key_pem }` as base64 `NODE_CERT`.
-    pub fn issue_node_cert_bundle(&self, node_name: &str, host: &str) -> Result<String> {
+    /// Signs a unique bounded-validity server certificate for a `raddy-agent` node and returns
+    /// `(node_cert_base64, leaf_cert_der_sha256)`.
+    pub fn issue_node_cert(&self, node_name: &str, host: &str) -> Result<(String, String)> {
         let ca_key = KeyPair::from_pem(&self.ca_key_pem).context("invalid stored CA key")?;
         let issuer = Issuer::new(Self::ca_params()?, ca_key);
 
+        let now = OffsetDateTime::now_utc();
         let mut params = CertificateParams::new(Vec::<String>::new())?;
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+        params.not_before = now - Duration::hours(1);
+        params.not_after = now + Duration::days(365 * 2);
         let mut dn = DistinguishedName::new();
         dn.push(DnType::CommonName, format!("raddy-node-{node_name}"));
         params.distinguished_name = dn;
@@ -129,12 +227,20 @@ impl PanelPki {
 
         let server_key = KeyPair::generate()?;
         let server_cert = params.signed_by(&server_key, &issuer)?;
+        let cert_sha256 = cert_der_sha256(server_cert.der().as_ref());
 
         let bundle = NodeCertBundle {
             ca_cert_pem: self.ca_cert_pem.clone(),
             server_cert_pem: server_cert.pem(),
             server_key_pem: server_key.serialize_pem(),
         };
-        Ok(STANDARD.encode(serde_json::to_vec(&bundle)?))
+        let b64 = STANDARD.encode(serde_json::to_vec(&bundle)?);
+        Ok((b64, cert_sha256))
+    }
+
+    /// Signs a unique server certificate for a `raddy-agent` node and encodes
+    /// `{ ca_cert_pem, server_cert_pem, server_key_pem }` as base64 `NODE_CERT`.
+    pub fn issue_node_cert_bundle(&self, node_name: &str, host: &str) -> Result<String> {
+        self.issue_node_cert(node_name, host).map(|(b64, _)| b64)
     }
 }

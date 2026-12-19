@@ -128,6 +128,13 @@ export function CertificatesPage({
   const [creating, setCreating] = useState(false);
   const [providersOpen, setProvidersOpen] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (!externalOpenCertId) return;
@@ -159,7 +166,11 @@ export function CertificatesPage({
     if (copyText(snippet)) {
       setCopiedId(cert.id);
       notify('ok', t('certs.tlsCopied'));
-      setTimeout(() => setCopiedId((cur) => (cur === cert.id ? null : cur)), 1500);
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopiedId((cur) => (cur === cert.id ? null : cur));
+      }, 1500);
     }
   };
 
@@ -281,7 +292,7 @@ export function CertificatesPage({
             <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#171a21]">
               <div className="hidden grid-cols-[minmax(0,1.4fr)_minmax(0,1.7fr)_minmax(0,1.2fr)_minmax(0,0.6fr)_auto] items-center gap-4 border-b border-white/[0.06] px-5 py-3 text-xs font-medium text-[#7e8599] md:grid">
                 <span>{t('certs.colCert')}</span>
-                <span>Domains</span>
+                <span>{t('certs.colDomains')}</span>
                 <span>{t('certs.colExpiry')}</span>
                 <span>{t('certs.colNodes')}</span>
                 <span className="w-9" />
@@ -520,9 +531,11 @@ function CertificateDrawer({
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const { t, locale } = useI18n();
-  const lastCertRef = useRef<CertificateRow | null>(null);
-  if (open) lastCertRef.current = cert;
-  const activeCert = open ? cert : lastCertRef.current;
+  const [cachedCert, setCachedCert] = useState<CertificateRow | null>(cert);
+  useEffect(() => {
+    if (open) setCachedCert(cert);
+  }, [open, cert]);
+  const activeCert = open ? cert : cachedCert;
 
   const [tab, setTab] = useState<CertDrawerTab>('overview');
 
@@ -531,17 +544,29 @@ function CertificateDrawer({
   const [domains, setDomains] = useState<string[]>(activeCert?.domains ?? []);
   const [domainDraft, setDomainDraft] = useState('');
   const [providerId, setProviderId] = useState<string | null>(
-    activeCert?.provider_id ?? providers[0]?.id ?? null,
+    activeCert ? activeCert.provider_id : (providers[0]?.id ?? null),
   );
   const [environment, setEnvironment] = useState<'production' | 'staging'>(
     activeCert?.environment ?? 'production',
   );
   const [autoRenew, setAutoRenew] = useState(activeCert?.auto_renew ?? true);
-  const [renewDays, setRenewDays] = useState(activeCert?.renew_before_days ?? 30);
+  const [renewDaysInput, setRenewDaysInput] = useState(
+    String(activeCert?.renew_before_days ?? 30),
+  );
   const [selectedNodes, setSelectedNodes] = useState<string[]>(activeCert?.node_ids ?? []);
   const [saving, setSaving] = useState(false);
   const [actionBusy, setActionBusy] = useState<'issue' | 'push' | null>(null);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
+  const copiedSnippetTimerRef = useRef<number | null>(null);
+  const providerClearedRef = useRef(false);
+
+  useEffect(() => {
+    return () => {
+      if (copiedSnippetTimerRef.current !== null) {
+        window.clearTimeout(copiedSnippetTimerRef.current);
+      }
+    };
+  }, []);
 
   const hydratedKeyRef = useRef<string | null>(null);
   const targetKey = open ? (cert?.id ?? '__new__') : null;
@@ -553,25 +578,32 @@ function CertificateDrawer({
     }
     if (hydratedKeyRef.current === targetKey) return;
     hydratedKeyRef.current = targetKey;
+    providerClearedRef.current = false;
     setTab('overview');
     setName(cert?.name ?? '');
     setNameTouched(Boolean(cert));
     setDomains(cert?.domains ?? []);
     setDomainDraft('');
-    setProviderId(cert?.provider_id ?? providers[0]?.id ?? null);
+    setProviderId(cert ? cert.provider_id : (providers[0]?.id ?? null));
     setEnvironment(cert?.environment ?? 'production');
     setAutoRenew(cert?.auto_renew ?? true);
-    setRenewDays(cert?.renew_before_days ?? 30);
+    setRenewDaysInput(String(cert?.renew_before_days ?? 30));
     setSelectedNodes(cert?.node_ids ?? []);
     setCopiedSnippet(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [targetKey]);
 
   useEffect(() => {
-    if (open && !providerId && providers.length > 0) {
+    if (open && !cert && !providerId && !providerClearedRef.current && providers.length > 0) {
       setProviderId(providers[0].id);
     }
-  }, [open, providers, providerId]);
+  }, [open, cert, providers, providerId]);
+
+  const parsedRenewDays = (() => {
+    const n = Number(renewDaysInput.trim());
+    if (!Number.isFinite(n) || renewDaysInput.trim() === '') return 30;
+    return Math.max(1, Math.min(60, Math.round(n)));
+  })();
 
   const dirty = useMemo(() => {
     if (!open) return false;
@@ -585,10 +617,10 @@ function CertificateDrawer({
       providerId !== cert.provider_id ||
       environment !== cert.environment ||
       autoRenew !== cert.auto_renew ||
-      renewDays !== cert.renew_before_days ||
+      parsedRenewDays !== cert.renew_before_days ||
       curNodes !== origNodes
     );
-  }, [open, cert, name, domains, domainDraft, providerId, environment, autoRenew, renewDays, selectedNodes]);
+  }, [open, cert, name, domains, domainDraft, providerId, environment, autoRenew, parsedRenewDays, selectedNodes]);
 
   const requestClose = () => {
     if (dirty) {
@@ -656,12 +688,13 @@ function CertificateDrawer({
           provider_id: providerId,
           environment,
           auto_renew: autoRenew,
-          renew_before_days: renewDays,
+          renew_before_days: parsedRenewDays,
           node_ids: selectedNodes,
         });
         setDomains(finalDomains);
         setDomainDraft('');
         setName(finalName);
+        setRenewDaysInput(String(parsedRenewDays));
         notify('ok', t('certs.updatedToast', { name: finalName }));
         await onSaved(cert.id);
         return true;
@@ -672,7 +705,7 @@ function CertificateDrawer({
           provider_id: providerId,
           environment,
           auto_renew: autoRenew,
-          renew_before_days: renewDays,
+          renew_before_days: parsedRenewDays,
           node_ids: selectedNodes,
           issue_now: issueNow,
         });
@@ -759,7 +792,11 @@ function CertificateDrawer({
               onBlur={() => {
                 if (domainDraft.trim()) commitDomainTokens(domainDraft);
               }}
-              placeholder={domains.length === 0 ? t('certs.domainsPlaceholder') : 'Add domain...'}
+              placeholder={
+                domains.length === 0
+                  ? t('certs.domainsPlaceholder')
+                  : t('certs.addDomainPlaceholder')
+              }
               spellCheck={false}
               autoCorrect="off"
               autoCapitalize="off"
@@ -797,7 +834,10 @@ function CertificateDrawer({
                   <button
                     key={p.id}
                     type="button"
-                    onClick={() => setProviderId(p.id)}
+                    onClick={() => {
+                      providerClearedRef.current = false;
+                      setProviderId(p.id);
+                    }}
                     className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
                       active
                         ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
@@ -811,6 +851,20 @@ function CertificateDrawer({
                   </button>
                 );
               })}
+              <button
+                type="button"
+                onClick={() => {
+                  providerClearedRef.current = true;
+                  setProviderId(null);
+                }}
+                className={`inline-flex items-center rounded-xl border px-3 py-1.5 text-xs transition-colors ${
+                  providerId === null
+                    ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
+                    : 'border-white/[0.06] bg-[#0f1218] text-[#7e8599] hover:border-white/[0.12] hover:text-white'
+                }`}
+              >
+                {t('certs.noProviderOption')}
+              </button>
             </div>
           )}
         </div>
@@ -847,14 +901,12 @@ function CertificateDrawer({
           </div>
           <div className="flex items-center gap-1.5 text-xs text-[#7e8599]">
             <input
-              type="number"
-              min={1}
-              max={60}
+              type="text"
+              inputMode="numeric"
               disabled={!autoRenew}
-              value={renewDays}
-              onChange={(e) =>
-                setRenewDays(Math.max(1, Math.min(60, Number(e.target.value) || 30)))
-              }
+              value={renewDaysInput}
+              onChange={(e) => setRenewDaysInput(e.target.value.replace(/[^\d]/g, ''))}
+              onBlur={() => setRenewDaysInput(String(parsedRenewDays))}
               className="w-12 rounded-lg border border-white/[0.07] bg-[#0f1218] px-2 py-1 text-center text-xs text-white tabular-nums focus:border-indigo-400/50 focus:outline-none disabled:opacity-40"
             />
             <span>{t('certs.daysBefore')}</span>
@@ -1130,7 +1182,13 @@ function CertificateDrawer({
                   if (copyText(tlsSnippet)) {
                     setCopiedSnippet(true);
                     notify('ok', t('certs.tlsCopied'));
-                    setTimeout(() => setCopiedSnippet(false), 1500);
+                    if (copiedSnippetTimerRef.current !== null) {
+                      window.clearTimeout(copiedSnippetTimerRef.current);
+                    }
+                    copiedSnippetTimerRef.current = window.setTimeout(() => {
+                      copiedSnippetTimerRef.current = null;
+                      setCopiedSnippet(false);
+                    }, 1500);
                   }
                 }}
                 className="group flex w-full items-center justify-between gap-3 rounded-xl border border-white/[0.06] bg-[#0f1218] px-3 py-2.5 text-left transition-colors hover:border-white/[0.12]"
@@ -1371,7 +1429,7 @@ function DnsProvidersDrawer({
                         </div>
                         <div className="mt-0.5 text-[11px] text-[#697084]">
                           {p.email ? `${p.email} · ` : ''}
-                          {p.cert_count} certs
+                          {t('certs.certsCountShort', { count: p.cert_count })}
                         </div>
                       </div>
                       <div className="flex shrink-0 items-center gap-1">

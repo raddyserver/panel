@@ -226,15 +226,52 @@ export interface DeployResult {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  retryAfter?: number;
+  constructor(status: number, message: string, retryAfter?: number) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
+    this.retryAfter = retryAfter;
   }
 }
 
 export function isUnauthorizedError(err: unknown): boolean {
   return err instanceof ApiError && err.status === 401;
+}
+
+export function isRateLimitError(err: unknown): err is ApiError {
+  return err instanceof ApiError && err.status === 429;
+}
+
+export async function runWithConcurrency<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<Array<PromiseSettledResult<R>>> {
+  const results = new Array<PromiseSettledResult<R>>(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.max(1, Math.min(limit, items.length));
+
+  const worker = async () => {
+    while (nextIdx < items.length) {
+      if (signal?.aborted) {
+        const idx = nextIdx++;
+        results[idx] = { status: 'rejected', reason: new DOMException('Aborted', 'AbortError') };
+        continue;
+      }
+      const idx = nextIdx++;
+      try {
+        const value = await fn(items[idx], idx);
+        results[idx] = { status: 'fulfilled', value };
+      } catch (reason) {
+        results[idx] = { status: 'rejected', reason };
+      }
+    }
+  };
+
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -247,6 +284,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       ...(initHeaders ?? {}),
     },
   });
+  const retryAfterRaw = res.headers.get('Retry-After');
+  const retryAfterParsed = retryAfterRaw ? Number.parseInt(retryAfterRaw, 10) : NaN;
+  const retryAfter =
+    Number.isFinite(retryAfterParsed) && retryAfterParsed > 0 ? retryAfterParsed : undefined;
+
   const text = await res.text();
   let data: unknown = null;
   if (text) {
@@ -255,7 +297,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       if (!res.ok) {
         const snippet = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
-        throw new ApiError(res.status, snippet || `HTTP ${res.status}`);
+        throw new ApiError(res.status, snippet || `HTTP ${res.status}`, retryAfter);
       }
       throw new ApiError(res.status, `Invalid JSON response (HTTP ${res.status})`);
     }
@@ -265,7 +307,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       data && typeof data === 'object' && 'error' in data && typeof (data as { error?: unknown }).error === 'string'
         ? (data as { error: string }).error
         : `HTTP ${res.status}`;
-    throw new ApiError(res.status, errMsg);
+    throw new ApiError(res.status, errMsg, retryAfter);
   }
   return data as T;
 }
@@ -305,8 +347,8 @@ const realApi = {
       method: 'POST',
     }),
   pollNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}/poll`, { method: 'POST' }),
-  nodeMetrics: (id: string, minutes = 60) =>
-    request<MetricPointRow[]>(`/api/v1/nodes/${id}/metrics?minutes=${minutes}`),
+  nodeMetrics: (id: string, minutes = 60, signal?: AbortSignal) =>
+    request<MetricPointRow[]>(`/api/v1/nodes/${id}/metrics?minutes=${minutes}`, { signal }),
   renderNode: (id: string) =>
     request<{
       format: string;

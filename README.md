@@ -4,17 +4,33 @@ Centralized control plane and embedded Web UI for managing clusters of [Raddy](h
 
 ## Architecture (`Panel -> Node` over TLS 1.3 mTLS)
 
-- **Backend**: Rust (`axum`) + PostgreSQL (`sqlx` + `JSONB`, zero AVX requirement, ~60 MiB RAM).
+- **Backend**: Rust (`axum`) + PostgreSQL (`sqlx` + `JSONB`, zero AVX requirement, ~20 MiB RAM, gzip-compressed responses).
 - **Web UI**: React + TypeScript + Vite + Tailwind CSS compiled and embedded directly into the single `raddy-panel` binary (`rust-embed`).
-- **PKI & Security**: On first startup, the panel generates an internal ECDSA P-256 **Panel Root CA** and client identity in PostgreSQL. Adding a node issues a signed node server certificate (`NODE_CERT`). Nodes never know the panel's IP, domain, or CA private key.
-- **Templates & Safe Deploys**: Manage shared `Raddyfile` / `raddy.json` templates with `{{var}}` variables (preserving Raddy's `{client_ip}` / `{request_id}` single-brace placeholders) and shared managed files (CIDR lists, WAF rules, secret PEMs). Validate on nodes (`dry_run`), deploy atomically with `SIGUSR1` reload + automatic rollback, rolling-deploy templates, and roll back to any revision in one click.
+- **PKI & Security**: On first startup, the panel generates an internal ECDSA P-256 **Panel Root CA** and client identity in PostgreSQL. Adding a node issues a signed, SHA-256 pinned node certificate (`NODE_CERT`) with key rotation support. Nodes never know the panel's IP, domain, or CA private key. Secrets at rest (Cloudflare API tokens, ACME private keys, write-only secret files) are encrypted with HKDF-SHA256 + row-bound AEAD (`PANEL_MASTER_KEY`). Sessions use server-side revocable JWTs, CSRF origin checks, and per-IP Argon2id login rate limiting.
+- **Profiles, Files & Safe Deploys**: Manage shared `Raddyfile` / `raddy.json` profiles with `{{var}}` variables (preserving Raddy's `{client_ip}` / `{request_id}` single-brace placeholders) and shared managed files (CIDR lists, WAF rules, write-only secret PEMs). Validate profiles locally with the bundled `raddy` binary (`RADDY_BIN`) using ephemeral certificates, deploy atomically with `SIGUSR1` reload + automatic rollback, rolling-deploy profiles, inspect live node configs, and roll back to any revision in one click.
+- **Certificates (ACME DNS-01)**: Issue and automatically renew Let's Encrypt TLS certificates via Cloudflare DNS-01 and deliver `.crt` (`0644`) / `.key` (`0600`) bundles directly into `managed/certs/` on selected nodes.
 
 ## Quick start (Docker Compose)
 
 ```sh
 cd deploy
-cp -n .env.example .env 2>/dev/null || true
+cp -n .env.example .env
+# Edit .env and generate strong random values (`openssl rand -hex 32`) for POSTGRES_PASSWORD, JWT_SECRET, and PANEL_MASTER_KEY
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:3000` (put Raddy or a TLS reverse proxy in front for HTTPS) to create the initial admin account, then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
+Open `http://127.0.0.1:3000` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) to create the initial admin account, then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
+
+## Configuration
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `DATABASE_URL` | *(required)* | PostgreSQL connection string |
+| `JWT_SECRET` | *(required in Compose)* | 32+ byte random secret for signing admin session JWTs |
+| `PANEL_MASTER_KEY` | *(optional, recommended)* | 32+ byte random master key for encrypting secrets at rest in PostgreSQL |
+| `PANEL_LISTEN` | `0.0.0.0:3000` | HTTP listen address for API & embedded Web UI |
+| `COOKIE_SECURE` | `false` | Set `true` behind HTTPS so session cookies carry the `Secure` flag |
+| `LOGIN_RATE_LIMIT_PER_MIN` | `30` | Per-IP login attempts per minute (`0` disables) |
+| `RADDY_BIN` | `raddy` | Path to local `raddy` binary for profile validation (preinstalled in Docker image) |
+| `POLL_INTERVAL_SECS` | `10` | Node telemetry polling interval in seconds |
+| `METRICS_RETENTION_DAYS` | `14` | Historical `node_metrics` retention window in days |

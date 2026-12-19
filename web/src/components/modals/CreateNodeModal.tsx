@@ -40,7 +40,7 @@ export function CreateNodeModal({
   const [name, setName] = useState('');
   const [region, setRegion] = useState('');
   const [host, setHost] = useState('');
-  const [port, setPort] = useState(2222);
+  const [portInput, setPortInput] = useState('2222');
   const [templateId, setTemplateId] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [busy, setBusy] = useState(false);
@@ -49,13 +49,23 @@ export function CreateNodeModal({
   const [createdNode, setCreatedNode] = useState<NodeRow | null>(null);
   const [issuedEnv, setIssuedEnv] = useState<string>('');
   const prevOpenRef = useRef(false);
+  const checkInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const resetForm = () => {
+    checkInFlightRef.current = false;
     setStep(1);
     setName('');
     setRegion('');
     setHost('');
-    setPort(2222);
+    setPortInput('2222');
     const firstTpl = templates[0];
     setTemplateId(firstTpl?.id ?? '');
     setVarsList(
@@ -80,15 +90,19 @@ export function CreateNodeModal({
   }, [open]);
 
   const checkNow = async (nodeId: string) => {
+    if (checkInFlightRef.current) return;
+    checkInFlightRef.current = true;
     setChecking(true);
     try {
       const updated = await api.pollNode(nodeId);
-      setCreatedNode(updated);
+      if (!mountedRef.current) return;
+      setCreatedNode((prev) => (prev && prev.id === nodeId ? updated : prev));
       if (updated.status === 'online') await onCreated();
     } catch {
       // Agent not ready yet
     } finally {
-      setChecking(false);
+      checkInFlightRef.current = false;
+      if (mountedRef.current) setChecking(false);
     }
   };
 
@@ -113,7 +127,15 @@ export function CreateNodeModal({
     }
   };
 
+  const parsedPort = Number(portInput.trim());
+  const portValid =
+    portInput.trim().length > 0 &&
+    Number.isInteger(parsedPort) &&
+    parsedPort >= 1 &&
+    parsedPort <= 65535;
+
   const handleCreate = async () => {
+    if (!portValid) return;
     setBusy(true);
     try {
       const vars: Record<string, string> = {};
@@ -123,7 +145,7 @@ export function CreateNodeModal({
       const res = await api.createNode({
         name: name.trim(),
         host: host.trim(),
-        agent_port: Number(port),
+        agent_port: parsedPort,
         region: region.trim(),
         template_id: templateId || null,
         vars,
@@ -140,7 +162,7 @@ export function CreateNodeModal({
     }
   };
 
-  const formValid = name.trim().length > 0 && host.trim().length > 0 && port > 0 && port <= 65535;
+  const formValid = name.trim().length > 0 && host.trim().length > 0 && portValid;
 
   return (
     <Drawer
@@ -253,9 +275,11 @@ export function CreateNodeModal({
                   {t('createNode.portLabel')}
                 </label>
                 <input
-                  type="number"
-                  value={port}
-                  onChange={(e) => setPort(Number(e.target.value))}
+                  type="text"
+                  inputMode="numeric"
+                  placeholder="2222"
+                  value={portInput}
+                  onChange={(e) => setPortInput(e.target.value.replace(/[^\d]/g, ''))}
                   className={`${inputCls} tabular-nums`}
                 />
               </div>

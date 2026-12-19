@@ -638,6 +638,7 @@ export function useOscilloscopeSeries({
   resetKey = '',
   tickKey,
   scrollMs = 2050,
+  onFrame,
 }: {
   values: number[];
   padL: number;
@@ -650,6 +651,7 @@ export function useOscilloscopeSeries({
   resetKey?: string | number;
   tickKey?: string | number;
   scrollMs?: number;
+  onFrame?: () => void;
 }) {
   const groupRef = useRef<SVGGElement | null>(null);
   const lineRef = useRef<SVGPathElement | null>(null);
@@ -661,12 +663,33 @@ export function useOscilloscopeSeries({
   const prevResetKeyRef = useRef<string | number>(resetKey);
   const prevLayoutRef = useRef<string>('');
   const currentTxRef = useRef<number>(0);
+  const currentPtsRef = useRef<ChartPoint[]>([]);
+  const currentStepWRef = useRef<number>(0);
   const currentBoundsRef = useRef<{ min: number; max: number }>({ min: minVal, max: maxVal });
+  const onFrameRef = useRef(onFrame);
+  useLayoutEffect(() => {
+    onFrameRef.current = onFrame;
+  });
 
   const count = values.length;
   const scrollable = count >= 3;
   const stepW = scrollable ? plotW / (count - 2) : count > 1 ? plotW / (count - 1) : plotW;
   const rightX = padL + plotW;
+
+  const sampleYAtX = useCallback(
+    (x: number): number | null => {
+      const framePts = currentPtsRef.current;
+      const frameStepW = currentStepWRef.current;
+      if (framePts.length === 0) return null;
+      if (framePts.length < 2 || frameStepW <= 0) return framePts[framePts.length - 1][1];
+      const floatIdx = (x - currentTxRef.current - padL) / frameStepW;
+      const maxSeg = framePts.length - 2;
+      const seg = Math.max(0, Math.min(maxSeg, Math.floor(floatIdx)));
+      const u = Math.max(0, Math.min(1, floatIdx - seg));
+      return sampleCatmullRomY(framePts, seg, u);
+    },
+    [padL],
+  );
 
   const makePts = useCallback(
     (vals: number[], lo: number, hi: number, frameStepW: number): ChartPoint[] => {
@@ -682,6 +705,8 @@ export function useOscilloscopeSeries({
   const applyFrame = useCallback(
     (framePts: ChartPoint[], tx: number, frameStepW: number, rebuildPaths: boolean) => {
       currentTxRef.current = tx;
+      currentPtsRef.current = framePts;
+      currentStepWRef.current = frameStepW;
       if (rebuildPaths) {
         const { line, area } = buildSmoothPaths(framePts, baseY);
         lineRef.current?.setAttribute('d', line);
@@ -703,6 +728,7 @@ export function useOscilloscopeSeries({
       dotRef.current?.setAttribute('cy', penY.toFixed(1));
       dotHaloRef.current?.setAttribute('cx', rightX.toFixed(1));
       dotHaloRef.current?.setAttribute('cy', penY.toFixed(1));
+      onFrameRef.current?.();
     },
     [baseY, padL, rightX],
   );
@@ -795,7 +821,7 @@ export function useOscilloscopeSeries({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valSig, layoutSig, boundsSig, resetKey, tickKey, baseY, scrollMs, makePts, applyFrame]);
 
-  return { groupRef, lineRef, areaRef, dotRef, dotHaloRef };
+  return { groupRef, lineRef, areaRef, dotRef, dotHaloRef, sampleYAtX };
 }
 
 export function useAnimatedSvgSeries(
@@ -880,6 +906,34 @@ export function useAnimatedSvgSeries(
   return { lineRef, areaRef, dotRef, dotHaloRef };
 }
 
+function computeSparklineBounds(
+  prev: { min: number; max: number } | null,
+  rawMin: number,
+  rawMax: number,
+  zeroBaseline: boolean,
+): { min: number; max: number } {
+  if (zeroBaseline) {
+    if (!prev) return { min: 0, max: Math.max(rawMax * 1.18, 1) };
+    if (rawMax > prev.max * 0.96) return { min: 0, max: Math.max(rawMax * 1.2, 1) };
+    if (rawMax < prev.max * 0.35) return { min: 0, max: Math.max(rawMax * 1.28, 1) };
+    return prev;
+  }
+  if (!prev) {
+    const pad = Math.max((rawMax - rawMin) * 0.15, 0.5);
+    return { min: rawMin - pad, max: rawMax + pad };
+  }
+  const span = Math.max(prev.max - prev.min, 1);
+  if (rawMax > prev.max - span * 0.05 || rawMin < prev.min + span * 0.05) {
+    const pad = Math.max((rawMax - rawMin) * 0.2, 0.5);
+    return { min: rawMin - pad, max: rawMax + pad };
+  }
+  if (rawMax - rawMin > 0 && rawMax - rawMin < span * 0.35) {
+    const pad = Math.max((rawMax - rawMin) * 0.25, 0.5);
+    return { min: rawMin - pad, max: rawMax + pad };
+  }
+  return prev;
+}
+
 export function Sparkline({
   data,
   color = '#818CF8',
@@ -899,31 +953,19 @@ export function Sparkline({
   const rawMax = Math.max(...series);
   const rawMin = Math.min(...series);
 
-  // Hysteresis bounds so minor ticks scroll smoothly left without vertical jumping
-  const boundsRef = useRef<{ min: number; max: number } | null>(null);
-  if (zeroBaseline) {
-    if (!boundsRef.current) {
-      boundsRef.current = { min: 0, max: Math.max(rawMax * 1.18, 1) };
-    } else if (rawMax > boundsRef.current.max * 0.96) {
-      boundsRef.current = { min: 0, max: Math.max(rawMax * 1.2, 1) };
-    } else if (rawMax < boundsRef.current.max * 0.35) {
-      boundsRef.current = { min: 0, max: Math.max(rawMax * 1.28, 1) };
+  // Hysteresis bounds computed purely from state and committed in useLayoutEffect
+  const [bounds, setBounds] = useState<{ min: number; max: number }>(() =>
+    computeSparklineBounds(null, rawMin, rawMax, zeroBaseline),
+  );
+  const effectiveBounds = computeSparklineBounds(bounds, rawMin, rawMax, zeroBaseline);
+
+  useLayoutEffect(() => {
+    if (effectiveBounds.min !== bounds.min || effectiveBounds.max !== bounds.max) {
+      setBounds(effectiveBounds);
     }
-  } else if (!boundsRef.current) {
-    const pad = Math.max((rawMax - rawMin) * 0.15, 0.5);
-    boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
-  } else {
-    const b = boundsRef.current;
-    const span = Math.max(b.max - b.min, 1);
-    if (rawMax > b.max - span * 0.05 || rawMin < b.min + span * 0.05) {
-      const pad = Math.max((rawMax - rawMin) * 0.2, 0.5);
-      boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
-    } else if (rawMax - rawMin > 0 && rawMax - rawMin < span * 0.35) {
-      const pad = Math.max((rawMax - rawMin) * 0.25, 0.5);
-      boundsRef.current = { min: rawMin - pad, max: rawMax + pad };
-    }
-  }
-  const { min: minVal, max: maxVal } = boundsRef.current;
+  }, [effectiveBounds.min, effectiveBounds.max, bounds.min, bounds.max]);
+
+  const { min: minVal, max: maxVal } = effectiveBounds;
 
   const { groupRef, lineRef, areaRef } = useOscilloscopeSeries({
     values: series,
@@ -1385,11 +1427,23 @@ export function CopyBox({
 }) {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
   const copy = () => {
     if (!copyText(value)) return;
     setCopied(true);
     onCopy?.();
-    setTimeout(() => setCopied(false), 1800);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1800);
   };
   return (
     <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#101319]">
@@ -1457,6 +1511,7 @@ export function SearchInput({
   variant?: 'surface' | 'subtle';
   className?: string;
 }) {
+  const { t } = useI18n();
   const bgCls = variant === 'subtle' ? 'bg-[#0f1218]' : 'bg-[#171a21]';
   return (
     <div className={`relative ${className}`}>
@@ -1475,7 +1530,7 @@ export function SearchInput({
         <button
           type="button"
           onClick={() => onChange('')}
-          aria-label="Clear search"
+          aria-label={t('common.clearSearch')}
           className="absolute top-1/2 right-2.5 -translate-y-1/2 text-[#697084] transition-colors hover:text-white"
         >
           <X className="h-3.5 w-3.5" />

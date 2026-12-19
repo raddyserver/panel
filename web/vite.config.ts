@@ -14,5 +14,26 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     emptyOutDir: true,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (
+            id.includes('@codemirror') ||
+            id.includes('@lezer') ||
+            id.includes('@uiw/react-codemirror') ||
+            id.includes('/codemirror/')
+          ) {
+            return 'codemirror';
+          }
+          if (id.includes('lucide-react')) {
+            return 'icons';
+          }
+          if (id.includes('/react/') || id.includes('/react-dom/') || id.includes('/scheduler/')) {
+            return 'react-vendor';
+          }
+        },
+      },
+    },
   },
 });
