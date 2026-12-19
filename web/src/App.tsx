@@ -104,7 +104,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!auth?.authenticated) return;
+    if (!auth?.authenticated || auth.must_change_credentials) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault();
@@ -113,7 +113,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [auth?.authenticated]);
+  }, [auth?.authenticated, auth?.must_change_credentials]);
 
   useEffect(() => {
     if (!toast) return;
@@ -192,7 +192,7 @@ export default function App() {
   }, [refreshAuth]);
 
   useEffect(() => {
-    if (auth?.authenticated) {
+    if (auth?.authenticated && !auth.must_change_credentials) {
       void refreshAll();
       const id = setInterval(() => void refreshLive(), 5000);
       const onVisibility = () => {
@@ -204,7 +204,7 @@ export default function App() {
         document.removeEventListener('visibilitychange', onVisibility);
       };
     }
-  }, [auth?.authenticated, refreshAll, refreshLive]);
+  }, [auth?.authenticated, auth?.must_change_credentials, refreshAll, refreshLive]);
 
   const openNodeById = useCallback(
     (nodeId: string) => {
@@ -260,13 +260,18 @@ export default function App() {
     );
   }
 
-  if (!auth.authenticated) {
+  if (!auth.authenticated || auth.must_change_credentials) {
     return (
       <>
         <AuthScreen
           needsSetup={auth.needs_setup}
+          mustChangeCredentials={Boolean(auth.authenticated && auth.must_change_credentials)}
+          currentUsername={auth.username}
+          panelVersion={auth.panel_version}
           onSuccess={() => void refreshAuth()}
-          notify={notify}
+          onSignOut={() => {
+            void api.logout().finally(() => void refreshAuth());
+          }}
         />
         {toast && <Toast toast={toast} onClose={() => setToast(null)} />}
       </>

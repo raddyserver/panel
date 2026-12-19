@@ -6,6 +6,7 @@ export interface AuthStatus {
   needs_setup: boolean;
   authenticated: boolean;
   username: string | null;
+  must_change_credentials?: boolean;
   panel_version: string;
 }
 
@@ -320,11 +321,22 @@ const realApi = {
       method: 'POST',
       body: JSON.stringify({ username, password }),
     }),
+  completeSetup: (username: string, password: string) =>
+    request<{ ok: boolean; username: string; must_change_credentials: boolean }>(
+      '/api/v1/auth/complete-setup',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+    ),
   login: (username: string, password: string) =>
-    request<{ ok: boolean; username: string }>('/api/v1/auth/login', {
-      method: 'POST',
-      body: JSON.stringify({ username, password }),
-    }),
+    request<{ ok: boolean; username: string; must_change_credentials?: boolean }>(
+      '/api/v1/auth/login',
+      {
+        method: 'POST',
+        body: JSON.stringify({ username, password }),
+      },
+    ),
   logout: () => request<{ ok: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
 
   dashboard: () => request<DashboardData>('/api/v1/dashboard'),

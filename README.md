@@ -19,7 +19,7 @@ cp -n .env.example .env
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) to create the initial admin account, then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
+Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTPS with `COOKIE_SECURE=true`) and sign in with the one-time bootstrap password printed in `docker compose logs panel` (or configured via `ADMIN_PASSWORD`). Immediately after the first sign-in, the panel prompts you to set your permanent username and password. Then add your first node and copy the generated `/etc/raddy/agent.env` onto your node running `raddy-agent`.
 
 ## Configuration
 
@@ -31,6 +31,8 @@ Open `http://127.0.0.1:8480` (put Raddy or a TLS reverse proxy in front for HTTP
 | `PANEL_LISTEN` | `0.0.0.0:8480` | HTTP listen address for API & embedded Web UI |
 | `COOKIE_SECURE` | `false` | Set `true` behind HTTPS so session cookies carry the `Secure` flag |
 | `LOGIN_RATE_LIMIT_PER_MIN` | `30` | Per-IP login attempts per minute (`0` disables) |
+| `ADMIN_USERNAME` | `admin` | Initial username used for the first-deploy bootstrap login |
+| `ADMIN_PASSWORD` | *(auto-generated)* | Optional one-time first-login password; if unset, a random 24-char password is generated and logged on first start |
 | `RADDY_BIN` | `raddy` | Path to local `raddy` binary for profile validation (preinstalled in Docker image) |
 | `POLL_INTERVAL_SECS` | `10` | Node telemetry polling interval in seconds |
 | `METRICS_RETENTION_DAYS` | `14` | Historical `node_metrics` retention window in days |

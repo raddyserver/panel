@@ -25,6 +25,7 @@ use axum::{
 use axum_extra::extract::cookie::{Cookie, CookieJar};
 use chrono::{Duration, Utc};
 use jsonwebtoken::{DecodingKey, EncodingKey, Header, Validation, decode, encode};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::PgPool;
@@ -34,6 +35,31 @@ use uuid::Uuid;
 use crate::AppState;
 
 pub const SESSION_COOKIE: &str = "raddy_panel_session";
+pub const SETUP_ADVISORY_LOCK_KEY: i64 = 0x5241_4444_595F_4144;
+
+/// Generates a 24-character cryptographically random bootstrap password (~140 bits of entropy)
+/// using an unambiguous alphanumeric alphabet safe to double-click copy from terminal logs.
+pub fn generate_bootstrap_password() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
+    const LEN: usize = 24;
+    // Largest multiple of ALPHABET.len() (57) <= 256 is 228; reject >= 228 to avoid modulo bias.
+    const LIMIT: u8 = (256usize - (256usize % ALPHABET.len())) as u8;
+
+    let mut out = String::with_capacity(LEN);
+    let mut buf = [0u8; 32];
+    while out.len() < LEN {
+        OsRng.fill_bytes(&mut buf);
+        for &b in &buf {
+            if b < LIMIT {
+                out.push(ALPHABET[(b as usize) % ALPHABET.len()] as char);
+                if out.len() == LEN {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
 
 static ARGON2_SEMAPHORE: OnceLock<Arc<Semaphore>> = OnceLock::new();
 static DUMMY_PASSWORD_HASH: OnceLock<String> = OnceLock::new();
@@ -168,7 +194,13 @@ pub struct AuthUser {
     pub username: String,
     pub role: String,
     pub ver: i64,
+    pub must_change_credentials: bool,
 }
+
+/// Authenticated admin extractor that also permits sessions awaiting mandatory first-login setup.
+/// Only used by `/api/v1/auth/status`, `/api/v1/auth/complete-setup`, and `/api/v1/auth/logout`.
+#[derive(Debug, Clone)]
+pub struct AnyAuthUser(pub AuthUser);
 
 pub fn hash_password(password: &str) -> Result<String> {
     let salt = SaltString::generate(&mut OsRng);
@@ -245,6 +277,7 @@ pub fn decode_jwt(secret: &str, token: &str) -> Result<AuthUser> {
         username: data.claims.username,
         role: data.claims.role,
         ver: data.claims.ver,
+        must_change_credentials: false,
     })
 }
 
@@ -264,30 +297,83 @@ pub fn clear_session_cookie(secure: bool) -> Cookie<'static> {
     .expect("valid clear cookie")
 }
 
+/// Ensures an initial administrator exists on first deployment.
+///
+/// If the `admins` table is empty, creates a bootstrap administrator account with
+/// `must_change_credentials = TRUE` using `ADMIN_PASSWORD` (if provided) or a freshly generated
+/// cryptographically random 24-character password (logged once on startup). Immediately after the
+/// first sign-in, the panel requires setting a permanent username and password.
 pub async fn bootstrap_admin_if_configured(
     pool: &PgPool,
     username: Option<&str>,
     password: Option<&str>,
 ) -> Result<()> {
-    let (Some(username), Some(password)) = (username, password) else {
+    let existing: (i64, Option<bool>) =
+        sqlx::query_as("SELECT COUNT(*), BOOL_OR(must_change_credentials) FROM admins")
+            .fetch_one(pool)
+            .await?;
+    if existing.0 > 0 {
+        if existing.1.unwrap_or(false) {
+            tracing::warn!(
+                "initial administrator onboarding is still pending; sign in with the bootstrap credentials to choose your permanent username and password"
+            );
+        }
         return Ok(());
+    }
+
+    let initial_username = username
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("admin")
+        .to_owned();
+
+    let (initial_password, generated) = match password.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(env_pw) => (env_pw.to_owned(), false),
+        None => (generate_bootstrap_password(), true),
     };
+
+    // Hash password outside the advisory-locked transaction.
+    let hash = hash_password_async(initial_password.clone()).await?;
+
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(SETUP_ADVISORY_LOCK_KEY)
+        .execute(&mut *tx)
+        .await?;
+
     let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await?;
     if count.0 > 0 {
         return Ok(());
     }
-    let hash = hash_password_async(password.to_owned()).await?;
+
     sqlx::query(
-        "INSERT INTO admins (id, username, password_hash, role) VALUES ($1, $2, $3, 'admin')",
+        "INSERT INTO admins (id, username, password_hash, role, token_version, must_change_credentials)
+         VALUES ($1, $2, $3, 'admin', 0, TRUE)",
     )
     .bind(Uuid::new_v4())
-    .bind(username.trim())
+    .bind(&initial_username)
     .bind(hash)
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
-    tracing::info!(username = %username.trim(), "bootstrapped initial panel administrator");
+    tx.commit().await?;
+
+    if generated {
+        tracing::warn!(
+            "\n================================================================\n\
+             FIRST-TIME SETUP CREDENTIALS (valid for initial sign-in only)\n\
+               Username: {initial_username}\n\
+               Password: {initial_password}\n\
+             Sign in once to choose your permanent username and password.\n\
+             ================================================================"
+        );
+    } else {
+        tracing::info!(
+            username = %initial_username,
+            "bootstrapped initial administrator from ADMIN_PASSWORD (must set permanent username and password on first sign-in)"
+        );
+    }
     Ok(())
 }
 
@@ -365,16 +451,66 @@ pub async fn csrf_origin_guard(req: Request<Body>, next: Next) -> Response {
     next.run(req).await
 }
 
-async fn verify_admin_session(state: &AppState, user: AuthUser) -> Option<AuthUser> {
-    let row: Option<(i64,)> = sqlx::query_as("SELECT token_version FROM admins WHERE id = $1")
-        .bind(user.id)
-        .fetch_optional(&state.db)
-        .await
-        .ok()
-        .flatten();
+async fn verify_admin_session(state: &AppState, mut user: AuthUser) -> Option<AuthUser> {
+    let row: Option<(String, String, i64, bool)> = sqlx::query_as(
+        "SELECT username, role, token_version, must_change_credentials FROM admins WHERE id = $1",
+    )
+    .bind(user.id)
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
     match row {
-        Some((db_ver,)) if db_ver == user.ver => Some(user),
+        Some((db_username, db_role, db_ver, must_change)) if db_ver == user.ver => {
+            user.username = db_username;
+            user.role = db_role;
+            user.must_change_credentials = must_change;
+            Some(user)
+        }
         _ => None,
+    }
+}
+
+impl OptionalFromRequestParts<Arc<AppState>> for AnyAuthUser {
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> std::result::Result<Option<Self>, Self::Rejection> {
+        Ok(
+            <Self as FromRequestParts<Arc<AppState>>>::from_request_parts(parts, state)
+                .await
+                .ok(),
+        )
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for AnyAuthUser {
+    type Rejection = (StatusCode, &'static str);
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> std::result::Result<Self, Self::Rejection> {
+        // 1. Check Authorization: Bearer <token>
+        if let Some(auth_hdr) = parts.headers.get(AUTHORIZATION)
+            && let Ok(text) = auth_hdr.to_str()
+            && let Some(token) = text.strip_prefix("Bearer ")
+            && let Ok(user) = decode_jwt(&state.jwt_secret, token.trim())
+            && let Some(valid) = verify_admin_session(state, user).await
+        {
+            return Ok(Self(valid));
+        }
+        // 2. Check HttpOnly session cookie
+        let jar = CookieJar::from_headers(&parts.headers);
+        if let Some(cookie) = jar.get(SESSION_COOKIE)
+            && let Ok(user) = decode_jwt(&state.jwt_secret, cookie.value())
+            && let Some(valid) = verify_admin_session(state, user).await
+        {
+            return Ok(Self(valid));
+        }
+        Err((StatusCode::UNAUTHORIZED, "authentication required"))
     }
 }
 
@@ -400,23 +536,15 @@ impl FromRequestParts<Arc<AppState>> for AuthUser {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> std::result::Result<Self, Self::Rejection> {
-        // 1. Check Authorization: Bearer <token>
-        if let Some(auth_hdr) = parts.headers.get(AUTHORIZATION)
-            && let Ok(text) = auth_hdr.to_str()
-            && let Some(token) = text.strip_prefix("Bearer ")
-            && let Ok(user) = decode_jwt(&state.jwt_secret, token.trim())
-            && let Some(valid) = verify_admin_session(state, user).await
-        {
-            return Ok(valid);
+        let AnyAuthUser(user) =
+            <AnyAuthUser as FromRequestParts<Arc<AppState>>>::from_request_parts(parts, state)
+                .await?;
+        if user.must_change_credentials {
+            return Err((
+                StatusCode::FORBIDDEN,
+                "initial setup required: change username and password",
+            ));
         }
-        // 2. Check HttpOnly session cookie
-        let jar = CookieJar::from_headers(&parts.headers);
-        if let Some(cookie) = jar.get(SESSION_COOKIE)
-            && let Ok(user) = decode_jwt(&state.jwt_secret, cookie.value())
-            && let Some(valid) = verify_admin_session(state, user).await
-        {
-            return Ok(valid);
-        }
-        Err((StatusCode::UNAUTHORIZED, "authentication required"))
+        Ok(user)
     }
 }

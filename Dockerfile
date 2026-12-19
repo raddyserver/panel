@@ -6,7 +6,7 @@ COPY web ./
 RUN npm run build
 
 FROM --platform=$BUILDPLATFORM debian:bookworm-slim AS raddy-fetch
-ARG RADDY_VERSION=v0.6.0-rc.10
+ARG RADDY_VERSION=v0.6.0-rc.11
 ARG TARGETARCH
 RUN set -eux; \
     apt-get update \

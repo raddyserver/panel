@@ -1,5 +1,6 @@
 import { FileCode2, FolderOpen, Home, LogOut, Search, Server, ShieldCheck } from 'lucide-react';
 import { useI18n, type TranslationKey } from '../i18n';
+import { RaddyLogo } from './RaddyLogo';
 import { IconBtn, useLiquidPill } from './ui';
 
 export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files' | 'certs';
@@ -38,9 +39,7 @@ export function TopNav({
         onClick={() => onSelect('home')}
         className="flex items-center gap-2.5 text-left transition-opacity hover:opacity-90"
       >
-        <span className="flex h-7 w-7 items-center justify-center rounded-xl border border-indigo-400/30 bg-indigo-500/20 text-xs font-semibold text-indigo-300">
-          R
-        </span>
+        <RaddyLogo className="h-6 w-auto shrink-0" />
         <span className="text-sm font-medium tracking-tight text-white">raddy</span>
       </button>
 

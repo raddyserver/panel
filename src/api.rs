@@ -22,16 +22,16 @@ use crate::{
     acme::{compute_cert_status, run_certificate_issuance, verify_cloudflare_token},
     agent_client::{AgentDeployRequest, AgentManagedFile},
     auth::{
-        AuthUser, clear_session_cookie, dummy_password_hash, hash_password_async, issue_jwt,
-        session_cookie, verify_password_async,
+        AnyAuthUser, AuthUser, SETUP_ADVISORY_LOCK_KEY, clear_session_cookie, dummy_password_hash,
+        hash_password_async, issue_jwt, session_cookie, verify_password_async,
     },
     crypto::{SecretCipher, mask_token},
     models::{
-        AcmeProviderRow, AuditRow, CertificateRow, CertificateSummaryRow, CreateAcmeProviderReq,
-        CreateCertificateReq, CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow,
-        NodeCertificateRow, NodeRow, RevisionRow, TemplateRow, UpdateAcmeProviderReq,
-        UpdateCertificateReq, UpdateFileReq, UpdateNodeReq, UpsertFileReq, UpsertTemplateReq,
-        ValidateTemplateReq, VerifyCloudflareTokenReq,
+        AcmeProviderRow, AuditRow, CertificateRow, CertificateSummaryRow, CompleteSetupReq,
+        CreateAcmeProviderReq, CreateCertificateReq, CreateNodeReq, CredentialsReq, ManagedFileRow,
+        MetricPointRow, NodeCertificateRow, NodeRow, RevisionRow, TemplateRow,
+        UpdateAcmeProviderReq, UpdateCertificateReq, UpdateFileReq, UpdateNodeReq, UpsertFileReq,
+        UpsertTemplateReq, ValidateTemplateReq, VerifyCloudflareTokenReq,
     },
     pki::{extract_cert_sans, generate_ephemeral_dummy_cert},
     poller::poll_one_node,
@@ -39,7 +39,6 @@ use crate::{
 };
 
 const SECRET_MASK_PLACEHOLDER: &str = "•••••••• (secret — write-only)";
-const SETUP_ADVISORY_LOCK_KEY: i64 = 72_837_192;
 
 struct ClientIp(IpAddr);
 
@@ -121,6 +120,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         // Auth
         .route("/api/v1/auth/status", get(auth_status))
         .route("/api/v1/auth/setup", post(auth_setup))
+        .route("/api/v1/auth/complete-setup", post(auth_complete_setup))
         .route("/api/v1/auth/login", post(auth_login))
         .route("/api/v1/auth/logout", post(auth_logout))
         // Dashboard & Audit
@@ -219,7 +219,7 @@ async fn record_audit(
 
 async fn auth_status(
     State(state): State<Arc<AppState>>,
-    user: Option<AuthUser>,
+    user: Option<AnyAuthUser>,
 ) -> ApiResult<Json<Value>> {
     let count: (i64,) = sqlx::query_as("SELECT COUNT(*) FROM admins")
         .fetch_one(&state.db)
@@ -227,7 +227,8 @@ async fn auth_status(
     Ok(Json(json!({
         "needs_setup": count.0 == 0,
         "authenticated": user.is_some(),
-        "username": user.as_ref().map(|u| u.username.as_str()),
+        "username": user.as_ref().map(|u| u.0.username.as_str()),
+        "must_change_credentials": user.as_ref().is_some_and(|u| u.0.must_change_credentials),
         "panel_version": env!("CARGO_PKG_VERSION"),
     })))
 }
@@ -317,8 +318,8 @@ async fn auth_login(
             .into_response();
     }
 
-    let row: Option<(Uuid, String, String, String, i64)> = match sqlx::query_as(
-        "SELECT id, username, password_hash, role, token_version FROM admins WHERE username = $1",
+    let row: Option<(Uuid, String, String, String, i64, bool)> = match sqlx::query_as(
+        "SELECT id, username, password_hash, role, token_version, must_change_credentials FROM admins WHERE username = $1",
     )
     .bind(req.username.trim())
     .fetch_optional(&state.db)
@@ -331,14 +332,17 @@ async fn auth_login(
     // Always run Argon2id verification (against a precomputed dummy hash when user is absent)
     // so invalid-username and wrong-password latency are indistinguishable.
     let (target_hash, matched_admin) = match row {
-        Some((id, username, hash, role, token_version)) => {
-            (hash, Some((id, username, role, token_version)))
-        }
+        Some((id, username, hash, role, token_version, must_change_credentials)) => (
+            hash,
+            Some((id, username, role, token_version, must_change_credentials)),
+        ),
         None => (dummy_password_hash().to_owned(), None),
     };
 
     let password_ok = verify_password_async(req.password, target_hash).await;
-    let Some((id, username, role, token_version)) = matched_admin.filter(|_| password_ok) else {
+    let Some((id, username, role, token_version, must_change_credentials)) =
+        matched_admin.filter(|_| password_ok)
+    else {
         return ApiError(
             StatusCode::UNAUTHORIZED,
             "invalid username or password".into(),
@@ -352,17 +356,132 @@ async fn auth_login(
     };
     (
         jar.add(session_cookie(token.clone(), state.config.cookie_secure)),
-        Json(json!({ "ok": true, "username": username, "token": token })),
+        Json(json!({
+            "ok": true,
+            "username": username,
+            "token": token,
+            "must_change_credentials": must_change_credentials,
+        })),
     )
         .into_response()
 }
 
+async fn auth_complete_setup(
+    State(state): State<Arc<AppState>>,
+    AnyAuthUser(user): AnyAuthUser,
+    jar: CookieJar,
+    Json(req): Json<CompleteSetupReq>,
+) -> ApiResult<(CookieJar, Json<Value>)> {
+    let new_username = req.username.trim().to_owned();
+    if new_username.len() < 3
+        || new_username.len() > 64
+        || new_username
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control())
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "username must be 3–64 characters with no spaces".into(),
+        ));
+    }
+    if req.password.len() < 8 || req.password.len() > 256 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "password must be 8–256 characters".into(),
+        ));
+    }
+
+    let row: Option<(String, bool)> =
+        sqlx::query_as("SELECT password_hash, must_change_credentials FROM admins WHERE id = $1")
+            .bind(user.id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((current_hash, must_change)) = row else {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "administrator account not found".into(),
+        ));
+    };
+    if !must_change {
+        return Err(ApiError(
+            StatusCode::CONFLICT,
+            "initial setup has already been completed".into(),
+        ));
+    }
+
+    if verify_password_async(req.password.clone(), current_hash).await {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "new password must be different from the one-time setup password".into(),
+        ));
+    }
+
+    let new_hash = hash_password_async(req.password).await?;
+    let updated: Result<(i64,), sqlx::Error> = sqlx::query_as(
+        "UPDATE admins
+         SET username = $2,
+             password_hash = $3,
+             must_change_credentials = FALSE,
+             token_version = token_version + 1
+         WHERE id = $1 AND must_change_credentials = TRUE
+         RETURNING token_version",
+    )
+    .bind(user.id)
+    .bind(&new_username)
+    .bind(&new_hash)
+    .fetch_one(&state.db)
+    .await;
+
+    let new_token_version = match updated {
+        Ok((ver,)) => ver,
+        Err(sqlx::Error::RowNotFound) => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "initial setup has already been completed".into(),
+            ));
+        }
+        Err(sqlx::Error::Database(db_err)) if db_err.code().as_deref() == Some("23505") => {
+            return Err(ApiError(
+                StatusCode::CONFLICT,
+                "username is already taken".into(),
+            ));
+        }
+        Err(err) => return Err(ApiError::from(err)),
+    };
+
+    let token = issue_jwt(
+        &state.jwt_secret,
+        user.id,
+        &new_username,
+        &user.role,
+        new_token_version,
+    )?;
+    record_audit(
+        &state,
+        &new_username,
+        "admin.complete_setup",
+        "admin",
+        &user.id.to_string(),
+        json!({ "previous_username": user.username }),
+    )
+    .await;
+    Ok((
+        jar.add(session_cookie(token.clone(), state.config.cookie_secure)),
+        Json(json!({
+            "ok": true,
+            "username": new_username,
+            "token": token,
+            "must_change_credentials": false,
+        })),
+    ))
+}
+
 async fn auth_logout(
     State(state): State<Arc<AppState>>,
-    user: Option<AuthUser>,
+    user: Option<AnyAuthUser>,
     jar: CookieJar,
 ) -> (CookieJar, Json<Value>) {
-    if let Some(u) = user
+    if let Some(AnyAuthUser(u)) = user
         && let Err(err) =
             sqlx::query("UPDATE admins SET token_version = token_version + 1 WHERE id = $1")
                 .bind(u.id)

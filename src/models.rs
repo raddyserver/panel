@@ -96,6 +96,12 @@ pub struct CredentialsReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct CompleteSetupReq {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CreateNodeReq {
     pub name: String,
     pub host: String,

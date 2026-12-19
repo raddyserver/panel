@@ -777,10 +777,20 @@ header {
       needs_setup: false,
       authenticated: true,
       username: 'demo',
+      must_change_credentials: false,
       panel_version: '0.1.0-demo',
     }),
     setup: async (username) => ({ ok: true, username }),
-    login: async (username) => ({ ok: true, username }),
+    completeSetup: async (username) => ({
+      ok: true,
+      username,
+      must_change_credentials: false,
+    }),
+    login: async (username) => ({
+      ok: true,
+      username,
+      must_change_credentials: false,
+    }),
     logout: async () => ({ ok: true }),
 
     dashboard: async (): Promise<DashboardData> => {

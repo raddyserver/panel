@@ -513,4 +513,15 @@ https://{{domain}} {
             "10.164.0.8:3000"
         ));
     }
+
+    #[test]
+    fn bootstrap_password_is_random_and_unambiguous() {
+        let p1 = crate::auth::generate_bootstrap_password();
+        let p2 = crate::auth::generate_bootstrap_password();
+        assert_eq!(p1.len(), 24);
+        assert_eq!(p2.len(), 24);
+        assert_ne!(p1, p2);
+        assert!(p1.chars().all(|c| c.is_ascii_alphanumeric()));
+        assert!(!p1.contains(['0', 'O', 'I', 'l', '1']));
+    }
 }
