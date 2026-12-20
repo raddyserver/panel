@@ -309,7 +309,7 @@ https://{{domain}} {
         assert!(ca_after > now + chrono::Duration::days(365 * 9));
         assert!(ca_after < now + chrono::Duration::days(365 * 11));
 
-        let (ip_bundle_b64, ip_sha) = pki.issue_node_cert("node-1", "127.0.0.1").unwrap();
+        let (ip_bundle_b64, ip_sha) = pki.issue_node_cert().unwrap();
         assert_eq!(ip_sha.len(), 64);
         let ip_bundle: NodeCertBundle =
             serde_json::from_slice(&STANDARD.decode(ip_bundle_b64).unwrap()).unwrap();
@@ -317,14 +317,20 @@ https://{{domain}} {
         assert!(ip_bundle.server_cert_pem.contains("BEGIN CERTIFICATE"));
         assert!(ip_bundle.server_key_pem.contains("BEGIN PRIVATE KEY"));
 
+        // Verify NODE_CERT is completely decoupled from node name and host address.
+        let node_sans = extract_cert_sans(&ip_bundle.server_cert_pem);
+        assert_eq!(
+            node_sans,
+            vec![crate::pki::NODE_INTERNAL_SAN.to_owned()],
+            "NODE_CERT must contain only fixed internal SAN"
+        );
+
         let leaf_meta = parse_cert_metadata(&ip_bundle.server_cert_pem).unwrap();
         let leaf_after = leaf_meta.not_after.expect("leaf not_after");
         assert!(leaf_after > now + chrono::Duration::days(365));
         assert!(leaf_after < now + chrono::Duration::days(365 * 3));
 
-        let dns_bundle_b64 = pki
-            .issue_node_cert_bundle("node-2", "eu1.nodes.example.com")
-            .unwrap();
+        let dns_bundle_b64 = pki.issue_node_cert_bundle().unwrap();
         let dns_bundle: NodeCertBundle =
             serde_json::from_slice(&STANDARD.decode(dns_bundle_b64).unwrap()).unwrap();
         assert!(dns_bundle.server_cert_pem.contains("BEGIN CERTIFICATE"));
@@ -348,8 +354,8 @@ https://{{domain}} {
     fn m03_pinned_cert_verifier_accepts_matching_and_rejects_rotated_cert() {
         let provider = Arc::new(crate::agent_client::ring_provider());
         let pki = PanelPki::generate().unwrap();
-        let (b1, sha1) = pki.issue_node_cert("node-1", "127.0.0.1").unwrap();
-        let (b2, sha2) = pki.issue_node_cert("node-1", "127.0.0.1").unwrap();
+        let (b1, sha1) = pki.issue_node_cert().unwrap();
+        let (b2, sha2) = pki.issue_node_cert().unwrap();
         assert_ne!(sha1, sha2);
 
         let bundle1: NodeCertBundle =
@@ -374,16 +380,32 @@ https://{{domain}} {
         let server_name = ServerName::try_from("127.0.0.1").unwrap();
         let now = UnixTime::now();
 
-        // Verifier pinned to rotated cert2 accepts cert2 and rejects old cert1.
+        // Verifier pinned to rotated cert2 accepts cert2 across ANY host IP or domain,
+        // and strictly rejects cert1 (wrong pin) as well as certs from another CA.
         let verifier = PinnedServerCertVerifier::new(web_pki, sha2);
-        assert!(
-            verifier
-                .verify_server_cert(&cert2, &[], &server_name, &[], now)
-                .is_ok()
-        );
+        for host in ["127.0.0.1", "10.164.0.28", "::1", "edge-moved.example.com"] {
+            let sn = ServerName::try_from(host).unwrap();
+            assert!(
+                verifier
+                    .verify_server_cert(&cert2, &[], &sn, &[], now)
+                    .is_ok(),
+                "pinned address-independent NODE_CERT should verify across host {host}"
+            );
+        }
         assert!(
             verifier
                 .verify_server_cert(&cert1, &[], &server_name, &[], now)
+                .is_err()
+        );
+        let foreign_pki = PanelPki::generate().unwrap();
+        let (foreign_b64, _) = foreign_pki.issue_node_cert().unwrap();
+        let foreign_bundle: NodeCertBundle =
+            serde_json::from_slice(&STANDARD.decode(foreign_b64).unwrap()).unwrap();
+        let foreign_cert =
+            CertificateDer::from_pem_slice(foreign_bundle.server_cert_pem.as_bytes()).unwrap();
+        assert!(
+            verifier
+                .verify_server_cert(&foreign_cert, &[], &server_name, &[], now)
                 .is_err()
         );
     }
@@ -869,5 +891,70 @@ https://{{domain}} {
         assert!(sys_snip.contains("User=raddy"));
         assert!(sys_snip.contains("RADDY_CONFIG_PATH=/etc/raddy/raddy.json"));
         assert!(sys_snip.contains("systemctl enable --now raddy-agent.service"));
+    }
+
+    #[test]
+    fn self_signed_certificates_and_starter_templates_work_without_acme_provider() {
+        use x509_parser::pem::parse_x509_pem;
+
+        use crate::{
+            acme::issue_self_signed_certificate,
+            api::{
+                DEFAULT_STARTER_CADDYFILE, DEFAULT_STARTER_JSON, normalize_and_validate_cert_sans,
+            },
+        };
+
+        // Starter templates match minimal `:80` "Hello world from Raddy!" specification.
+        assert_eq!(
+            DEFAULT_STARTER_CADDYFILE,
+            ":80 {\n    respond \"Hello world from Raddy!\"\n}\n"
+        );
+        let starter_json: serde_json::Value = serde_json::from_str(DEFAULT_STARTER_JSON).unwrap();
+        assert_eq!(
+            starter_json["sites"][0]["responses"][0]["body"],
+            "Hello world from Raddy!"
+        );
+
+        // ACME mode rejects IP literals and single-label hosts; Self-Signed mode accepts them.
+        assert!(normalize_and_validate_cert_sans(&["10.0.0.5".into()], false).is_err());
+        assert!(normalize_and_validate_cert_sans(&["localhost".into()], false).is_err());
+        let sans = normalize_and_validate_cert_sans(
+            &[
+                "Edge.Internal.".into(),
+                "*.edge.internal".into(),
+                "10.0.0.5".into(),
+                "[::1]".into(),
+                "localhost".into(),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            sans,
+            vec![
+                "edge.internal",
+                "*.edge.internal",
+                "10.0.0.5",
+                "::1",
+                "localhost"
+            ]
+        );
+
+        // Self-signed certificate is CA:FALSE with DigitalSignature + ServerAuth and all SANs.
+        let issued = issue_self_signed_certificate(&sans, 90).unwrap();
+        assert_eq!(issued.issuer, "Self-Signed (ECDSA P-256)");
+        assert_eq!(issued.sha256.len(), 64);
+        assert!(issued.key_pem.contains("BEGIN PRIVATE KEY"));
+
+        let (_, pem) = parse_x509_pem(issued.cert_pem.as_bytes()).unwrap();
+        let x509 = pem.parse_x509().unwrap();
+        assert!(!x509.is_ca(), "self-signed TLS leaf must have CA:FALSE");
+        let extracted = extract_cert_sans(&issued.cert_pem);
+        for expected in &sans {
+            assert!(
+                extracted.contains(expected),
+                "missing SAN {expected} in {extracted:?}"
+            );
+        }
     }
 }

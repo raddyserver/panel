@@ -42,6 +42,8 @@ pub struct PkiStatusSummary {
 }
 
 const CLIENT_CERT_AUTO_RENEW_SECS: i64 = 30 * 86_400;
+pub const NODE_INTERNAL_CN: &str = "raddy-node";
+pub const NODE_INTERNAL_SAN: &str = "raddy-agent.internal";
 
 /// Computes the lowercase hex SHA-256 fingerprint of a DER-encoded X.509 certificate.
 pub fn cert_der_sha256(der: &[u8]) -> String {
@@ -98,6 +100,9 @@ pub fn extract_cert_sans(cert_pem: &str) -> Vec<String> {
 pub fn generate_ephemeral_dummy_cert(extra_sans: &[String]) -> Result<(String, String)> {
     let now = OffsetDateTime::now_utc();
     let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::hours(1);
     params.not_after = now + Duration::days(1);
     let mut dn = DistinguishedName::new();
@@ -123,6 +128,60 @@ pub fn generate_ephemeral_dummy_cert(extra_sans: &[String]) -> Result<(String, S
         if let Ok(ip) = san.parse::<IpAddr>() {
             params.subject_alt_names.push(SanType::IpAddress(ip));
         } else if let Ok(dns) = san.as_str().try_into() {
+            params.subject_alt_names.push(SanType::DnsName(dns));
+        }
+    }
+
+    let key = KeyPair::generate()?;
+    let cert = params.self_signed(&key)?;
+    Ok((cert.pem(), key.serialize_pem()))
+}
+
+/// Generates a production-grade self-signed ECDSA P-256 end-entity TLS server certificate
+/// (`BasicConstraints: CA:FALSE`, `KeyUsage: DigitalSignature`, `ExtendedKeyUsage: ServerAuth`)
+/// covering DNS names, wildcard DNS names, and IPv4/IPv6 addresses without requiring ACME/DNS.
+pub fn generate_self_signed_tls_cert(
+    sans: &[String],
+    validity_days: i32,
+) -> Result<(String, String)> {
+    let mut cleaned: Vec<String> = Vec::new();
+    for raw in sans {
+        let trimmed = raw
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        if !trimmed.is_empty() && !cleaned.contains(&trimmed) {
+            cleaned.push(trimmed);
+        }
+    }
+    let Some(first_san) = cleaned.first() else {
+        anyhow::bail!("at least one SAN (domain or IP address) is required");
+    };
+
+    let days = i64::from(validity_days.clamp(1, 36_500));
+    let now = OffsetDateTime::now_utc();
+    let mut params = CertificateParams::new(Vec::<String>::new())?;
+    params.is_ca = IsCa::ExplicitNoCa;
+    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
+    params.not_before = now - Duration::minutes(5);
+    params.not_after = now + Duration::days(days);
+
+    let mut dn = DistinguishedName::new();
+    dn.push(DnType::CommonName, first_san.clone());
+    dn.push(DnType::OrganizationName, "Raddy Self-Signed");
+    params.distinguished_name = dn;
+
+    for san in &cleaned {
+        if let Ok(ip) = san.parse::<IpAddr>() {
+            params.subject_alt_names.push(SanType::IpAddress(ip));
+        } else {
+            let dns = san
+                .as_str()
+                .try_into()
+                .with_context(|| format!("invalid DNS SAN: {san}"))?;
             params.subject_alt_names.push(SanType::DnsName(dns));
         }
     }
@@ -296,29 +355,30 @@ impl PanelPki {
         }
     }
 
-    /// Signs a unique bounded-validity server certificate for a `raddy-agent` node and returns
+    /// Signs a unique address-independent server certificate for a `raddy-agent` node
+    /// (`CN = "raddy-node"`, `SAN = "raddy-agent.internal"`) and returns
     /// `(node_cert_base64, leaf_cert_der_sha256)`.
-    pub fn issue_node_cert(&self, node_name: &str, host: &str) -> Result<(String, String)> {
+    ///
+    /// Node authentication binds strictly to `Panel Root CA` signature + per-node SHA-256
+    /// certificate fingerprint (`nodes.cert_sha256`), decoupling `NODE_CERT` from the node's
+    /// IP address, DNS hostname, or display name.
+    pub fn issue_node_cert(&self) -> Result<(String, String)> {
         let ca_key = KeyPair::from_pem(&self.ca_key_pem).context("invalid stored CA key")?;
         let issuer = Issuer::new(Self::ca_params()?, ca_key);
 
         let now = OffsetDateTime::now_utc();
         let mut params = CertificateParams::new(Vec::<String>::new())?;
+        params.is_ca = IsCa::ExplicitNoCa;
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.not_before = now - Duration::hours(1);
         params.not_after = now + Duration::days(365 * 2);
         let mut dn = DistinguishedName::new();
-        dn.push(DnType::CommonName, format!("raddy-node-{node_name}"));
+        dn.push(DnType::CommonName, NODE_INTERNAL_CN);
         params.distinguished_name = dn;
-
-        let trimmed = host.trim().trim_start_matches('[').trim_end_matches(']');
-        if let Ok(ip) = trimmed.parse::<IpAddr>() {
-            params.subject_alt_names.push(SanType::IpAddress(ip));
-        } else {
-            params
-                .subject_alt_names
-                .push(SanType::DnsName(trimmed.try_into()?));
-        }
+        params
+            .subject_alt_names
+            .push(SanType::DnsName(NODE_INTERNAL_SAN.try_into()?));
 
         let server_key = KeyPair::generate()?;
         let server_cert = params.signed_by(&server_key, &issuer)?;
@@ -335,7 +395,7 @@ impl PanelPki {
 
     /// Signs a unique server certificate for a `raddy-agent` node and encodes
     /// `{ ca_cert_pem, server_cert_pem, server_key_pem }` as base64 `NODE_CERT`.
-    pub fn issue_node_cert_bundle(&self, node_name: &str, host: &str) -> Result<String> {
-        self.issue_node_cert(node_name, host).map(|(b64, _)| b64)
+    pub fn issue_node_cert_bundle(&self) -> Result<String> {
+        self.issue_node_cert().map(|(b64, _)| b64)
     }
 }

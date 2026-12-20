@@ -3,12 +3,14 @@ import type {
   ApiClient,
   AuditRow,
   CertificateIssueStep,
+  CertificateMode,
   CertificateRow,
   DashboardData,
   ManagedFileRow,
   MetricPointRow,
   NodeDiffResponse,
   NodeRow,
+  NodeSetupResponse,
   PkiStatusSummary,
   RevisionRow,
   TemplateRow,
@@ -40,7 +42,7 @@ function buildDemoComposeYaml(
   const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.13${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.14${raddyEntrypoint}
     restart: unless-stopped
     network_mode: host
     volumes:
@@ -48,7 +50,7 @@ function buildDemoComposeYaml(
       - raddy_data:/data
 
   agent:
-    image: ghcr.io/raddyserver/agent:v0.1.0-rc.5
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.6
     restart: unless-stopped
     depends_on:
       raddy:
@@ -163,6 +165,8 @@ export function createDemoApi(): ApiClient {
   const certWildId = '55555555-5555-4555-8555-555555555501';
   const certCdnId = '55555555-5555-4555-8555-555555555502';
   const certStageId = '55555555-5555-4555-8555-555555555503';
+  const certSelfId = '55555555-5555-4555-8555-555555555504';
+  const tplStarterId = '11111111-1111-4111-8111-111111111100';
 
   let templates: TemplateRow[] = [
     {
@@ -308,6 +312,18 @@ https://{{domain}} {
       },
       updated_at: agoIso(4320),
     },
+    {
+      id: tplStarterId,
+      name: 'hello-world',
+      description: '',
+      format: 'caddyfile',
+      body: `:80 {
+    respond "Hello world from Raddy!"
+}
+`,
+      default_vars: {},
+      updated_at: agoIso(5760),
+    },
   ];
 
   let files: ManagedFileRow[] = [
@@ -393,12 +409,15 @@ header {
   const wildSha = fakeSha('edge-wildcard');
   const cdnSha = fakeSha('cdn-origin');
   const stageSha = fakeSha('staging-edge');
+  const selfSha = fakeSha('internal-self-signed');
 
   let certificates: CertificateRow[] = [
     {
       id: certWildId,
       name: 'edge-wildcard',
       domains: ['example.com', '*.example.com'],
+      mode: 'acme',
+      validity_days: 90,
       provider_id: provCfId,
       provider_name: 'Cloudflare main',
       environment: 'production',
@@ -441,6 +460,8 @@ header {
       id: certCdnId,
       name: 'cdn-origin',
       domains: ['cdn.example.com'],
+      mode: 'acme',
+      validity_days: 90,
       provider_id: provCfId,
       provider_name: 'Cloudflare main',
       environment: 'production',
@@ -476,6 +497,8 @@ header {
       id: certStageId,
       name: 'staging-edge',
       domains: ['stage.example.com', '*.stage.example.com'],
+      mode: 'acme',
+      validity_days: 90,
       provider_id: provCfId,
       provider_name: 'Cloudflare main',
       environment: 'staging',
@@ -498,6 +521,43 @@ header {
       node_states: [],
       created_at: agoIso(5_760),
       updated_at: agoIso(5_760),
+    },
+    {
+      id: certSelfId,
+      name: 'internal-origin',
+      domains: ['origin.internal', '*.origin.internal', '10.0.0.5'],
+      mode: 'self_signed',
+      validity_days: 365,
+      provider_id: null,
+      provider_name: null,
+      environment: 'production',
+      auto_renew: true,
+      renew_before_days: 30,
+      status: 'valid',
+      issue_step: null,
+      has_cert: true,
+      cert_path: 'managed/certs/internal-origin.crt',
+      key_path: 'managed/certs/internal-origin.key',
+      sha256: selfSha,
+      issuer: 'Self-Signed (ECDSA P-256)',
+      serial: '7b:11:9e:4c:20:a8:d3:01',
+      not_before: agoIso(1_440),
+      not_after: daysFromNowIso(364),
+      last_error: null,
+      last_issued_at: agoIso(1_440),
+      last_attempt_at: agoIso(1_440),
+      node_ids: [nodeUsId],
+      node_states: [
+        {
+          node_id: nodeUsId,
+          synced: true,
+          last_pushed_sha256: selfSha,
+          last_pushed_at: agoIso(1_439),
+          last_push_error: null,
+        },
+      ],
+      created_at: agoIso(1_440),
+      updated_at: agoIso(1_439),
     },
   ];
 
@@ -631,8 +691,8 @@ header {
       vars: { domain: 'fra1.example.com', upstream: 'h2c+unix///run/xray/xhttp.sock' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.13',
-      agent_version: '0.1.0-rc.5',
+      raddy_version: 'raddy 0.6.0-rc.14',
+      agent_version: '0.1.0-rc.6',
       active_config_sha256: fakeSha('de-fra-1'),
       last_deployed_sha256: fakeSha('de-fra-1'),
       last_error: null,
@@ -657,8 +717,8 @@ header {
       vars: { domain: 'ams2.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.13',
-      agent_version: '0.1.0-rc.5',
+      raddy_version: 'raddy 0.6.0-rc.14',
+      agent_version: '0.1.0-rc.6',
       active_config_sha256: fakeSha('nl-ams-2'),
       last_deployed_sha256: fakeSha('nl-ams-2'),
       last_error: null,
@@ -683,8 +743,8 @@ header {
       vars: { domain: 'cdn.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.13',
-      agent_version: '0.1.0-rc.5',
+      raddy_version: 'raddy 0.6.0-rc.14',
+      agent_version: '0.1.0-rc.6',
       active_config_sha256: fakeSha('fi-hel-1'),
       last_deployed_sha256: fakeSha('fi-hel-1'),
       last_error: null,
@@ -709,15 +769,15 @@ header {
       vars: {},
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.13',
-      agent_version: '0.1.0-rc.5',
+      raddy_version: 'raddy 0.6.0-rc.14',
+      agent_version: '0.1.0-rc.6',
       active_config_sha256: fakeSha('us-nyc-1'),
       last_deployed_sha256: fakeSha('us-nyc-1'),
       last_error: null,
       last_seen_at: new Date().toISOString(),
       last_metrics: makeMetricsPayload(liveMap.get(nodeUsId)!),
       file_ids: [fileRuId],
-      cert_ids: [],
+      cert_ids: [certSelfId],
       created_at: agoIso(10_800),
       updated_at: agoIso(120),
     },
@@ -854,6 +914,12 @@ header {
   const audit: AuditRow[] = [];
   let demoClientCertSha = fakeSha('demo-panel-client-cert-initial');
   let demoClientNotAfter = daysFromNowIso(730);
+  const nodeCertsMap = new Map<string, string>(
+    nodes.map((n) => [
+      n.id,
+      `eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInBpbiI6ImFkZHJlc3MtZnJlZS0ke24uaWR9In0=`,
+    ]),
+  );
 
   function renderDemoDesired(n: NodeRow): {
     hasConfig: boolean;
@@ -953,6 +1019,7 @@ header {
     }
     const base: NodeRow = {
       ...n,
+      has_stored_cert: nodeCertsMap.has(n.id),
       drifted: n.enabled && reasons.length > 0,
       drift_reasons: n.enabled ? reasons : [],
       desired_config_sha256: d.sha256,
@@ -992,7 +1059,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.5-demo',
+      panel_version: '0.1.0-rc.6-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1100,8 +1167,8 @@ header {
         vars,
         status: 'unknown',
         raddy_healthy: true,
-        raddy_version: 'raddy 0.6.0-rc.13',
-        agent_version: '0.1.0-rc.5',
+        raddy_version: 'raddy 0.6.0-rc.14',
+        agent_version: '0.1.0-rc.6',
         active_config_sha256: null,
         last_deployed_sha256: null,
         last_deployed_files_sha256: null,
@@ -1121,6 +1188,7 @@ header {
       }, 3000);
       const demoCert =
         'eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInNlcnZlcl9jZXJ0X3BlbSI6IkRFTU9fU0VSVkVSX0NFUlQifQ==';
+      nodeCertsMap.set(id, demoCert);
       return {
         node: decorateDemoNode(node, true),
         node_cert: demoCert,
@@ -1133,7 +1201,6 @@ header {
       await wait(160);
       const node = nodes.find((n) => n.id === id);
       if (!node) throw new Error('Node not found');
-      const prevHost = node.host;
       if (payload.name !== undefined) node.name = String(payload.name);
       if (payload.host !== undefined) node.host = String(payload.host);
       if (payload.agent_port !== undefined) node.agent_port = Number(payload.agent_port);
@@ -1166,24 +1233,13 @@ header {
         }
       }
       node.updated_at = new Date().toISOString();
-      const hostChanged = prevHost.toLowerCase() !== node.host.toLowerCase();
       const decorated = decorateDemoNode(node, true);
-      if (hostChanged) {
-        const reissuedCert = 'eyJyZWlzc3VlZCI6dHJ1ZSwiaG9zdCI6Im5ldy1zYW4ifQ==';
-        return {
-          ...decorated,
-          cert_reissued: true,
-          node_cert: reissuedCert,
-          agent_env_snippet: buildDemoEnvSnippet(node.agent_port, reissuedCert, node.format),
-          agent_compose_yaml: buildDemoComposeYaml(node.agent_port, reissuedCert, node.format),
-          agent_systemd_snippet: buildDemoSystemdSnippet(node.agent_port, reissuedCert, node.format),
-        };
-      }
       return { ...decorated, cert_reissued: false };
     },
     deleteNode: async (id) => {
       await wait(150);
       nodes = nodes.filter((n) => n.id !== id);
+      nodeCertsMap.delete(id);
       for (const c of certificates) {
         c.node_ids = c.node_ids.filter((x) => x !== id);
         c.node_states = c.node_states.filter((s) => s.node_id !== id);
@@ -1195,13 +1251,42 @@ header {
       const node = nodes.find((n) => n.id === id);
       const port = node?.agent_port ?? 8481;
       const fmt = node?.format ?? 'caddyfile';
-      const demoCert = 'eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9';
+      const demoCert = `eyJyb3RhdGVkIjp0cnVlLCJ0cyI6${Date.now()}}`;
+      nodeCertsMap.set(id, demoCert);
       return {
         node_cert: demoCert,
         cert_sha256: fakeSha(demoCert),
         agent_env_snippet: buildDemoEnvSnippet(port, demoCert, fmt),
         agent_compose_yaml: buildDemoComposeYaml(port, demoCert, fmt),
         agent_systemd_snippet: buildDemoSystemdSnippet(port, demoCert, fmt),
+      };
+    },
+    nodeSetup: async (id): Promise<NodeSetupResponse> => {
+      await wait(100);
+      const node = nodes.find((n) => n.id === id);
+      if (!node) throw new Error('Node not found');
+      const stored = nodeCertsMap.get(id);
+      if (!stored) {
+        return {
+          has_stored_cert: false,
+          cert_sha256: fakeSha(`legacy:${id}`),
+          agent_port: node.agent_port,
+          format: node.format,
+          node_cert: null,
+          agent_compose_yaml: null,
+          agent_env_snippet: null,
+          agent_systemd_snippet: null,
+        };
+      }
+      return {
+        has_stored_cert: true,
+        cert_sha256: fakeSha(stored),
+        agent_port: node.agent_port,
+        format: node.format,
+        node_cert: stored,
+        agent_compose_yaml: buildDemoComposeYaml(node.agent_port, stored, node.format),
+        agent_env_snippet: buildDemoEnvSnippet(node.agent_port, stored, node.format),
+        agent_systemd_snippet: buildDemoSystemdSnippet(node.agent_port, stored, node.format),
       };
     },
     pollNode: async (id) => {
@@ -1463,12 +1548,18 @@ header {
     listTemplates: async () => templates.map((t) => ({ ...t })),
     createTemplate: async (payload) => {
       await wait(160);
+      const fmt = payload.format === 'json' ? 'json' : 'caddyfile';
+      const rawBody = String(payload.body ?? '');
+      const fallbackBody =
+        fmt === 'json'
+          ? '{\n  "sites": [\n    {\n      "hosts": ["*"],\n      "tls": false,\n      "responses": [\n        {\n          "body": "Hello world from Raddy!"\n        }\n      ]\n    }\n  ]\n}\n'
+          : ':80 {\n    respond "Hello world from Raddy!"\n}\n';
       const tpl: TemplateRow = {
         id: uid(),
         name: String(payload.name ?? 'new-profile'),
         description: '',
-        format: payload.format === 'json' ? 'json' : 'caddyfile',
-        body: String(payload.body ?? ''),
+        format: fmt,
+        body: rawBody.trim() ? rawBody : fallbackBody,
         default_vars: (payload.default_vars as Record<string, unknown>) ?? {},
         updated_at: new Date().toISOString(),
       };
@@ -1550,8 +1641,11 @@ header {
         const msg = 'unexpected EOF: unbalanced braces { } in Raddyfile';
         return { ok: false, unresolved_vars: unresolved, stdout: '', stderr: msg, error: msg };
       }
-      const sites = (body.match(/^\s*https?:\/\//gm) ?? []).length;
       const streams = (body.match(/^\s*tcp:\/\//gm) ?? []).length;
+      const topBlocks = (
+        body.match(/^(?!\s*(?:\{|tcp:\/\/|#))\s*[a-zA-Z0-9*:._-][^{\n]*\{/gm) ?? []
+      ).length;
+      const sites = Math.max(topBlocks, (body.match(/^\s*https?:\/\//gm) ?? []).length);
       return {
         ok: true,
         unresolved_vars: unresolved,
@@ -1729,40 +1823,55 @@ header {
     listCertificates: async () => certificates.map((c) => ({ ...c, node_states: [...c.node_states] })),
     createCertificate: async (payload) => {
       await wait(180);
-      const prov = providers.find((p) => p.id === payload.provider_id) ?? null;
+      const certMode: CertificateMode = payload.mode === 'self_signed' ? 'self_signed' : 'acme';
+      const validityDays = Math.max(1, Math.min(36500, payload.validity_days ?? 365));
+      const prov =
+        certMode === 'self_signed'
+          ? null
+          : (providers.find((p) => p.id === payload.provider_id) ?? null);
       const id = uid();
+      const nowIso = new Date().toISOString();
+      const instantSelfSigned = certMode === 'self_signed' && payload.issue_now;
+      const instantSha = instantSelfSigned ? fakeSha(`${payload.name}:${nowIso}`) : null;
       const cert: CertificateRow = {
         id,
         name: payload.name,
         domains: payload.domains,
-        provider_id: payload.provider_id,
+        mode: certMode,
+        validity_days: validityDays,
+        provider_id: certMode === 'self_signed' ? null : payload.provider_id,
         provider_name: prov?.name ?? null,
         environment: payload.environment,
         auto_renew: payload.auto_renew,
         renew_before_days: payload.renew_before_days,
-        status: payload.issue_now && payload.provider_id ? 'issuing' : 'pending',
-        issue_step: payload.issue_now && payload.provider_id ? 'acme_order' : null,
-        has_cert: false,
+        status: instantSelfSigned
+          ? 'valid'
+          : payload.issue_now && payload.provider_id
+            ? 'issuing'
+            : 'pending',
+        issue_step:
+          !instantSelfSigned && payload.issue_now && payload.provider_id ? 'acme_order' : null,
+        has_cert: Boolean(instantSelfSigned),
         cert_path: `managed/certs/${payload.name}.crt`,
         key_path: `managed/certs/${payload.name}.key`,
-        sha256: null,
-        issuer: null,
-        serial: null,
-        not_before: null,
-        not_after: null,
+        sha256: instantSha,
+        issuer: instantSelfSigned ? 'Self-Signed (ECDSA P-256)' : null,
+        serial: instantSelfSigned ? '7c:42:19:0a:ee:31:8b:04' : null,
+        not_before: instantSelfSigned ? nowIso : null,
+        not_after: instantSelfSigned ? daysFromNowIso(validityDays) : null,
         last_error: null,
-        last_issued_at: null,
-        last_attempt_at: null,
+        last_issued_at: instantSelfSigned ? nowIso : null,
+        last_attempt_at: instantSelfSigned ? nowIso : null,
         node_ids: [...payload.node_ids],
         node_states: payload.node_ids.map((nid) => ({
           node_id: nid,
-          synced: false,
-          last_pushed_sha256: null,
-          last_pushed_at: null,
+          synced: Boolean(instantSelfSigned),
+          last_pushed_sha256: instantSha,
+          last_pushed_at: instantSelfSigned ? nowIso : null,
           last_push_error: null,
         })),
-        created_at: new Date().toISOString(),
-        updated_at: new Date().toISOString(),
+        created_at: nowIso,
+        updated_at: nowIso,
       };
       certificates = [cert, ...certificates];
       for (const nid of payload.node_ids) {
@@ -1772,7 +1881,7 @@ header {
         }
       }
       recomputeProviderCounts();
-      if (payload.issue_now && payload.provider_id) {
+      if (!instantSelfSigned && payload.issue_now && payload.provider_id) {
         simulateIssuance(id);
       }
       return { ...cert };
@@ -1787,7 +1896,12 @@ header {
         c.key_path = `managed/certs/${payload.name}.key`;
       }
       if (payload.domains !== undefined) c.domains = payload.domains;
-      if (payload.provider_id !== undefined) {
+      if (payload.mode !== undefined) c.mode = payload.mode;
+      if (payload.validity_days !== undefined) c.validity_days = payload.validity_days;
+      if (c.mode === 'self_signed') {
+        c.provider_id = null;
+        c.provider_name = null;
+      } else if (payload.provider_id !== undefined) {
         c.provider_id = payload.provider_id;
         c.provider_name = providers.find((p) => p.id === payload.provider_id)?.name ?? null;
       }
@@ -1823,6 +1937,32 @@ header {
       return { ok: true };
     },
     issueCertificate: async (id) => {
+      const c = certificates.find((x) => x.id === id);
+      if (c && c.mode === 'self_signed') {
+        await wait(140);
+        const nowIso = new Date().toISOString();
+        const newSha = fakeSha(`${c.name}:${Date.now()}`);
+        c.status = 'valid';
+        c.issue_step = null;
+        c.has_cert = true;
+        c.sha256 = newSha;
+        c.issuer = 'Self-Signed (ECDSA P-256)';
+        c.serial = '7d:55:21:0b:cc:14:9a:08';
+        c.not_before = nowIso;
+        c.not_after = daysFromNowIso(c.validity_days ?? 365);
+        c.last_error = null;
+        c.last_issued_at = nowIso;
+        c.last_attempt_at = nowIso;
+        c.updated_at = nowIso;
+        c.node_states = c.node_ids.map((nid) => ({
+          node_id: nid,
+          synced: true,
+          last_pushed_sha256: newSha,
+          last_pushed_at: nowIso,
+          last_push_error: null,
+        }));
+        return { ok: true, status: 'valid' };
+      }
       simulateIssuance(id);
       return { ok: true, status: 'issuing' };
     },

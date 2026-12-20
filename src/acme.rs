@@ -619,6 +619,23 @@ pub async fn issue_certificate_dns01(
     })
 }
 
+/// Mints a local ECDSA P-256 self-signed TLS server certificate (`CA:FALSE`, `ServerAuth`)
+/// for DNS names, wildcards, and IPv4/IPv6 addresses without any external DNS/ACME provider.
+pub fn issue_self_signed_certificate(domains: &[String], validity_days: i32) -> Result<IssuedCert> {
+    let (cert_pem, key_pem) = crate::pki::generate_self_signed_tls_cert(domains, validity_days)?;
+    let sha256 = hex::encode(Sha256::digest(cert_pem.as_bytes()));
+    let meta = parse_cert_metadata(&cert_pem)?;
+    Ok(IssuedCert {
+        cert_pem,
+        key_pem,
+        sha256,
+        issuer: "Self-Signed (ECDSA P-256)".to_owned(),
+        serial: meta.serial,
+        not_before: meta.not_before,
+        not_after: meta.not_after,
+    })
+}
+
 /// Executes issuance for a certificate row in PostgreSQL, updates its status,
 /// and automatically pushes the new cert+key to all attached Raddy nodes.
 pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor: String) {
@@ -639,43 +656,55 @@ pub async fn run_certificate_issuance(state: Arc<AppState>, cert_id: Uuid, actor
         return;
     };
 
-    let Some(provider_id) = cert.provider_id else {
-        let _ = mark_cert_error(&state, cert_id, "no DNS provider assigned").await;
-        return;
-    };
-
-    let provider: Option<AcmeProviderRow> =
-        match sqlx::query_as("SELECT * FROM acme_providers WHERE id = $1")
-            .bind(provider_id)
-            .fetch_optional(&state.db)
-            .await
-        {
-            Ok(p) => p,
-            Err(err) => {
-                let _ = mark_cert_error(&state, cert_id, &format!("DB error: {err}")).await;
-                return;
-            }
+    let issue_outcome = if cert.mode == "self_signed" {
+        let _ = sqlx::query(
+            "UPDATE certificates
+             SET status = 'issuing', issue_step = 'finalizing', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(cert_id)
+        .execute(&state.db)
+        .await;
+        info!(cert = %cert.name, domains = ?cert.domains, validity_days = cert.validity_days, "generating self-signed TLS certificate");
+        issue_self_signed_certificate(&cert.domains, cert.validity_days)
+    } else {
+        let Some(provider_id) = cert.provider_id else {
+            let _ = mark_cert_error(&state, cert_id, "no DNS provider assigned").await;
+            return;
         };
 
-    let Some(provider) = provider else {
-        let _ = mark_cert_error(&state, cert_id, "assigned DNS provider not found").await;
-        return;
+        let provider: Option<AcmeProviderRow> =
+            match sqlx::query_as("SELECT * FROM acme_providers WHERE id = $1")
+                .bind(provider_id)
+                .fetch_optional(&state.db)
+                .await
+            {
+                Ok(p) => p,
+                Err(err) => {
+                    let _ = mark_cert_error(&state, cert_id, &format!("DB error: {err}")).await;
+                    return;
+                }
+            };
+
+        let Some(provider) = provider else {
+            let _ = mark_cert_error(&state, cert_id, "assigned DNS provider not found").await;
+            return;
+        };
+
+        let _ = sqlx::query(
+            "UPDATE certificates
+             SET status = 'issuing', issue_step = 'acme_order', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(cert_id)
+        .execute(&state.db)
+        .await;
+
+        info!(cert = %cert.name, domains = ?cert.domains, env = %cert.environment, "starting ACME DNS-01 issuance");
+        issue_certificate_dns01(&state, cert_id, &provider, &cert.environment, &cert.domains).await
     };
 
-    let _ = sqlx::query(
-        "UPDATE certificates
-         SET status = 'issuing', issue_step = 'acme_order', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
-         WHERE id = $1",
-    )
-    .bind(cert_id)
-    .execute(&state.db)
-    .await;
-
-    info!(cert = %cert.name, domains = ?cert.domains, env = %cert.environment, "starting ACME DNS-01 issuance");
-
-    match issue_certificate_dns01(&state, cert_id, &provider, &cert.environment, &cert.domains)
-        .await
-    {
+    match issue_outcome {
         Ok(issued) => {
             let key_aad = format!("certificate_key:{cert_id}");
             let key_enc = match state
@@ -835,11 +864,11 @@ async fn refresh_statuses_and_renew(state: &Arc<AppState>) -> Result<()> {
     .execute(&state.db)
     .await;
 
-    // 2. Find due auto-renew certificates (respecting cooldown on recent failures).
+    // 2. Find due auto-renew certificates (both ACME with a provider and self-signed).
     let due_ids: Vec<(Uuid,)> = sqlx::query_as(
         "SELECT id FROM certificates
          WHERE auto_renew = TRUE
-           AND provider_id IS NOT NULL
+           AND (mode = 'self_signed' OR provider_id IS NOT NULL)
            AND status IN ('valid', 'expiring', 'expired', 'error')
            AND (not_after IS NULL OR not_after <= NOW() + (renew_before_days || ' days')::interval)
            AND (last_attempt_at IS NULL OR last_attempt_at <= NOW() - ($1 || ' hours')::interval)
@@ -853,7 +882,11 @@ async fn refresh_statuses_and_renew(state: &Arc<AppState>) -> Result<()> {
         // Atomically claim the certificate so auto-renew never races with a manual issue request.
         let claimed: Option<(Uuid,)> = sqlx::query_as(
             "UPDATE certificates
-             SET status = 'issuing', issue_step = 'acme_order', last_error = NULL, last_attempt_at = NOW(), updated_at = NOW()
+             SET status = 'issuing',
+                 issue_step = CASE WHEN mode = 'self_signed' THEN 'finalizing' ELSE 'acme_order' END,
+                 last_error = NULL,
+                 last_attempt_at = NOW(),
+                 updated_at = NOW()
              WHERE id = $1 AND status != 'issuing'
              RETURNING id",
         )

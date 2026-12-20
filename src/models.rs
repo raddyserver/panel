@@ -56,6 +56,8 @@ pub struct NodeRow {
     pub last_seen_at: Option<DateTime<Utc>>,
     pub last_metrics: Option<Value>,
     pub cert_sha256: Option<String>,
+    #[serde(skip_serializing)]
+    pub node_cert_enc: Option<String>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -213,6 +215,8 @@ pub struct CertificateRow {
     pub id: Uuid,
     pub name: String,
     pub domains: Vec<String>,
+    pub mode: String,
+    pub validity_days: i32,
     pub provider_id: Option<Uuid>,
     pub environment: String,
     pub auto_renew: bool,
@@ -240,6 +244,8 @@ pub struct CertificateSummaryRow {
     pub id: Uuid,
     pub name: String,
     pub domains: Vec<String>,
+    pub mode: String,
+    pub validity_days: i32,
     pub provider_id: Option<Uuid>,
     pub environment: String,
     pub auto_renew: bool,
@@ -294,6 +300,10 @@ pub struct VerifyCloudflareTokenReq {
 pub struct CreateCertificateReq {
     pub name: String,
     pub domains: Vec<String>,
+    #[serde(default = "default_cert_mode")]
+    pub mode: String,
+    #[serde(default = "default_validity_days")]
+    pub validity_days: i32,
     pub provider_id: Option<Uuid>,
     #[serde(default = "default_cert_env")]
     pub environment: String,
@@ -311,6 +321,8 @@ pub struct CreateCertificateReq {
 pub struct UpdateCertificateReq {
     pub name: Option<String>,
     pub domains: Option<Vec<String>>,
+    pub mode: Option<String>,
+    pub validity_days: Option<i32>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub provider_id: Option<Option<Uuid>>,
     pub environment: Option<String>,
@@ -343,6 +355,14 @@ fn default_file_kind() -> String {
 
 fn default_acme_provider() -> String {
     "cloudflare".to_owned()
+}
+
+fn default_cert_mode() -> String {
+    "acme".to_owned()
+}
+
+fn default_validity_days() -> i32 {
+    365
 }
 
 fn default_cert_env() -> String {

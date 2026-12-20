@@ -17,6 +17,7 @@ import {
   Save,
   Server,
   ShieldCheck,
+  Terminal,
   Trash2,
   Upload,
   X,
@@ -30,7 +31,7 @@ import {
   type ManagedFileRow,
   type NodeDiffResponse,
   type NodeRow,
-  type NodeSetupSnippets,
+  type NodeSetupResponse,
   type RevisionRow,
   type TemplateRow,
 } from '../../api';
@@ -60,7 +61,7 @@ import {
   type ConfirmOptions,
 } from '../ui';
 
-export type NodeDrawerTab = 'overview' | 'config' | 'history';
+export type NodeDrawerTab = 'overview' | 'config' | 'setup' | 'history';
 
 const DRAWER_SPARK_LEN = 14;
 
@@ -141,10 +142,9 @@ export function EditNodeModal({
   const [liveConfigExpanded, setLiveConfigExpanded] = useState(false);
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
-  const [issuedSnippets, setIssuedSnippets] = useState<{
-    snippets: NodeSetupSnippets;
-    reason: 'rotate' | 'host_change';
-  } | null>(null);
+  const [setupData, setSetupData] = useState<NodeSetupResponse | null>(null);
+  const [setupLoading, setSetupLoading] = useState(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
   const [snippetTab, setSnippetTab] = useState<'compose' | 'env' | 'systemd'>('compose');
   const [diffOpen, setDiffOpen] = useState(false);
   const [diffData, setDiffData] = useState<NodeDiffResponse | null>(null);
@@ -315,6 +315,23 @@ export function EditNodeModal({
     }
   }, []);
 
+  const fetchSetupData = useCallback(async (nodeId: string) => {
+    setSetupLoading(true);
+    setSetupError(null);
+    try {
+      const res = await api.nodeSetup(nodeId);
+      if (currentNodeIdRef.current !== nodeId) return;
+      setSetupData(res);
+    } catch (e) {
+      if (currentNodeIdRef.current !== nodeId) return;
+      setSetupError(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (currentNodeIdRef.current === nodeId) {
+        setSetupLoading(false);
+      }
+    }
+  }, []);
+
   const fetchHistoryData = useCallback(async (nodeId: string) => {
     setRevisionsLoading(true);
     setLiveConfigLoading(true);
@@ -348,7 +365,8 @@ export function EditNodeModal({
     }
     setTab(initialTab);
     setActionResult(null);
-    setIssuedSnippets(null);
+    setSetupData(null);
+    setSetupError(null);
     setSnippetTab('compose');
     setDiffOpen(false);
     setDiffData(null);
@@ -367,6 +385,11 @@ export function EditNodeModal({
     if (!openedNodeId || tab !== 'history') return;
     void fetchHistoryData(openedNodeId);
   }, [openedNodeId, tab, fetchHistoryData]);
+
+  useEffect(() => {
+    if (!openedNodeId || tab !== 'setup') return;
+    void fetchSetupData(openedNodeId);
+  }, [openedNodeId, tab, fetchSetupData]);
 
   // Append fresh live points to drawer CPU/RAM sparklines in a fixed-length ring buffer
   useEffect(() => {
@@ -442,18 +465,6 @@ export function EditNodeModal({
           const updated = await api.updateNode(activeNode.id, buildPayload());
           updatedName = updated.name;
           setBaselineSig(currentSig);
-          if (updated.cert_reissued && updated.agent_compose_yaml) {
-            setIssuedSnippets({
-              snippets: {
-                node_cert: updated.node_cert ?? '',
-                agent_compose_yaml: updated.agent_compose_yaml,
-                agent_env_snippet: updated.agent_env_snippet ?? '',
-                agent_systemd_snippet: updated.agent_systemd_snippet,
-              },
-              reason: 'host_change',
-            });
-            setSnippetTab('compose');
-          }
         }
         if (alsoDeploy) {
           const res = await api.deployNode(activeNode.id);
@@ -477,6 +488,8 @@ export function EditNodeModal({
         await fetchSecondaryData(activeNode.id, false);
         if (tab === 'history') {
           void fetchHistoryData(activeNode.id);
+        } else if (tab === 'setup' || setupData !== null) {
+          void fetchSetupData(activeNode.id);
         }
       } catch (e) {
         notify('err', (e as Error).message);
@@ -491,10 +504,12 @@ export function EditNodeModal({
       diffOpen,
       fetchHistoryData,
       fetchSecondaryData,
+      fetchSetupData,
       formValid,
       isDirty,
       notify,
       onRefresh,
+      setupData,
       t,
       tab,
     ],
@@ -576,17 +591,20 @@ export function EditNodeModal({
       danger: true,
       onConfirm: async () => {
         const res = await api.rotateCert(activeNode.id);
-        setIssuedSnippets({
-          snippets: {
-            node_cert: res.node_cert,
-            agent_compose_yaml: res.agent_compose_yaml,
-            agent_env_snippet: res.agent_env_snippet,
-            agent_systemd_snippet: res.agent_systemd_snippet,
-          },
-          reason: 'rotate',
+        setSetupData({
+          has_stored_cert: true,
+          cert_sha256: res.cert_sha256 ?? null,
+          agent_port: parsedPort || activeNode.agent_port,
+          format: activeProfile ? activeProfile.format : customFormat,
+          node_cert: res.node_cert,
+          agent_compose_yaml: res.agent_compose_yaml,
+          agent_env_snippet: res.agent_env_snippet,
+          agent_systemd_snippet: res.agent_systemd_snippet ?? null,
         });
+        setSetupError(null);
         setSnippetTab('compose');
-        setTab('overview');
+        setTab('setup');
+        await onRefresh();
         notify('ok', t('editNode.rotateOkToast'));
       },
     });
@@ -806,6 +824,11 @@ export function EditNodeModal({
             title={t('editNode.more')}
             items={[
               {
+                label: t('editNode.tabSetup'),
+                icon: <Terminal className="h-3.5 w-3.5 text-[#7e8599]" />,
+                onClick: () => setTab('setup'),
+              },
+              {
                 label: t('editNode.rotateKey'),
                 icon: <KeyRound className="h-3.5 w-3.5 text-[#7e8599]" />,
                 onClick: handleRotateCert,
@@ -828,6 +851,7 @@ export function EditNodeModal({
           tabs={[
             { id: 'overview', label: t('editNode.tabOverview') },
             { id: 'config', label: t('editNode.tabConfig') },
+            { id: 'setup', label: t('editNode.tabSetup') },
             { id: 'history', label: t('editNode.tabHistory') },
           ]}
         />
@@ -927,75 +951,6 @@ export function EditNodeModal({
                 .trim()}
             </pre>
           )}
-        </div>
-      )}
-
-      {issuedSnippets && (
-        <div className="mb-4 space-y-2.5 rounded-2xl border border-indigo-400/20 bg-[#11141c] p-3.5">
-          {issuedSnippets.reason === 'host_change' && (
-            <div className="rounded-xl border border-amber-400/25 bg-amber-500/[0.08] px-3 py-2 text-[11.5px] text-amber-200">
-              {t('editNode.hostChangedCertNotice')}
-            </div>
-          )}
-          <div className="flex items-center justify-between gap-2">
-            <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0e1118] p-0.5">
-              {(
-                [
-                  ['compose', t('createNode.tabCompose')],
-                  ['env', t('createNode.tabEnv')],
-                  ['systemd', t('createNode.tabSystemd')],
-                ] as const
-              ).map(([id, label]) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setSnippetTab(id)}
-                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
-                    snippetTab === id
-                      ? 'bg-white/[0.11] text-white'
-                      : 'text-[#7e8599] hover:text-[#d8dce6]'
-                  }`}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
-            <button
-              type="button"
-              onClick={() => setIssuedSnippets(null)}
-              className="rounded-lg p-1 text-[#7e8599] transition-colors hover:bg-white/[0.06] hover:text-white"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-          <CopyBox
-            label={
-              snippetTab === 'compose'
-                ? t('editNode.newComposeLabel')
-                : snippetTab === 'env'
-                  ? t('createNode.envLabel')
-                  : t('createNode.systemdLabel')
-            }
-            value={
-              snippetTab === 'compose'
-                ? issuedSnippets.snippets.agent_compose_yaml
-                : snippetTab === 'env'
-                  ? issuedSnippets.snippets.agent_env_snippet
-                  : (issuedSnippets.snippets.agent_systemd_snippet ??
-                    issuedSnippets.snippets.agent_env_snippet)
-            }
-            maxHeightClass="max-h-72"
-            onCopy={() =>
-              notify(
-                'ok',
-                snippetTab === 'compose'
-                  ? t('editNode.newComposeCopied')
-                  : snippetTab === 'env'
-                    ? t('createNode.envCopied')
-                    : t('createNode.systemdCopied'),
-              )
-            }
-          />
         </div>
       )}
 
@@ -1538,6 +1493,128 @@ export function EditNodeModal({
               />
             )}
           </div>
+        </div>
+      )}
+
+      {tab === 'setup' && activeNode && (
+        <div className="animate-page-enter space-y-4 text-xs">
+          {/* Address-free SHA-256 pinned NODE_CERT summary card */}
+          <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-medium text-[#eceef2]">
+                <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-400" />
+                <span>{t('editNode.setupTitle')}</span>
+              </div>
+              {setupData?.cert_sha256 && (
+                <span
+                  title={setupData.cert_sha256}
+                  className="code-font rounded-lg border border-white/[0.06] bg-[#0e1118] px-2 py-0.5 text-[10.5px] text-[#98a0b4]"
+                >
+                  {t('editNode.setupCertShaLabel')}: {setupData.cert_sha256.slice(0, 12)}…
+                </span>
+              )}
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-[#838a9c]">
+              {t('editNode.setupAddressFreeHint')}
+            </p>
+          </div>
+
+          {setupError ? (
+            <div className="rounded-2xl border border-rose-400/25 bg-rose-500/[0.08] px-4 py-3 text-xs text-rose-200">
+              {setupError}
+            </div>
+          ) : setupLoading && !setupData ? (
+            <div className="rounded-2xl border border-white/[0.06] bg-[#11141c] py-8 text-center text-xs text-[#697084]">
+              {t('common.loading')}
+            </div>
+          ) : setupData && !setupData.has_stored_cert ? (
+            <div className="space-y-3.5 rounded-2xl border border-amber-400/20 bg-amber-500/[0.05] p-4">
+              <div>
+                <div className="font-medium text-amber-100">
+                  {t('editNode.setupLegacyNoCertTitle')}
+                </div>
+                <p className="mt-1 text-[11.5px] leading-relaxed text-amber-200/80">
+                  {t('editNode.setupLegacyNoCertDesc')}
+                </p>
+              </div>
+              <button type="button" onClick={handleRotateCert} className={btnPrimaryCls}>
+                <KeyRound className="h-3.5 w-3.5" />
+                <span>{t('editNode.setupGenerateBtn')}</span>
+              </button>
+            </div>
+          ) : (
+            setupData && (
+              <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0e1118] p-0.5">
+                    {(
+                      [
+                        ['compose', t('createNode.tabCompose')],
+                        ['env', t('createNode.tabEnv')],
+                        ['systemd', t('createNode.tabSystemd')],
+                      ] as const
+                    ).map(([id, label]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setSnippetTab(id)}
+                        className={`rounded-lg px-3 py-1 text-[11.5px] font-medium transition-colors ${
+                          snippetTab === id
+                            ? 'bg-white/[0.11] text-white'
+                            : 'text-[#7e8599] hover:text-[#d8dce6]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleRotateCert}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.04] px-3 py-1.5 text-[11.5px] font-medium text-[#d8dce6] transition-colors hover:border-white/[0.15] hover:bg-white/[0.08] hover:text-white"
+                  >
+                    <KeyRound className="h-3.5 w-3.5 text-[#98a0b4]" />
+                    <span>{t('editNode.setupRotateBtn')}</span>
+                  </button>
+                </div>
+
+                <CopyBox
+                  label={
+                    snippetTab === 'compose'
+                      ? t('createNode.composeLabel')
+                      : snippetTab === 'env'
+                        ? t('createNode.envLabel')
+                        : t('createNode.systemdLabel')
+                  }
+                  value={
+                    snippetTab === 'compose'
+                      ? (setupData.agent_compose_yaml ?? '')
+                      : snippetTab === 'env'
+                        ? (setupData.agent_env_snippet ?? '')
+                        : (setupData.agent_systemd_snippet ?? setupData.agent_env_snippet ?? '')
+                  }
+                  maxHeightClass="max-h-80"
+                  onCopy={() =>
+                    notify(
+                      'ok',
+                      snippetTab === 'compose'
+                        ? t('createNode.composeCopied')
+                        : snippetTab === 'env'
+                          ? t('createNode.envCopied')
+                          : t('createNode.systemdCopied'),
+                    )
+                  }
+                />
+
+                {snippetTab === 'systemd' && (
+                  <p className="text-[11px] leading-relaxed text-[#7e8599]">
+                    {t('createNode.systemdHint')}
+                  </p>
+                )}
+              </div>
+            )
+          )}
         </div>
       )}
 

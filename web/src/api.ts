@@ -18,6 +18,17 @@ export interface NodeSetupSnippets {
   agent_systemd_snippet?: string;
 }
 
+export interface NodeSetupResponse {
+  has_stored_cert: boolean;
+  cert_sha256: string | null;
+  agent_port: number;
+  format: 'caddyfile' | 'json';
+  node_cert: string | null;
+  agent_compose_yaml: string | null;
+  agent_env_snippet: string | null;
+  agent_systemd_snippet: string | null;
+}
+
 export interface DiffLine {
   kind: 'context' | 'add' | 'remove';
   old_line: number | null;
@@ -73,6 +84,8 @@ export interface NodeRow {
   active_config_sha256: string | null;
   last_deployed_sha256: string | null;
   last_deployed_files_sha256?: string | null;
+  cert_sha256?: string | null;
+  has_stored_cert?: boolean;
   drifted?: boolean;
   drift_reasons?: string[];
   desired_config_sha256?: string | null;
@@ -180,6 +193,7 @@ export interface NodeCertificateState {
   last_push_error: string | null;
 }
 
+export type CertificateMode = 'acme' | 'self_signed';
 export type CertificateStatus = 'pending' | 'issuing' | 'valid' | 'expiring' | 'expired' | 'error';
 export type CertificateIssueStep = 'acme_order' | 'dns_txt' | 'dns_wait' | 'finalizing' | 'pushing';
 
@@ -187,6 +201,8 @@ export interface CertificateRow {
   id: string;
   name: string;
   domains: string[];
+  mode?: CertificateMode;
+  validity_days?: number;
   provider_id: string | null;
   provider_name: string | null;
   environment: 'production' | 'staging';
@@ -408,9 +424,13 @@ const realApi = {
     ),
   deleteNode: (id: string) => request<{ ok: boolean }>(`/api/v1/nodes/${id}`, { method: 'DELETE' }),
   rotateCert: (id: string) =>
-    request<NodeSetupSnippets & { cert_sha256?: string }>(`/api/v1/nodes/${id}/rotate-cert`, {
-      method: 'POST',
-    }),
+    request<NodeSetupSnippets & { cert_sha256?: string; has_stored_cert?: boolean }>(
+      `/api/v1/nodes/${id}/rotate-cert`,
+      {
+        method: 'POST',
+      },
+    ),
+  nodeSetup: (id: string) => request<NodeSetupResponse>(`/api/v1/nodes/${id}/setup`),
   pollNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}/poll`, { method: 'POST' }),
   nodeMetrics: (id: string, minutes = 60, signal?: AbortSignal) =>
     request<MetricPointRow[]>(`/api/v1/nodes/${id}/metrics?minutes=${minutes}`, { signal }),
@@ -549,6 +569,8 @@ const realApi = {
   createCertificate: (payload: {
     name: string;
     domains: string[];
+    mode?: CertificateMode;
+    validity_days?: number;
     provider_id: string | null;
     environment: 'production' | 'staging';
     auto_renew: boolean;
@@ -565,6 +587,8 @@ const realApi = {
     payload: Partial<{
       name: string;
       domains: string[];
+      mode: CertificateMode;
+      validity_days: number;
       provider_id: string | null;
       environment: 'production' | 'staging';
       auto_renew: boolean;
@@ -579,7 +603,9 @@ const realApi = {
   deleteCertificate: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/certificates/${id}`, { method: 'DELETE' }),
   issueCertificate: (id: string) =>
-    request<{ ok: boolean; status: string }>(`/api/v1/certificates/${id}/issue`, { method: 'POST' }),
+    request<{ ok: boolean; status: string; sha256?: string }>(`/api/v1/certificates/${id}/issue`, {
+      method: 'POST',
+    }),
   pushCertificate: (id: string) =>
     request<{
       ok: boolean;

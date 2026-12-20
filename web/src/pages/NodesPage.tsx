@@ -10,6 +10,7 @@ import {
   Rows3,
   Sliders,
   Table2,
+  Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -122,9 +123,9 @@ export function NodesPage({
   const updateRowMenuPosition = useCallback(() => {
     if (!rowMenuState) return;
     const r = rowMenuState.triggerEl.getBoundingClientRect();
-    const menuWidth = 192;
+    const menuWidth = 204;
     const spaceBelow = window.innerHeight - r.bottom;
-    const up = spaceBelow < 220 && r.top > spaceBelow;
+    const up = spaceBelow < 248 && r.top > spaceBelow;
     const left = Math.max(12, Math.min(r.right - menuWidth, window.innerWidth - menuWidth - 12));
     setRowMenuPos({
       top: up ? r.top - 6 : r.bottom + 6,
@@ -381,7 +382,18 @@ export function NodesPage({
   const renderNodeMenu = (node: NodeRow) => {
     const menuOpen = rowMenuState?.nodeId === node.id;
     return (
-      <div className="relative flex justify-end" onClick={(e) => e.stopPropagation()}>
+      <div
+        className="relative flex items-center justify-end gap-0.5"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <button
+          type="button"
+          title={t('nodes.setupSnippets')}
+          onClick={() => openNode(node.id, 'setup')}
+          className="rounded-xl p-1.5 text-[#7e8599] transition-colors hover:bg-white/[0.06] hover:text-white"
+        >
+          <Terminal className="h-3.5 w-3.5" />
+        </button>
         <button
           type="button"
           title={t('nodes.actions')}
@@ -899,7 +911,7 @@ export function NodesPage({
                   ? { bottom: window.innerHeight - rowMenuPos.top }
                   : { top: rowMenuPos.top }),
               }}
-              className="animate-toast-enter z-[60] w-48 overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c25]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl"
+              className="animate-toast-enter z-[60] w-[204px] overflow-hidden rounded-2xl border border-white/[0.09] bg-[#181c25]/95 p-1.5 shadow-2xl shadow-black/75 backdrop-blur-xl"
             >
               <MenuBtn
                 icon={<Pencil className="h-3.5 w-3.5" />}
@@ -910,6 +922,11 @@ export function NodesPage({
                 icon={<Sliders className="h-3.5 w-3.5" />}
                 label={t('nodes.configuration')}
                 onClick={() => openNode(activeMenuNode.id, 'config')}
+              />
+              <MenuBtn
+                icon={<Terminal className="h-3.5 w-3.5" />}
+                label={t('nodes.setupSnippets')}
+                onClick={() => openNode(activeMenuNode.id, 'setup')}
               />
               <div className="my-1 border-t border-white/[0.06]" />
               <MenuBtn

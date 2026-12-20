@@ -12,7 +12,7 @@ export default defineConfig({
     },
   },
   build: {
-    outDir: 'dist',
+    outDir: process.env.VITE_DEMO_MODE === 'true' ? 'dist-demo' : 'dist',
     emptyOutDir: true,
     rollupOptions: {
       output: {

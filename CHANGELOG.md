@@ -4,6 +4,26 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.6] - 2026-12-20
+
+### Added
+
+- **Provider-free Self-Signed TLS certificates (`migrations/0009_self_signed_and_node_setup.sql`, `src/pki.rs`, `src/acme.rs`, `src/api.rs`, `web/src/pages/CertificatesPage.tsx`)**:
+  - Added `mode` (`'self_signed'` | `'acme'`) and `validity_days` (`1..=36500`, default `365`) on `certificates`, enabling instant ECDSA P-256 end-entity certificate issuance (`BasicConstraints: critical, CA:FALSE`, `DigitalSignature`, `ExtendedKeyUsage: ServerAuth`) with zero external DNS or ACME providers configured.
+  - Added SAN support for DNS domains, `*.wildcard` domains, single-label internal hostnames (`localhost`), IPv4 addresses, and IPv6 addresses, alongside manual re-issuance, automatic background renewal when `auto_renew = true`, and automatic push to `managed/certs/<name>.{crt,key}` on attached nodes.
+- **Anytime node `Setup` snippets viewer (`migrations/0009_self_signed_and_node_setup.sql`, `src/api.rs`, `web/src/components/modals/EditNodeModal.tsx`, `web/src/pages/NodesPage.tsx`)**:
+  - Encrypted each node's `NODE_CERT` bundle at rest (`nodes.node_cert_enc`, row-bound AES-256-GCM AAD `node_cert:{id}`) and exposed `GET /api/v1/nodes/{id}/setup` returning dynamically rendered **Docker Compose** (`compose.yaml`), **`agent.env`**, and **`systemd (Linux)`** setup snippets reflecting the node's current `agent_port` and `format` (with a 1-click **Generate / Rotate certificate** prompt for pre-`0.1.0-rc.6` nodes).
+  - Added a dedicated **Setup** (`Установка`) tab in the node drawer and a quick-open **Setup / Config** action across all node list views.
+
+### Changed
+
+- **Address- and name-independent `NODE_CERT` mTLS pinning (`src/pki.rs`, `src/agent_client.rs`, `src/api.rs`)**:
+  - Decoupled `PanelPki::issue_node_cert` from `node.name` and `node.host` (`CN = "raddy-node"`, `SAN = DnsName("raddy-agent.internal")`) while `PinnedServerCertVerifier` continues enforcing cryptographic chain verification against the Panel Root CA, validity timestamps, `ExtendedKeyUsage::ServerAuth`, and exact per-node SHA-256 fingerprint pinning (remaining backward-compatible with pre-`0.1.0-rc.6` node certificates).
+  - Updating a node's `host`, `name`, `agent_port`, `region`, or `format` via `PATCH /api/v1/nodes/{id}` no longer invalidates or reissues `NODE_CERT`; intentional certificate rotation remains available via `POST /api/v1/nodes/{id}/rotate-cert`.
+- **Minimal starter profile template & `tls internal` ecosystem alignment (`src/api.rs`, `web/src/pages/ProfilesPage.tsx`, `web/src/demoApi.ts`, `Dockerfile`, `deploy/docker-compose.yml`)**:
+  - Simplified the default starter profile template to `:80 {\n    respond "Hello world from Raddy!"\n}` (and JSON equivalent `{"sites":[{"hosts":["*"],"tls":false,"responses":[{"body":"Hello world from Raddy!"}]}]}`).
+  - Updated bundled validator and generated node images to `ghcr.io/raddyserver/raddy:v0.6.0-rc.14` (supporting Caddy-style `tls internal`) and `ghcr.io/raddyserver/agent:v0.1.0-rc.6`, with full English/Russian localization and Demo Mode (`VITE_DEMO_MODE=true`) parity.
+
 ## [0.1.0-rc.5] - 2026-12-20
 
 ### Added

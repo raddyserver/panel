@@ -51,18 +51,23 @@ type DeployItemResult = {
   outcome: { ok: boolean; error?: string; result?: { error?: string } };
 };
 
-const STARTER_BODY = `{
-  profile nginx-1.28-openssl-3
-  h2_keepalive_interval off
-  tcp_keepalive 300s 30s 4
+export const STARTER_BODY = `:80 {
+    respond "Hello world from Raddy!"
 }
+`;
 
-https://{{domain}} {
-  reverse_proxy {{upstream}} {
-    max_streams_per_conn 1
-    header_up X-Real-IP {client_ip}
-    header_up X-Forwarded-For {client_ip}
-  }
+export const STARTER_JSON_BODY = `{
+  "sites": [
+    {
+      "hosts": ["*"],
+      "tls": false,
+      "responses": [
+        {
+          "body": "Hello world from Raddy!"
+        }
+      ]
+    }
+  ]
 }
 `;
 
@@ -380,11 +385,8 @@ export function ProfilesPage({
         name: newName.trim(),
         description: '',
         format: newFormat,
-        body: newFormat === 'caddyfile' ? STARTER_BODY : '{\n  "sites": []\n}\n',
-        default_vars:
-          newFormat === 'caddyfile'
-            ? { domain: 'example.com', upstream: 'h2c+unix///dev/shm/xray-xhttp.sock' }
-            : {},
+        body: newFormat === 'caddyfile' ? STARTER_BODY : STARTER_JSON_BODY,
+        default_vars: {},
       });
       setCreateDrawerOpen(false);
       setNewName('');
@@ -897,7 +899,7 @@ export function ProfilesPage({
                 {t('profiles.fieldNameReq')}
               </label>
               <input
-                placeholder="xhttp-edge-nginx"
+                placeholder="hello-world"
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
                 required

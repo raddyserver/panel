@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    net::{IpAddr, Ipv4Addr, Ipv6Addr},
     sync::{Arc, RwLock},
     time::Duration,
 };
@@ -15,8 +16,9 @@ use rustls::{
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
-use crate::pki::{PanelPki, cert_der_sha256};
+use crate::pki::{NODE_INTERNAL_SAN, PanelPki, cert_der_sha256};
 
 /// Hard upper bound (4 MiB) on any HTTP response body read from a `raddy-agent` node
 /// so a compromised or malfunctioning node cannot exhaust panel memory.
@@ -54,20 +56,60 @@ pub fn ring_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
 }
 
-/// Custom rustls `ServerCertVerifier` wrapping `WebPkiServerVerifier` (Panel Root CA + SAN + expiry)
-/// and additionally pinning the exact SHA-256 fingerprint of the node's active server certificate.
-/// Rotating a node's certificate updates `nodes.cert_sha256` and immediately rejects old `NODE_CERT`s.
+/// Extracts a `ServerName` matching the leaf certificate's own first SAN (or `"raddy-agent.internal"`
+/// fallback) so `WebPkiServerVerifier` validates cryptographic signature chain to `Panel Root CA`,
+/// validity timestamps, and `ExtendedKeyUsage::ServerAuth` without tying `NODE_CERT` to `node.host`.
+///
+/// This supports both `v0.1.0-rc.6+` address-independent `NODE_CERT`s (`SAN = raddy-agent.internal`)
+/// and pre-`rc.6` deployed `NODE_CERT`s even after a node's IP address or DNS hostname is changed.
+pub(crate) fn extract_cert_verification_server_name(
+    end_entity: &CertificateDer<'_>,
+) -> ServerName<'static> {
+    if let Ok((_, x509)) = parse_x509_certificate(end_entity.as_ref())
+        && let Ok(Some(san_ext)) = x509.subject_alternative_name()
+    {
+        for name in &san_ext.value.general_names {
+            match name {
+                GeneralName::DNSName(dns) => {
+                    if let Ok(sn) = ServerName::try_from((*dns).to_owned()) {
+                        return sn;
+                    }
+                }
+                GeneralName::IPAddress(bytes) => {
+                    if let Ok(octets) = <[u8; 4]>::try_from(*bytes) {
+                        return ServerName::IpAddress(IpAddr::V4(Ipv4Addr::from(octets)).into());
+                    } else if let Ok(octets) = <[u8; 16]>::try_from(*bytes) {
+                        return ServerName::IpAddress(IpAddr::V6(Ipv6Addr::from(octets)).into());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    ServerName::try_from(NODE_INTERNAL_SAN.to_owned()).expect("valid static internal SAN")
+}
+
+/// Custom rustls `ServerCertVerifier` wrapping `WebPkiServerVerifier` (Panel Root CA chain +
+/// validity timestamps + `ExtendedKeyUsage::ServerAuth`) and pinning the exact per-node SHA-256
+/// certificate fingerprint (`nodes.cert_sha256`), decoupled from `node.host` and `node.name`.
 #[derive(Debug)]
 pub(crate) struct PinnedServerCertVerifier {
     inner: Arc<dyn ServerCertVerifier>,
-    expected_sha256: String,
+    expected_sha256: Option<String>,
 }
 
 impl PinnedServerCertVerifier {
     pub(crate) fn new(inner: Arc<dyn ServerCertVerifier>, expected_sha256: String) -> Self {
         Self {
             inner,
-            expected_sha256,
+            expected_sha256: Some(expected_sha256),
+        }
+    }
+
+    pub(crate) fn ca_only(inner: Arc<dyn ServerCertVerifier>) -> Self {
+        Self {
+            inner,
+            expected_sha256: None,
         }
     }
 }
@@ -77,24 +119,27 @@ impl ServerCertVerifier for PinnedServerCertVerifier {
         &self,
         end_entity: &CertificateDer<'_>,
         intermediates: &[CertificateDer<'_>],
-        server_name: &ServerName<'_>,
+        _server_name: &ServerName<'_>,
         ocsp_response: &[u8],
         now: UnixTime,
     ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        let cert_server_name = extract_cert_verification_server_name(end_entity);
         let verified = self.inner.verify_server_cert(
             end_entity,
             intermediates,
-            server_name,
+            &cert_server_name,
             ocsp_response,
             now,
         )?;
-        let actual = cert_der_sha256(end_entity.as_ref());
-        if actual != self.expected_sha256 {
-            let exp_prefix = &self.expected_sha256[..12.min(self.expected_sha256.len())];
-            let got_prefix = &actual[..12.min(actual.len())];
-            return Err(rustls::Error::General(format!(
-                "node certificate fingerprint mismatch (expected {exp_prefix}..., got {got_prefix}... — certificate may have been rotated)"
-            )));
+        if let Some(expected) = self.expected_sha256.as_deref() {
+            let actual = cert_der_sha256(end_entity.as_ref());
+            if !actual.eq_ignore_ascii_case(expected) {
+                let exp_prefix = &expected[..12.min(expected.len())];
+                let got_prefix = &actual[..12.min(actual.len())];
+                return Err(rustls::Error::General(format!(
+                    "node certificate fingerprint mismatch (expected {exp_prefix}..., got {got_prefix}... — certificate may have been rotated)"
+                )));
+            }
         }
         Ok(verified)
     }
@@ -219,9 +264,11 @@ impl AgentClient {
                 .collect::<std::result::Result<Vec<_>, _>>()
                 .context("could not parse Panel client cert")?;
         let client_key_pem = pki.client_key_pem.clone();
+        let default_verifier =
+            Arc::new(PinnedServerCertVerifier::ca_only(web_pki_verifier.clone()));
         let default_http = Self::build_reqwest_client(
             &provider,
-            web_pki_verifier.clone(),
+            default_verifier,
             &client_certs,
             &client_key_pem,
         )?;

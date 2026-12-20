@@ -140,6 +140,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(get_node).patch(update_node).delete(delete_node),
         )
         .route("/api/v1/nodes/{id}/rotate-cert", post(rotate_node_cert))
+        .route("/api/v1/nodes/{id}/setup", get(get_node_setup))
         .route("/api/v1/nodes/{id}/poll", post(poll_node_now))
         .route("/api/v1/nodes/{id}/metrics", get(node_metrics))
         .route("/api/v1/nodes/{id}/render", get(render_node_config))
@@ -611,6 +612,7 @@ struct NodeDriftState {
 struct NodeView {
     #[serde(flatten)]
     node: NodeRow,
+    has_stored_cert: bool,
     drifted: bool,
     drift_reasons: Vec<&'static str>,
     desired_config_sha256: Option<String>,
@@ -619,8 +621,10 @@ struct NodeView {
 
 impl NodeView {
     fn from_parts(node: NodeRow, drift: NodeDriftState) -> Self {
+        let has_stored_cert = node.node_cert_enc.is_some();
         Self {
             node,
+            has_stored_cert,
             drifted: drift.drifted,
             drift_reasons: drift.drift_reasons,
             desired_config_sha256: drift.desired_config_sha256,
@@ -1129,7 +1133,7 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.13";
+const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.14";
 const DEFAULT_AGENT_IMAGE: &str = concat!("ghcr.io/raddyserver/agent:v", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
@@ -1250,6 +1254,30 @@ sudo systemctl enable --now raddy-agent.service
     )
 }
 
+fn encrypt_node_cert(cipher: &SecretCipher, id: Uuid, node_cert: &str) -> Result<String, ApiError> {
+    let aad = format!("node_cert:{id}");
+    cipher
+        .encrypt_with_aad(node_cert, aad.as_bytes())
+        .map_err(|err| {
+            tracing::error!(node_id = %id, error = %err, "failed to encrypt node setup certificate");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal encryption error".into(),
+            )
+        })
+}
+
+fn decrypt_node_cert(cipher: &SecretCipher, id: Uuid, enc: &str) -> Result<String, ApiError> {
+    let aad = format!("node_cert:{id}");
+    cipher.decrypt_with_aad(enc, aad.as_bytes()).map_err(|err| {
+        tracing::error!(node_id = %id, error = %err, "failed to decrypt stored node certificate");
+        ApiError(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "could not decrypt stored node certificate".into(),
+        )
+    })
+}
+
 async fn create_node(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
@@ -1263,14 +1291,13 @@ async fn create_node(
         &req.format,
     )?;
     let id = Uuid::new_v4();
-    let (node_cert, cert_sha256) = state
-        .pki_snapshot()
-        .issue_node_cert(req.name.trim(), req.host.trim())?;
+    let (node_cert, cert_sha256) = state.pki_snapshot().issue_node_cert()?;
+    let node_cert_enc = encrypt_node_cert(&state.cipher, id, &node_cert)?;
 
     let mut tx = state.db.begin().await?;
     let node: NodeRow = sqlx::query_as(
-        "INSERT INTO nodes (id, name, host, agent_port, region, tags, template_id, format, override_body, vars, cert_sha256)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+        "INSERT INTO nodes (id, name, host, agent_port, region, tags, template_id, format, override_body, vars, cert_sha256, node_cert_enc)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
          RETURNING *",
     )
     .bind(id)
@@ -1284,6 +1311,7 @@ async fn create_node(
     .bind(&req.override_body)
     .bind(&req.vars)
     .bind(&cert_sha256)
+    .bind(&node_cert_enc)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1338,8 +1366,6 @@ async fn update_node(
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
-    let prev_host = node.host.clone();
-    let prev_cert_sha = node.cert_sha256.clone();
 
     if let Some(name) = req.name {
         node.name = name.trim().to_owned();
@@ -1380,22 +1406,13 @@ async fn update_node(
         &node.format,
     )?;
 
-    let host_changed = !node.host.eq_ignore_ascii_case(&prev_host);
-    let reissued_cert = if host_changed {
-        let (new_cert, new_sha) = state
-            .pki_snapshot()
-            .issue_node_cert(&node.name, &node.host)?;
-        node.cert_sha256 = Some(new_sha);
-        Some(new_cert)
-    } else {
-        None
-    };
-
+    // NODE_CERT is address- and name-independent (fingerprint-pinned to Panel Root CA),
+    // so changing host, name, agent_port, region, or format preserves the existing node certificate.
     let updated: NodeRow = sqlx::query_as(
         "UPDATE nodes
          SET name = $2, host = $3, agent_port = $4, region = $5, tags = $6,
              enabled = $7, template_id = $8, format = $9, override_body = $10, vars = $11,
-             cert_sha256 = $12, updated_at = NOW()
+             updated_at = NOW()
          WHERE id = $1
          RETURNING *",
     )
@@ -1410,7 +1427,6 @@ async fn update_node(
     .bind(&node.format)
     .bind(&node.override_body)
     .bind(&node.vars)
-    .bind(&node.cert_sha256)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1449,10 +1465,6 @@ async fn update_node(
 
     tx.commit().await?;
 
-    if host_changed && let Some(old_sha) = prev_cert_sha.as_deref() {
-        state.agent_client().evict_pinned_cert(old_sha);
-    }
-
     record_audit(
         &state,
         &user.username,
@@ -1462,7 +1474,7 @@ async fn update_node(
         json!({
             "name": updated.name,
             "host": updated.host,
-            "cert_reissued": host_changed,
+            "cert_reissued": false,
         }),
     )
     .await;
@@ -1472,34 +1484,7 @@ async fn update_node(
     let view = NodeView::from_parts(updated, drift);
     let mut out = serde_json::to_value(&view).unwrap_or_default();
     if let Some(obj) = out.as_object_mut() {
-        obj.insert("cert_reissued".to_owned(), json!(host_changed));
-        if let Some(node_cert) = reissued_cert {
-            obj.insert(
-                "agent_compose_yaml".to_owned(),
-                json!(build_node_compose_yaml(
-                    view.node.agent_port,
-                    &node_cert,
-                    &view.node.format
-                )),
-            );
-            obj.insert(
-                "agent_env_snippet".to_owned(),
-                json!(build_agent_env_snippet(
-                    view.node.agent_port,
-                    &node_cert,
-                    &view.node.format
-                )),
-            );
-            obj.insert(
-                "agent_systemd_snippet".to_owned(),
-                json!(build_systemd_snippet(
-                    view.node.agent_port,
-                    &node_cert,
-                    &view.node.format
-                )),
-            );
-            obj.insert("node_cert".to_owned(), json!(node_cert));
-        }
+        obj.insert("cert_reissued".to_owned(), json!(false));
     }
 
     Ok(Json(out))
@@ -1534,6 +1519,45 @@ async fn delete_node(
     Ok(Json(json!({ "ok": true })))
 }
 
+async fn get_node_setup(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    if let Some(enc) = node.node_cert_enc.as_deref() {
+        let node_cert = decrypt_node_cert(&state.cipher, id, enc)?;
+        let compose_yaml = build_node_compose_yaml(node.agent_port, &node_cert, &node.format);
+        let env_snippet = build_agent_env_snippet(node.agent_port, &node_cert, &node.format);
+        let systemd_snippet = build_systemd_snippet(node.agent_port, &node_cert, &node.format);
+        Ok(Json(json!({
+            "has_stored_cert": true,
+            "cert_sha256": node.cert_sha256,
+            "agent_port": node.agent_port,
+            "format": node.format,
+            "node_cert": node_cert,
+            "agent_compose_yaml": compose_yaml,
+            "agent_env_snippet": env_snippet,
+            "agent_systemd_snippet": systemd_snippet,
+        })))
+    } else {
+        Ok(Json(json!({
+            "has_stored_cert": false,
+            "cert_sha256": node.cert_sha256,
+            "agent_port": node.agent_port,
+            "format": node.format,
+            "node_cert": null,
+            "agent_compose_yaml": null,
+            "agent_env_snippet": null,
+            "agent_systemd_snippet": null,
+        })))
+    }
+}
+
 async fn rotate_node_cert(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
@@ -1543,14 +1567,16 @@ async fn rotate_node_cert(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    let (node_cert, new_sha256) = state
-        .pki_snapshot()
-        .issue_node_cert(&node.name, &node.host)?;
-    sqlx::query("UPDATE nodes SET cert_sha256 = $2, updated_at = NOW() WHERE id = $1")
-        .bind(id)
-        .bind(&new_sha256)
-        .execute(&state.db)
-        .await?;
+    let (node_cert, new_sha256) = state.pki_snapshot().issue_node_cert()?;
+    let node_cert_enc = encrypt_node_cert(&state.cipher, id, &node_cert)?;
+    sqlx::query(
+        "UPDATE nodes SET cert_sha256 = $2, node_cert_enc = $3, updated_at = NOW() WHERE id = $1",
+    )
+    .bind(id)
+    .bind(&new_sha256)
+    .bind(&node_cert_enc)
+    .execute(&state.db)
+    .await?;
     if let Some(old_sha) = node.cert_sha256.as_deref() {
         state.agent_client().evict_pinned_cert(old_sha);
     }
@@ -1566,6 +1592,7 @@ async fn rotate_node_cert(
     let compose_yaml = build_node_compose_yaml(node.agent_port, &node_cert, &node.format);
     let systemd_snippet = build_systemd_snippet(node.agent_port, &node_cert, &node.format);
     Ok(Json(json!({
+        "has_stored_cert": true,
         "node_cert": node_cert,
         "cert_sha256": new_sha256,
         "agent_env_snippet": build_agent_env_snippet(node.agent_port, &node_cert, &node.format),
@@ -2392,12 +2419,25 @@ async fn get_template(
     Ok(Json(row))
 }
 
+pub(crate) const DEFAULT_STARTER_CADDYFILE: &str =
+    ":80 {\n    respond \"Hello world from Raddy!\"\n}\n";
+pub(crate) const DEFAULT_STARTER_JSON: &str = "{\n  \"sites\": [\n    {\n      \"hosts\": [\"*\"],\n      \"tls\": false,\n      \"responses\": [\n        {\n          \"body\": \"Hello world from Raddy!\"\n        }\n      ]\n    }\n  ]\n}\n";
+
 async fn create_template(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Json(req): Json<UpsertTemplateReq>,
 ) -> ApiResult<(StatusCode, Json<TemplateRow>)> {
     let id = Uuid::new_v4();
+    let effective_body = if req.body.trim().is_empty() {
+        if req.format.eq_ignore_ascii_case("json") {
+            DEFAULT_STARTER_JSON
+        } else {
+            DEFAULT_STARTER_CADDYFILE
+        }
+    } else {
+        req.body.as_str()
+    };
     let row: TemplateRow = sqlx::query_as(
         "INSERT INTO templates (id, name, description, format, body, default_vars, sort_order)
          VALUES ($1, $2, $3, $4, $5, $6, COALESCE((SELECT MAX(sort_order) + 1 FROM templates), 0))
@@ -2407,7 +2447,7 @@ async fn create_template(
     .bind(req.name.trim())
     .bind(req.description.trim())
     .bind(&req.format)
-    .bind(&req.body)
+    .bind(effective_body)
     .bind(&req.default_vars)
     .fetch_one(&state.db)
     .await?;
@@ -3174,28 +3214,61 @@ fn validate_cert_name(name: &str) -> Result<String, ApiError> {
     Ok(trimmed.to_owned())
 }
 
-fn normalize_and_validate_domains(domains: &[String]) -> Result<Vec<String>, ApiError> {
+pub(crate) fn normalize_and_validate_cert_sans(
+    domains: &[String],
+    allow_ip_and_internal: bool,
+) -> Result<Vec<String>, ApiError> {
     let mut out = Vec::new();
     for raw in domains {
-        let d = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let unbracketed = trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(trimmed);
+
+        if let Ok(ip) = unbracketed.parse::<IpAddr>() {
+            if !allow_ip_and_internal {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "ACME DNS-01 certificates cannot cover IP address {raw:?}; switch certificate mode to Self-Signed"
+                    ),
+                ));
+            }
+            let canon = ip.to_string();
+            if !out.contains(&canon) {
+                out.push(canon);
+            }
+            continue;
+        }
+
+        let d = trimmed.trim_end_matches('.').to_ascii_lowercase();
         if d.is_empty() {
             continue;
         }
+        let is_wildcard = d.starts_with("*.");
         let body = d.strip_prefix("*.").unwrap_or(&d);
-        let valid = body.contains('.')
-            && !body.starts_with('.')
+        let has_dot = body.contains('.');
+        let labels_ok = !body.starts_with('.')
             && !body.ends_with('.')
             && !body.contains("..")
             && body.split('.').all(|label| {
                 !label.is_empty()
+                    && label.len() <= 63
                     && !label.starts_with('-')
                     && !label.ends_with('-')
                     && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
             });
+        // ACME requires multi-label public domains; Self-Signed also permits single-label internal
+        // hostnames such as `localhost` or `edge-internal` (wildcards always require at least one dot).
+        let valid = labels_ok && (has_dot || (allow_ip_and_internal && !is_wildcard));
         if !valid {
             return Err(ApiError(
                 StatusCode::BAD_REQUEST,
-                format!("invalid domain name: {raw:?}"),
+                format!("invalid domain or SAN: {raw:?}"),
             ));
         }
         if !out.contains(&d) {
@@ -3205,7 +3278,11 @@ fn normalize_and_validate_domains(domains: &[String]) -> Result<Vec<String>, Api
     if out.is_empty() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "at least one valid domain is required".into(),
+            if allow_ip_and_internal {
+                "at least one valid domain or IP address is required".into()
+            } else {
+                "at least one valid domain is required".into()
+            },
         ));
     }
     Ok(out)
@@ -3502,6 +3579,8 @@ fn serialize_cert_with_nodes(
         "id": cert.id,
         "name": cert.name,
         "domains": cert.domains,
+        "mode": cert.mode,
+        "validity_days": cert.validity_days,
         "provider_id": cert.provider_id,
         "provider_name": provider_name,
         "environment": cert.environment,
@@ -3559,6 +3638,8 @@ fn serialize_cert_summary_with_nodes(
         "id": cert.id,
         "name": cert.name,
         "domains": cert.domains,
+        "mode": cert.mode,
+        "validity_days": cert.validity_days,
         "provider_id": cert.provider_id,
         "provider_name": provider_name,
         "environment": cert.environment,
@@ -3594,10 +3675,10 @@ async fn list_certificates(
         Vec<NodeCertificateRow>,
     ) = tokio::try_join!(
         sqlx::query_as(
-            "SELECT id, name, domains, provider_id, environment, auto_renew, renew_before_days,
-                    status, issue_step, (cert_pem IS NOT NULL) AS has_cert, sha256, issuer,
-                    serial, not_before, not_after, last_error, last_issued_at, last_attempt_at,
-                    created_at, updated_at
+            "SELECT id, name, domains, mode, validity_days, provider_id, environment, auto_renew,
+                    renew_before_days, status, issue_step, (cert_pem IS NOT NULL) AS has_cert,
+                    sha256, issuer, serial, not_before, not_after, last_error, last_issued_at,
+                    last_attempt_at, created_at, updated_at
              FROM certificates
              ORDER BY created_at DESC",
         )
@@ -3663,7 +3744,18 @@ async fn create_certificate(
     Json(req): Json<CreateCertificateReq>,
 ) -> ApiResult<Json<Value>> {
     let name = validate_cert_name(&req.name)?;
-    let domains = normalize_and_validate_domains(&req.domains)?;
+    let mode = match req.mode.trim() {
+        "self_signed" => "self_signed",
+        "acme" | "" => "acme",
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "certificate mode must be 'acme' or 'self_signed'".into(),
+            ));
+        }
+    };
+    let is_self_signed = mode == "self_signed";
+    let domains = normalize_and_validate_cert_sans(&req.domains, is_self_signed)?;
     let env = match req.environment.as_str() {
         "staging" => "staging",
         "production" => "production",
@@ -3674,30 +3766,103 @@ async fn create_certificate(
             ));
         }
     };
-    let renew_days = req.renew_before_days.clamp(1, 60);
-    let initial_status = if req.issue_now && req.provider_id.is_some() {
+    let validity_days = req.validity_days.clamp(1, 36_500);
+    let renew_days = if is_self_signed {
+        req.renew_before_days
+            .clamp(1, (validity_days - 1).clamp(1, 365))
+    } else {
+        req.renew_before_days.clamp(1, 60)
+    };
+    let provider_id = if is_self_signed {
+        None
+    } else {
+        req.provider_id
+    };
+
+    let id = Uuid::new_v4();
+
+    // Self-signed certificates require zero external providers and mint synchronously in < 1 ms.
+    let self_signed_issued = if is_self_signed && req.issue_now {
+        let issued =
+            crate::acme::issue_self_signed_certificate(&domains, validity_days).map_err(|err| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("failed to generate self-signed certificate: {err:#}"),
+                )
+            })?;
+        let key_aad = format!("certificate_key:{id}");
+        let key_enc = state
+            .cipher
+            .encrypt_with_aad(&issued.key_pem, key_aad.as_bytes())
+            .map_err(|err| {
+                tracing::error!(cert_id = %id, error = %err, "failed to encrypt self-signed key");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal encryption error".into(),
+                )
+            })?;
+        let st = compute_cert_status(issued.not_after, renew_days);
+        Some((issued, key_enc, st))
+    } else {
+        None
+    };
+
+    let initial_status = if let Some((_, _, st)) = self_signed_issued.as_ref() {
+        *st
+    } else if req.issue_now && provider_id.is_some() {
         "issuing"
     } else {
         "pending"
     };
 
-    let id = Uuid::new_v4();
     let mut tx = state.db.begin().await?;
-    let cert: CertificateRow = sqlx::query_as(
-        "INSERT INTO certificates (id, name, domains, provider_id, environment, auto_renew, renew_before_days, status)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
-         RETURNING *",
-    )
-    .bind(id)
-    .bind(&name)
-    .bind(&domains)
-    .bind(req.provider_id)
-    .bind(env)
-    .bind(req.auto_renew)
-    .bind(renew_days)
-    .bind(initial_status)
-    .fetch_one(&mut *tx)
-    .await?;
+    let cert: CertificateRow = if let Some((issued, key_enc, _)) = self_signed_issued.as_ref() {
+        sqlx::query_as(
+            "INSERT INTO certificates (
+                 id, name, domains, mode, validity_days, provider_id, environment,
+                 auto_renew, renew_before_days, status, cert_pem, key_pem_enc,
+                 sha256, issuer, serial, not_before, not_after, last_issued_at, last_attempt_at
+             )
+             VALUES ($1, $2, $3, $4, $5, NULL, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, NOW(), NOW())
+             RETURNING *",
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&domains)
+        .bind(mode)
+        .bind(validity_days)
+        .bind(env)
+        .bind(req.auto_renew)
+        .bind(renew_days)
+        .bind(initial_status)
+        .bind(&issued.cert_pem)
+        .bind(key_enc)
+        .bind(&issued.sha256)
+        .bind(&issued.issuer)
+        .bind(&issued.serial)
+        .bind(issued.not_before)
+        .bind(issued.not_after)
+        .fetch_one(&mut *tx)
+        .await?
+    } else {
+        sqlx::query_as(
+            "INSERT INTO certificates (id, name, domains, mode, validity_days, provider_id, environment, auto_renew, renew_before_days, status)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+             RETURNING *",
+        )
+        .bind(id)
+        .bind(&name)
+        .bind(&domains)
+        .bind(mode)
+        .bind(validity_days)
+        .bind(provider_id)
+        .bind(env)
+        .bind(req.auto_renew)
+        .bind(renew_days)
+        .bind(initial_status)
+        .fetch_one(&mut *tx)
+        .await?
+    };
 
     for node_id in &req.node_ids {
         sqlx::query(
@@ -3716,11 +3881,24 @@ async fn create_certificate(
         "certificate.create",
         "certificate",
         &id.to_string(),
-        json!({ "name": cert.name, "domains": cert.domains, "environment": cert.environment }),
+        json!({
+            "name": cert.name,
+            "mode": cert.mode,
+            "domains": cert.domains,
+            "environment": cert.environment,
+        }),
     )
     .await;
 
-    if req.issue_now && req.provider_id.is_some() {
+    if is_self_signed {
+        if self_signed_issued.is_some() && !req.node_ids.is_empty() {
+            let state_bg = state.clone();
+            let actor = user.username.clone();
+            tokio::spawn(async move {
+                let _ = push_certificate_to_nodes(&state_bg, id, &actor).await;
+            });
+        }
+    } else if req.issue_now && provider_id.is_some() {
         let state_bg = state.clone();
         let actor = user.username.clone();
         tokio::spawn(async move {
@@ -3764,6 +3942,21 @@ async fn update_certificate(
     let mut name_changed = false;
     let mut needs_reissue = false;
 
+    if let Some(mode) = req.mode {
+        let trimmed = mode.trim();
+        if trimmed != "acme" && trimmed != "self_signed" {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "certificate mode must be 'acme' or 'self_signed'".into(),
+            ));
+        }
+        if trimmed != cert.mode {
+            needs_reissue = true;
+            cert.mode = trimmed.to_owned();
+        }
+    }
+    let is_self_signed = cert.mode == "self_signed";
+
     if let Some(name) = req.name {
         let validated = validate_cert_name(&name)?;
         if validated != cert.name {
@@ -3772,13 +3965,24 @@ async fn update_certificate(
         }
     }
     if let Some(domains) = req.domains {
-        let normalized = normalize_and_validate_domains(&domains)?;
+        let normalized = normalize_and_validate_cert_sans(&domains, is_self_signed)?;
         if normalized != cert.domains {
             needs_reissue = true;
             cert.domains = normalized;
         }
+    } else {
+        // Ensure existing SANs satisfy the target mode (e.g. switching self_signed IP cert to ACME).
+        normalize_and_validate_cert_sans(&cert.domains, is_self_signed)?;
     }
-    if let Some(provider_id) = req.provider_id {
+    if let Some(vdays) = req.validity_days {
+        let clamped = vdays.clamp(1, 36_500);
+        if clamped != cert.validity_days {
+            cert.validity_days = clamped;
+        }
+    }
+    if is_self_signed {
+        cert.provider_id = None;
+    } else if let Some(provider_id) = req.provider_id {
         cert.provider_id = provider_id;
     }
     if let Some(env) = req.environment {
@@ -3788,8 +3992,10 @@ async fn update_certificate(
                 "environment must be 'production' or 'staging'".into(),
             ));
         }
-        if env != cert.environment {
+        if !is_self_signed && env != cert.environment {
             needs_reissue = true;
+            cert.environment = env;
+        } else {
             cert.environment = env;
         }
     }
@@ -3797,7 +4003,15 @@ async fn update_certificate(
         cert.auto_renew = auto_renew;
     }
     if let Some(days) = req.renew_before_days {
-        cert.renew_before_days = days.clamp(1, 60);
+        cert.renew_before_days = if is_self_signed {
+            days.clamp(1, (cert.validity_days - 1).clamp(1, 365))
+        } else {
+            days.clamp(1, 60)
+        };
+    } else if is_self_signed {
+        cert.renew_before_days = cert
+            .renew_before_days
+            .clamp(1, (cert.validity_days - 1).clamp(1, 365));
     }
     if needs_reissue && cert.status != "issuing" {
         cert.status = "pending".to_owned();
@@ -3805,14 +4019,16 @@ async fn update_certificate(
 
     let updated: CertificateRow = sqlx::query_as(
         "UPDATE certificates
-         SET name = $2, domains = $3, provider_id = $4, environment = $5,
-             auto_renew = $6, renew_before_days = $7, status = $8, updated_at = NOW()
+         SET name = $2, domains = $3, mode = $4, validity_days = $5, provider_id = $6,
+             environment = $7, auto_renew = $8, renew_before_days = $9, status = $10, updated_at = NOW()
          WHERE id = $1
          RETURNING *",
     )
     .bind(id)
     .bind(&cert.name)
     .bind(&cert.domains)
+    .bind(&cert.mode)
+    .bind(cert.validity_days)
     .bind(cert.provider_id)
     .bind(&cert.environment)
     .bind(cert.auto_renew)
@@ -3917,6 +4133,83 @@ async fn issue_certificate(
         .fetch_one(&state.db)
         .await?;
 
+    if cert.mode == "self_signed" {
+        let issued = crate::acme::issue_self_signed_certificate(&cert.domains, cert.validity_days)
+            .map_err(|err| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("failed to generate self-signed certificate: {err:#}"),
+                )
+            })?;
+        let key_aad = format!("certificate_key:{id}");
+        let key_enc = state
+            .cipher
+            .encrypt_with_aad(&issued.key_pem, key_aad.as_bytes())
+            .map_err(|err| {
+                tracing::error!(cert_id = %id, error = %err, "failed to encrypt self-signed key");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal encryption error".into(),
+                )
+            })?;
+        let status = compute_cert_status(issued.not_after, cert.renew_before_days);
+        sqlx::query(
+            "UPDATE certificates
+             SET cert_pem = $2,
+                 key_pem_enc = $3,
+                 sha256 = $4,
+                 issuer = $5,
+                 serial = $6,
+                 not_before = $7,
+                 not_after = $8,
+                 status = $9,
+                 issue_step = NULL,
+                 last_error = NULL,
+                 last_issued_at = NOW(),
+                 last_attempt_at = NOW(),
+                 updated_at = NOW()
+             WHERE id = $1",
+        )
+        .bind(id)
+        .bind(&issued.cert_pem)
+        .bind(&key_enc)
+        .bind(&issued.sha256)
+        .bind(&issued.issuer)
+        .bind(&issued.serial)
+        .bind(issued.not_before)
+        .bind(issued.not_after)
+        .bind(status)
+        .execute(&state.db)
+        .await?;
+
+        record_audit(
+            &state,
+            &user.username,
+            "certificate.issue",
+            "certificate",
+            &id.to_string(),
+            json!({
+                "name": cert.name,
+                "mode": "self_signed",
+                "domains": cert.domains,
+                "sha256": issued.sha256,
+            }),
+        )
+        .await;
+
+        let state_bg = state.clone();
+        let actor = user.username.clone();
+        tokio::spawn(async move {
+            let _ = push_certificate_to_nodes(&state_bg, id, &actor).await;
+        });
+
+        return Ok(Json(json!({
+            "ok": true,
+            "status": status,
+            "sha256": issued.sha256,
+        })));
+    }
+
     if cert.provider_id.is_none() {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
@@ -3944,7 +4237,7 @@ async fn issue_certificate(
         "certificate.issue",
         "certificate",
         &id.to_string(),
-        json!({ "name": cert.name, "domains": cert.domains }),
+        json!({ "name": cert.name, "mode": "acme", "domains": cert.domains }),
     )
     .await;
 

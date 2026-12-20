@@ -417,7 +417,7 @@ const ru = {
   'certs.issueNow': 'Выпустить',
   'certs.emptyTitle': 'Сертификатов пока нет',
   'certs.emptyDesc':
-    'Выпускайте TLS-сертификаты Let’s Encrypt через Cloudflare DNS-01 (включая *.wildcard) с автопродлением и доставкой на ноды.',
+    'Выпускайте сертификаты Let’s Encrypt через Cloudflare DNS-01 или мгновенные самоподписанные ECDSA P-256 сертификаты (домены, *.wildcard, IPv4/IPv6) с доставкой на ноды.',
   'certs.connectCfCta': 'Подключить Cloudflare',
   'certs.notFoundTitle': 'Сертификаты не найдены',
   'certs.notFoundDesc': 'Попробуйте изменить фильтр или запрос поиска.',
@@ -543,14 +543,14 @@ const ru = {
   'createNode.tabCompose': 'Docker Compose',
   'createNode.tabEnv': 'agent.env',
   'createNode.tabSystemd': 'systemd (Linux)',
-  'createNode.envLabel': 'agent.env (показывается один раз)',
+  'createNode.envLabel': 'agent.env',
   'createNode.envCopied': 'Скопирован agent.env',
-  'createNode.systemdLabel': 'Установка systemd (показывается один раз)',
+  'createNode.systemdLabel': 'Установка systemd',
   'createNode.systemdCopied': 'Скопированы команды systemd',
   'createNode.systemdHint':
     'Службы raddy и raddy-agent работают от непривилегированного пользователя raddy; агент автоматически находит /run/raddy/metrics.sock или /etc/raddy/metrics.sock.',
   'editNode.hostChangedCertNotice':
-    'Адрес хоста изменён — автоматически выпущен новый mTLS-ключ NODE_CERT под новый SAN. Обновите ключ на сервере.',
+    'Адрес хоста обновлён без перевыпуска NODE_CERT.',
   'editNode.diffPreviewBtn': 'Сравнить (Diff)',
   'editNode.hideDiffBtn': 'Скрыть Diff',
   'editNode.diffTitle': 'Изменения перед деплоем',
@@ -559,6 +559,29 @@ const ru = {
   'editNode.diffSourceRev': 'база: последняя ревизия',
   'editNode.diffSourceNone': 'первый деплой',
   'editNode.diffFilesChanged': 'Изменены прикреплённые файлы ({count})',
+  'editNode.tabSetup': 'Установка',
+  'editNode.setupTitle': 'Конфиг развёртывания ноды',
+  'editNode.setupAddressFreeHint':
+    'Сертификат NODE_CERT закреплён за корневым УЦ по отпечатку SHA-256 и не зависит от IP, домена или имени — при смене адреса ноды переустанавливать ключ не нужно.',
+  'editNode.setupCertShaLabel': 'Отпечаток SHA-256',
+  'editNode.setupLegacyNoCertTitle': 'Сниппеты ещё не сохранены в панели',
+  'editNode.setupLegacyNoCertDesc':
+    'Эта нода была подключена до версии v0.1.0-rc.6. Перевыпустите сертификат один раз, чтобы в любой момент открывать compose.yaml, agent.env и systemd.',
+  'editNode.setupGenerateBtn': 'Сгенерировать / перевыпустить сертификат',
+  'editNode.setupRotateBtn': 'Перевыпустить сертификат',
+  'nodes.setupSnippets': 'Установка / Конфиг',
+  'certs.modeLabel': 'Режим выпуска',
+  'certs.modeAcme': 'ACME (DNS-01)',
+  'certs.modeSelfSigned': 'Самоподписанный',
+  'certs.modeSelfSignedSub': 'Самоподписанный · ECDSA P-256 (без DNS-провайдера)',
+  'certs.selfSignedBadge': 'Самоподписанный',
+  'certs.validityLabel': 'Срок действия',
+  'certs.validityDaysUnit': 'дн.',
+  'certs.domainsSelfSignedLabel': 'Домены или IP-адреса (SAN) *',
+  'certs.domainsSelfSignedPlaceholder': 'example.internal, *.example.internal, 10.0.0.5, ::1',
+  'certs.selfSignedHint':
+    'Выпускается мгновенно без внешних DNS/ACME-провайдеров (ECDSA P-256, CA:FALSE, ServerAuth). Поддерживает DNS, *.wildcard, IPv4 и IPv6.',
+  'certs.issuedInstantToast': 'Выпущен самоподписанный сертификат «{name}»',
 } as const;
 
 export type TranslationKey = keyof typeof ru;
@@ -976,7 +999,7 @@ const en: Record<TranslationKey, string> = {
   'certs.issueNow': 'Issue now',
   'certs.emptyTitle': 'No certificates yet',
   'certs.emptyDesc':
-    'Issue Let’s Encrypt TLS certificates via Cloudflare DNS-01 (including *.wildcard) with automatic renewal and push to Raddy nodes.',
+    'Issue Let’s Encrypt TLS certificates via Cloudflare DNS-01 or generate instant self-signed ECDSA P-256 certificates (domains, *.wildcards, IPv4/IPv6) with automatic push to Raddy nodes.',
   'certs.connectCfCta': 'Connect Cloudflare',
   'certs.notFoundTitle': 'No matching certificates',
   'certs.notFoundDesc': 'Try adjusting the status filter or search query.',
@@ -1102,14 +1125,14 @@ const en: Record<TranslationKey, string> = {
   'createNode.tabCompose': 'Docker Compose',
   'createNode.tabEnv': 'agent.env',
   'createNode.tabSystemd': 'systemd (Linux)',
-  'createNode.envLabel': 'agent.env (shown once)',
+  'createNode.envLabel': 'agent.env',
   'createNode.envCopied': 'Copied agent.env',
-  'createNode.systemdLabel': 'systemd setup (shown once)',
+  'createNode.systemdLabel': 'systemd setup',
   'createNode.systemdCopied': 'Copied systemd setup commands',
   'createNode.systemdHint':
     'Both raddy and raddy-agent run as the unprivileged raddy user; the agent auto-discovers /run/raddy/metrics.sock or /etc/raddy/metrics.sock.',
   'editNode.hostChangedCertNotice':
-    'Host address changed — a new mTLS NODE_CERT was automatically issued for the new SAN. Update it on the server.',
+    'Host address updated without reissuing NODE_CERT.',
   'editNode.diffPreviewBtn': 'Diff preview',
   'editNode.hideDiffBtn': 'Hide diff',
   'editNode.diffTitle': 'Changes before deploy',
@@ -1118,6 +1141,29 @@ const en: Record<TranslationKey, string> = {
   'editNode.diffSourceRev': 'vs last deployed revision',
   'editNode.diffSourceNone': 'initial deploy',
   'editNode.diffFilesChanged': 'Attached files updated ({count})',
+  'editNode.tabSetup': 'Setup',
+  'editNode.setupTitle': 'Node deployment & credentials',
+  'editNode.setupAddressFreeHint':
+    'NODE_CERT is pinned to the Panel Root CA by SHA-256 fingerprint and decoupled from IP, hostname, and name — changing the node address requires no re-enrollment.',
+  'editNode.setupCertShaLabel': 'SHA-256 fingerprint',
+  'editNode.setupLegacyNoCertTitle': 'Setup bundle predates encrypted storage',
+  'editNode.setupLegacyNoCertDesc':
+    'This node was enrolled prior to v0.1.0-rc.6. Rotate its certificate once to store and view compose.yaml, agent.env, and systemd snippets anytime.',
+  'editNode.setupGenerateBtn': 'Generate / Rotate certificate',
+  'editNode.setupRotateBtn': 'Rotate certificate',
+  'nodes.setupSnippets': 'Setup / Config',
+  'certs.modeLabel': 'Issuance mode',
+  'certs.modeAcme': 'ACME (DNS-01)',
+  'certs.modeSelfSigned': 'Self-Signed',
+  'certs.modeSelfSignedSub': 'Self-Signed · ECDSA P-256 (no DNS provider)',
+  'certs.selfSignedBadge': 'Self-signed',
+  'certs.validityLabel': 'Validity period',
+  'certs.validityDaysUnit': 'days',
+  'certs.domainsSelfSignedLabel': 'Domains or IP addresses (SAN) *',
+  'certs.domainsSelfSignedPlaceholder': 'example.internal, *.example.internal, 10.0.0.5, ::1',
+  'certs.selfSignedHint':
+    'Minted instantly on the panel with zero DNS/ACME providers required (ECDSA P-256, CA:FALSE, ServerAuth). Supports DNS names, *.wildcards, IPv4, and IPv6.',
+  'certs.issuedInstantToast': 'Issued self-signed certificate "{name}"',
 };
 
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };

@@ -17,6 +17,7 @@ import {
   api,
   type AcmeProviderRow,
   type CertificateIssueStep,
+  type CertificateMode,
   type CertificateRow,
   type CertificateStatus,
   type NodeRow,
@@ -94,13 +95,15 @@ function formatShortDate(iso: string | null, locale: 'ru' | 'en' = 'en'): string
 }
 
 function suggestCertName(domain: string): string {
-  return domain
-    .trim()
-    .toLowerCase()
-    .replace(/^\*\./, 'wildcard-')
-    .replace(/[^a-z0-9._-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
+  return (
+    domain
+      .trim()
+      .toLowerCase()
+      .replace(/^\*\./, 'wildcard-')
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'self-signed'
+  );
 }
 
 export function CertificatesPage({
@@ -176,8 +179,13 @@ export function CertificatesPage({
 
   const handleIssue = async (cert: CertificateRow) => {
     try {
-      await api.issueCertificate(cert.id);
-      notify('ok', t('certs.issuingStarted', { name: cert.name }));
+      const res = await api.issueCertificate(cert.id);
+      notify(
+        'ok',
+        cert.mode === 'self_signed' || res.status === 'valid'
+          ? t('certs.issuedInstantToast', { name: cert.name })
+          : t('certs.issuingStarted', { name: cert.name }),
+      );
       await onRefresh();
     } catch (e) {
       notify('err', (e as Error).message);
@@ -249,18 +257,18 @@ export function CertificatesPage({
               <>
                 <button
                   type="button"
-                  onClick={() => setProvidersOpen(true)}
-                  className={btnPrimaryCls}
-                >
-                  {t('certs.connectCfCta')}
-                </button>
-                <button
-                  type="button"
                   onClick={() => setCreating(true)}
-                  className={btnGhostCls}
+                  className={btnPrimaryCls}
                 >
                   <Plus className="h-3.5 w-3.5" />
                   <span>{t('certs.issueBtn')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProvidersOpen(true)}
+                  className={btnGhostCls}
+                >
+                  {t('certs.connectCfCta')}
                 </button>
               </>
             ) : (
@@ -330,8 +338,16 @@ export function CertificatesPage({
                         <span className="truncate text-[13px] font-medium text-[#f3f4f6]">
                           {cert.name}
                         </span>
-                        {cert.environment === 'staging' && (
-                          <span className="shrink-0 text-[10.5px] text-amber-300/80">staging</span>
+                        {cert.mode === 'self_signed' ? (
+                          <span className="shrink-0 rounded-md border border-indigo-400/25 bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-medium text-indigo-300">
+                            {t('certs.selfSignedBadge')}
+                          </span>
+                        ) : (
+                          cert.environment === 'staging' && (
+                            <span className="shrink-0 text-[10.5px] text-amber-300/80">
+                              staging
+                            </span>
+                          )
                         )}
                       </div>
 
@@ -541,6 +557,9 @@ function CertificateDrawer({
 
   const [name, setName] = useState(activeCert?.name ?? '');
   const [nameTouched, setNameTouched] = useState(Boolean(activeCert));
+  const [mode, setMode] = useState<CertificateMode>(
+    activeCert?.mode ?? (providers.length > 0 ? 'acme' : 'self_signed'),
+  );
   const [domains, setDomains] = useState<string[]>(activeCert?.domains ?? []);
   const [domainDraft, setDomainDraft] = useState('');
   const [providerId, setProviderId] = useState<string | null>(
@@ -548,6 +567,9 @@ function CertificateDrawer({
   );
   const [environment, setEnvironment] = useState<'production' | 'staging'>(
     activeCert?.environment ?? 'production',
+  );
+  const [validityDaysInput, setValidityDaysInput] = useState(
+    String(activeCert?.validity_days ?? 365),
   );
   const [autoRenew, setAutoRenew] = useState(activeCert?.auto_renew ?? true);
   const [renewDaysInput, setRenewDaysInput] = useState(
@@ -582,10 +604,12 @@ function CertificateDrawer({
     setTab('overview');
     setName(cert?.name ?? '');
     setNameTouched(Boolean(cert));
+    setMode(cert?.mode ?? (providers.length > 0 ? 'acme' : 'self_signed'));
     setDomains(cert?.domains ?? []);
     setDomainDraft('');
     setProviderId(cert ? cert.provider_id : (providers[0]?.id ?? null));
     setEnvironment(cert?.environment ?? 'production');
+    setValidityDaysInput(String(cert?.validity_days ?? 365));
     setAutoRenew(cert?.auto_renew ?? true);
     setRenewDaysInput(String(cert?.renew_before_days ?? 30));
     setSelectedNodes(cert?.node_ids ?? []);
@@ -599,10 +623,21 @@ function CertificateDrawer({
     }
   }, [open, cert, providers, providerId]);
 
+  const parsedValidityDays = (() => {
+    const n = Number(validityDaysInput.trim());
+    if (!Number.isFinite(n) || validityDaysInput.trim() === '') return 365;
+    return Math.max(1, Math.min(36500, Math.round(n)));
+  })();
+
+  const maxRenewDays =
+    mode === 'self_signed' ? Math.max(1, Math.min(365, parsedValidityDays - 1)) : 60;
+
   const parsedRenewDays = (() => {
     const n = Number(renewDaysInput.trim());
-    if (!Number.isFinite(n) || renewDaysInput.trim() === '') return 30;
-    return Math.max(1, Math.min(60, Math.round(n)));
+    if (!Number.isFinite(n) || renewDaysInput.trim() === '') {
+      return Math.min(30, maxRenewDays);
+    }
+    return Math.max(1, Math.min(maxRenewDays, Math.round(n)));
   })();
 
   const dirty = useMemo(() => {
@@ -610,17 +645,34 @@ function CertificateDrawer({
     if (!cert) return Boolean(name.trim() || domains.length > 0 || domainDraft.trim());
     const origNodes = [...cert.node_ids].sort().join(',');
     const curNodes = [...selectedNodes].sort().join(',');
+    const origMode: CertificateMode = cert.mode ?? 'acme';
+    const effectiveProvider = mode === 'self_signed' ? null : providerId;
     return (
       name.trim() !== cert.name ||
+      mode !== origMode ||
       domains.join(',') !== cert.domains.join(',') ||
       domainDraft.trim().length > 0 ||
-      providerId !== cert.provider_id ||
-      environment !== cert.environment ||
+      effectiveProvider !== cert.provider_id ||
+      (mode === 'acme' && environment !== cert.environment) ||
+      (mode === 'self_signed' && parsedValidityDays !== (cert.validity_days ?? 365)) ||
       autoRenew !== cert.auto_renew ||
       parsedRenewDays !== cert.renew_before_days ||
       curNodes !== origNodes
     );
-  }, [open, cert, name, domains, domainDraft, providerId, environment, autoRenew, parsedRenewDays, selectedNodes]);
+  }, [
+    open,
+    cert,
+    name,
+    mode,
+    domains,
+    domainDraft,
+    providerId,
+    environment,
+    parsedValidityDays,
+    autoRenew,
+    parsedRenewDays,
+    selectedNodes,
+  ]);
 
   const requestClose = () => {
     if (dirty) {
@@ -685,7 +737,9 @@ function CertificateDrawer({
         await api.updateCertificate(cert.id, {
           name: finalName,
           domains: finalDomains,
-          provider_id: providerId,
+          mode,
+          validity_days: parsedValidityDays,
+          provider_id: mode === 'self_signed' ? null : providerId,
           environment,
           auto_renew: autoRenew,
           renew_before_days: parsedRenewDays,
@@ -694,15 +748,19 @@ function CertificateDrawer({
         setDomains(finalDomains);
         setDomainDraft('');
         setName(finalName);
+        setValidityDaysInput(String(parsedValidityDays));
         setRenewDaysInput(String(parsedRenewDays));
         notify('ok', t('certs.updatedToast', { name: finalName }));
         await onSaved(cert.id);
         return true;
       } else {
+        const effectiveProvider = mode === 'self_signed' ? null : providerId;
         const created = await api.createCertificate({
           name: finalName,
           domains: finalDomains,
-          provider_id: providerId,
+          mode,
+          validity_days: parsedValidityDays,
+          provider_id: effectiveProvider,
           environment,
           auto_renew: autoRenew,
           renew_before_days: parsedRenewDays,
@@ -714,9 +772,11 @@ function CertificateDrawer({
         setName(created.name);
         notify(
           'ok',
-          issueNow && providerId
-            ? t('certs.issuingStarted', { name: created.name })
-            : t('certs.createdToast', { name: created.name }),
+          issueNow && mode === 'self_signed'
+            ? t('certs.issuedInstantToast', { name: created.name })
+            : issueNow && effectiveProvider
+              ? t('certs.issuingStarted', { name: created.name })
+              : t('certs.createdToast', { name: created.name }),
         );
         await onSaved(created.id);
         return true;
@@ -742,6 +802,39 @@ function CertificateDrawer({
   const renderFormFields = () => (
     <div className="space-y-4">
       <div className="space-y-3.5 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-[11px] text-[#7e8599]">{t('certs.modeLabel')}</span>
+          <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0f1218] p-0.5">
+            {(
+              [
+                ['self_signed', t('certs.modeSelfSigned')],
+                ['acme', t('certs.modeAcme')],
+              ] as const
+            ).map(([m, label]) => {
+              const active = mode === m;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    setMode(m);
+                    if (m === 'acme' && !providerId && providers.length > 0) {
+                      setProviderId(providers[0].id);
+                    }
+                  }}
+                  className={`rounded-[9px] px-3 py-1 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-indigo-500/20 text-indigo-100'
+                      : 'text-[#838a9c] hover:text-[#d8dce6]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
         <div>
           <label className="mb-1.5 block text-[11px] text-[#7e8599]">{t('certs.nameLabel')}</label>
           <input
@@ -760,7 +853,9 @@ function CertificateDrawer({
 
         <div>
           <label className="mb-1.5 block text-[11px] text-[#7e8599]">
-            {t('certs.domainsLabel')}
+            {mode === 'self_signed'
+              ? t('certs.domainsSelfSignedLabel')
+              : t('certs.domainsLabel')}
           </label>
           <div className="flex min-h-[36px] flex-wrap items-center gap-1.5 rounded-xl border border-white/[0.07] bg-[#0f1218] px-2.5 py-1.5 transition-all duration-150 hover:border-white/[0.12] focus-within:border-indigo-400/55 focus-within:ring-2 focus-within:ring-indigo-500/15">
             {domains.map((d) => (
@@ -794,7 +889,9 @@ function CertificateDrawer({
               }}
               placeholder={
                 domains.length === 0
-                  ? t('certs.domainsPlaceholder')
+                  ? mode === 'self_signed'
+                    ? t('certs.domainsSelfSignedPlaceholder')
+                    : t('certs.domainsPlaceholder')
                   : t('certs.addDomainPlaceholder')
               }
               spellCheck={false}
@@ -807,92 +904,142 @@ function CertificateDrawer({
       </div>
 
       <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[11px] text-[#7e8599]">{t('certs.providerLabel')}</span>
-            <button
-              type="button"
-              onClick={onOpenProviders}
-              className="text-[11px] text-indigo-300 transition-colors hover:text-indigo-200"
-            >
-              {providers.length === 0 ? t('certs.addProviderInline') : t('common.edit')}
-            </button>
-          </div>
-          {providers.length === 0 ? (
-            <button
-              type="button"
-              onClick={onOpenProviders}
-              className="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#0f1218] px-3 py-2 text-left text-xs text-[#838a9c] transition-colors hover:border-white/[0.2] hover:text-white"
-            >
-              {t('certs.noProviderHint')}
-            </button>
-          ) : (
-            <div className="flex flex-wrap gap-1.5">
-              {providers.map((p) => {
-                const active = providerId === p.id;
-                return (
+        {mode === 'self_signed' ? (
+          <>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[11px] text-[#7e8599]">{t('certs.validityLabel')}</span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {([30, 90, 365, 3650] as const).map((preset) => {
+                    const active = parsedValidityDays === preset;
+                    return (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => {
+                          setValidityDaysInput(String(preset));
+                          if (preset <= 30 && Number(renewDaysInput) >= preset) {
+                            setRenewDaysInput(String(Math.max(1, Math.min(7, preset - 1))));
+                          }
+                        }}
+                        className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium tabular-nums transition-colors ${
+                          active
+                            ? 'border-indigo-400/40 bg-indigo-500/15 text-white'
+                            : 'border-white/[0.06] bg-[#0f1218] text-[#838a9c] hover:border-white/[0.12] hover:text-white'
+                        }`}
+                      >
+                        {preset} {t('certs.validityDaysUnit')}
+                      </button>
+                    );
+                  })}
+                  <div className="flex items-center gap-1 text-xs text-[#7e8599]">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={validityDaysInput}
+                      onChange={(e) => setValidityDaysInput(e.target.value.replace(/[^\d]/g, ''))}
+                      onBlur={() => setValidityDaysInput(String(parsedValidityDays))}
+                      className="w-16 rounded-lg border border-white/[0.07] bg-[#0f1218] px-2 py-1 text-center text-xs text-white tabular-nums focus:border-indigo-400/50 focus:outline-none"
+                    />
+                    <span>{t('certs.validityDaysUnit')}</span>
+                  </div>
+                </div>
+              </div>
+              <p className="text-[11px] leading-relaxed text-[#7e8599]">
+                {t('certs.selfSignedHint')}
+              </p>
+            </div>
+          </>
+        ) : (
+          <>
+            <div>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] text-[#7e8599]">{t('certs.providerLabel')}</span>
+                <button
+                  type="button"
+                  onClick={onOpenProviders}
+                  className="text-[11px] text-indigo-300 transition-colors hover:text-indigo-200"
+                >
+                  {providers.length === 0 ? t('certs.addProviderInline') : t('common.edit')}
+                </button>
+              </div>
+              {providers.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={onOpenProviders}
+                  className="w-full rounded-xl border border-dashed border-white/[0.1] bg-[#0f1218] px-3 py-2 text-left text-xs text-[#838a9c] transition-colors hover:border-white/[0.2] hover:text-white"
+                >
+                  {t('certs.noProviderHint')}
+                </button>
+              ) : (
+                <div className="flex flex-wrap gap-1.5">
+                  {providers.map((p) => {
+                    const active = providerId === p.id;
+                    return (
+                      <button
+                        key={p.id}
+                        type="button"
+                        onClick={() => {
+                          providerClearedRef.current = false;
+                          setProviderId(p.id);
+                        }}
+                        className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
+                          active
+                            ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
+                            : 'border-white/[0.06] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.12] hover:text-white'
+                        }`}
+                      >
+                        <span className="font-medium">{p.name}</span>
+                        <span className="text-[10.5px] text-[#697084] tabular-nums">
+                          {p.token_hint}
+                        </span>
+                      </button>
+                    );
+                  })}
                   <button
-                    key={p.id}
                     type="button"
                     onClick={() => {
-                      providerClearedRef.current = false;
-                      setProviderId(p.id);
+                      providerClearedRef.current = true;
+                      setProviderId(null);
                     }}
-                    className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs transition-colors ${
-                      active
+                    className={`inline-flex items-center rounded-xl border px-3 py-1.5 text-xs transition-colors ${
+                      providerId === null
                         ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
-                        : 'border-white/[0.06] bg-[#0f1218] text-[#98a0b4] hover:border-white/[0.12] hover:text-white'
+                        : 'border-white/[0.06] bg-[#0f1218] text-[#7e8599] hover:border-white/[0.12] hover:text-white'
                     }`}
                   >
-                    <span className="font-medium">{p.name}</span>
-                    <span className="text-[10.5px] text-[#697084] tabular-nums">
-                      {p.token_hint}
-                    </span>
+                    {t('certs.noProviderOption')}
                   </button>
-                );
-              })}
-              <button
-                type="button"
-                onClick={() => {
-                  providerClearedRef.current = true;
-                  setProviderId(null);
-                }}
-                className={`inline-flex items-center rounded-xl border px-3 py-1.5 text-xs transition-colors ${
-                  providerId === null
-                    ? 'border-indigo-400/40 bg-indigo-500/12 text-white'
-                    : 'border-white/[0.06] bg-[#0f1218] text-[#7e8599] hover:border-white/[0.12] hover:text-white'
-                }`}
-              >
-                {t('certs.noProviderOption')}
-              </button>
+                </div>
+              )}
             </div>
-          )}
-        </div>
 
-        <div className="flex items-center justify-between gap-3">
-          <span className="text-[11px] text-[#7e8599]">{t('certs.envLabel')}</span>
-          <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0f1218] p-0.5">
-            {(['production', 'staging'] as const).map((env) => {
-              const active = environment === env;
-              return (
-                <button
-                  key={env}
-                  type="button"
-                  onClick={() => setEnvironment(env)}
-                  className={`rounded-[9px] px-3 py-1 text-xs font-medium transition-colors ${
-                    active
-                      ? env === 'staging'
-                        ? 'bg-amber-500/15 text-amber-200'
-                        : 'bg-white/[0.1] text-white'
-                      : 'text-[#838a9c] hover:text-[#d8dce6]'
-                  }`}
-                >
-                  {env === 'production' ? t('certs.envProd') : t('certs.envStaging')}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="text-[11px] text-[#7e8599]">{t('certs.envLabel')}</span>
+              <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0f1218] p-0.5">
+                {(['production', 'staging'] as const).map((env) => {
+                  const active = environment === env;
+                  return (
+                    <button
+                      key={env}
+                      type="button"
+                      onClick={() => setEnvironment(env)}
+                      className={`rounded-[9px] px-3 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? env === 'staging'
+                            ? 'bg-amber-500/15 text-amber-200'
+                            : 'bg-white/[0.1] text-white'
+                          : 'text-[#838a9c] hover:text-[#d8dce6]'
+                      }`}
+                    >
+                      {env === 'production' ? t('certs.envProd') : t('certs.envStaging')}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </>
+        )}
 
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.05] pt-3.5">
           <div className="flex items-center gap-2.5">
@@ -1001,8 +1148,16 @@ function CertificateDrawer({
       title={activeCert ? activeCert.name : t('certs.newTitle')}
       subtitle={
         activeCert
-          ? `${activeCert.domains.join(', ')}${activeCert.environment === 'staging' ? ' · staging' : ''}`
-          : t('certs.newSub')
+          ? `${activeCert.domains.join(', ')}${
+              activeCert.mode === 'self_signed'
+                ? ` · ${t('certs.selfSignedBadge')}`
+                : activeCert.environment === 'staging'
+                  ? ' · staging'
+                  : ''
+            }`
+          : mode === 'self_signed'
+            ? t('certs.modeSelfSignedSub')
+            : t('certs.newSub')
       }
       headerLeading={
         activeCert ? (
@@ -1100,7 +1255,7 @@ function CertificateDrawer({
               </button>
               <button
                 type="button"
-                disabled={saving || !providerId}
+                disabled={saving || (mode === 'acme' && !providerId)}
                 onClick={() => void submit(true)}
                 className={btnPrimaryCls}
               >
@@ -1229,7 +1384,11 @@ function CertificateDrawer({
                 </div>
                 <button
                   type="button"
-                  disabled={actionBusy !== null || activeCert.status === 'issuing' || !providerId}
+                  disabled={
+                    actionBusy !== null ||
+                    activeCert.status === 'issuing' ||
+                    (mode === 'acme' && !providerId)
+                  }
                   onClick={async () => {
                     setActionBusy('issue');
                     try {
