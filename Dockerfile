@@ -15,7 +15,7 @@ RUN npm run build
 FROM --platform=$BUILDPLATFORM rust:1.94.0-bookworm AS rust-builder
 ARG BUILDARCH
 ARG TARGETARCH
-ARG CARGO_BUILD_JOBS=""
+ARG CARGO_BUILD_JOBS
 ARG GIT_COMMIT=unknown
 ENV GIT_COMMIT=${GIT_COMMIT}
 WORKDIR /build
@@ -24,6 +24,7 @@ COPY migrations ./migrations
 COPY src ./src
 COPY --from=web-builder /web/dist ./web/dist
 RUN set -eux; \
+    if [ -z "${CARGO_BUILD_JOBS:-}" ]; then unset CARGO_BUILD_JOBS; fi; \
     jobs_arg="${CARGO_BUILD_JOBS:+-j${CARGO_BUILD_JOBS}}"; \
     case "${TARGETARCH:-}" in \
       arm64) \
