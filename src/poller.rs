@@ -104,7 +104,7 @@ async fn poll_one_node_inner(
     prev: Option<(Option<DateTime<Utc>>, Option<Value>)>,
     record_history: bool,
 ) {
-    match state.agent.metrics(host, port, cert_sha256).await {
+    match state.agent_client().metrics(host, port, cert_sha256).await {
         Ok(metrics) => {
             let status = if metrics.raddy_healthy {
                 "online"

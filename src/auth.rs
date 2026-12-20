@@ -15,7 +15,7 @@ use axum::{
     body::Body,
     extract::{FromRequestParts, OptionalFromRequestParts},
     http::{
-        Method, Request, StatusCode, Uri,
+        HeaderMap, Method, Request, StatusCode, Uri,
         header::{AUTHORIZATION, HOST, ORIGIN, REFERER},
         request::Parts,
     },
@@ -123,58 +123,309 @@ pub fn validate_jwt_secret(secret: &str) -> Result<String> {
     Ok(trimmed.to_owned())
 }
 
-/// Sliding-window per-IP login rate limiter.
+/// IPv4 or IPv6 CIDR network used for trusted reverse-proxy matching (`PANEL_TRUSTED_PROXIES`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IpCidr {
+    V4 { net: u32, mask: u32 },
+    V6 { net: u128, mask: u128 },
+}
+
+pub fn canonical_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        IpAddr::V4(_) => ip,
+    }
+}
+
+fn parse_ip_token(raw: &str) -> Option<IpAddr> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    unbracketed.parse::<IpAddr>().ok().map(canonical_ip)
+}
+
+impl IpCidr {
+    pub fn parse(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            bail!("empty IP/CIDR entry");
+        }
+        if let Some((addr_part, prefix_part)) = trimmed.split_once('/') {
+            let ip = parse_ip_token(addr_part)
+                .with_context(|| format!("invalid IP address in CIDR {trimmed:?}"))?;
+            let prefix: u8 = prefix_part
+                .trim()
+                .parse()
+                .with_context(|| format!("invalid prefix length in CIDR {trimmed:?}"))?;
+            match ip {
+                IpAddr::V4(v4) => {
+                    if prefix > 32 {
+                        bail!("IPv4 CIDR prefix out of range (0..=32) in {trimmed:?}");
+                    }
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u32::MAX << (32 - prefix)
+                    };
+                    Ok(Self::V4 {
+                        net: u32::from(v4) & mask,
+                        mask,
+                    })
+                }
+                IpAddr::V6(v6) => {
+                    if prefix > 128 {
+                        bail!("IPv6 CIDR prefix out of range (0..=128) in {trimmed:?}");
+                    }
+                    let mask = if prefix == 0 {
+                        0
+                    } else {
+                        u128::MAX << (128 - prefix)
+                    };
+                    Ok(Self::V6 {
+                        net: u128::from(v6) & mask,
+                        mask,
+                    })
+                }
+            }
+        } else {
+            let ip = parse_ip_token(trimmed).with_context(|| format!("invalid IP {trimmed:?}"))?;
+            match ip {
+                IpAddr::V4(v4) => Ok(Self::V4 {
+                    net: u32::from(v4),
+                    mask: u32::MAX,
+                }),
+                IpAddr::V6(v6) => Ok(Self::V6 {
+                    net: u128::from(v6),
+                    mask: u128::MAX,
+                }),
+            }
+        }
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        match (self, canonical_ip(ip)) {
+            (Self::V4 { net, mask }, IpAddr::V4(v4)) => (u32::from(v4) & mask) == *net,
+            (Self::V6 { net, mask }, IpAddr::V6(v6)) => (u128::from(v6) & mask) == *net,
+            _ => false,
+        }
+    }
+}
+
+pub fn parse_trusted_proxies(entries: &[String]) -> Result<Vec<IpCidr>> {
+    let mut out = Vec::new();
+    for entry in entries {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        out.push(IpCidr::parse(trimmed)?);
+    }
+    Ok(out)
+}
+
+/// Resolves the effective client IP address for rate limiting and audit logging.
+///
+/// `X-Forwarded-For` (right-to-left untrusted hop selection) and `X-Real-IP` are consulted
+/// **only** when the direct TCP `peer_ip` matches `trusted_proxies`. Direct connections from
+/// untrusted peers cannot spoof forwarded headers.
+pub fn extract_client_ip(peer_ip: IpAddr, headers: &HeaderMap, trusted: &[IpCidr]) -> IpAddr {
+    let peer = canonical_ip(peer_ip);
+    let is_trusted = |ip: IpAddr| trusted.iter().any(|cidr| cidr.contains(ip));
+    if trusted.is_empty() || !is_trusted(peer) {
+        return peer;
+    }
+
+    let mut xff_tokens: Vec<&str> = Vec::new();
+    for val in headers.get_all("x-forwarded-for") {
+        if let Ok(s) = val.to_str() {
+            for part in s.split(',') {
+                let t = part.trim();
+                if !t.is_empty() {
+                    xff_tokens.push(t);
+                }
+            }
+        }
+    }
+
+    if !xff_tokens.is_empty() {
+        let mut fallback_trusted: Option<IpAddr> = None;
+        for raw_hop in xff_tokens.iter().rev() {
+            let Some(hop_ip) = parse_ip_token(raw_hop) else {
+                break;
+            };
+            if !is_trusted(hop_ip) {
+                return hop_ip;
+            }
+            fallback_trusted = Some(hop_ip);
+        }
+        if let Some(ip) = fallback_trusted {
+            return ip;
+        }
+    }
+
+    if let Some(real_ip) = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_ip_token)
+    {
+        return real_ip;
+    }
+
+    peer
+}
+
+#[derive(Default)]
+struct RateLimitState {
+    by_ip_user: HashMap<(IpAddr, String), VecDeque<Instant>>,
+    by_ip: HashMap<IpAddr, VecDeque<Instant>>,
+}
+
+/// Sliding-window failed-login rate limiter keyed by `(client_ip, username)` with an aggregate
+/// per-IP spray ceiling (`5 * max_per_min`).
+///
+/// `reserve` checks and tentatively claims a slot before PostgreSQL / Argon2id work begins so
+/// concurrent brute-force floods are shed in O(1); `release_on_success` refunds the slot whenever
+/// credentials verify, ensuring valid logins never lock out legitimate administrators.
 pub struct LoginRateLimiter {
     max_per_min: u32,
-    buckets: Mutex<HashMap<IpAddr, VecDeque<Instant>>>,
+    state: Mutex<RateLimitState>,
 }
 
 impl LoginRateLimiter {
     pub fn new(max_per_min: u32) -> Self {
         Self {
             max_per_min,
-            buckets: Mutex::new(HashMap::new()),
+            state: Mutex::new(RateLimitState::default()),
         }
     }
 
-    /// Checks whether `ip` is within its per-minute allowance and records the attempt.
-    /// Returns `Err(retry_after_secs)` when the limit is exceeded.
-    pub fn check_and_record(&self, ip: IpAddr) -> std::result::Result<(), u64> {
+    fn normalize_username(username: &str) -> String {
+        username
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .take(64)
+            .collect()
+    }
+
+    fn prune_queue(q: &mut VecDeque<Instant>, now: Instant, window: std::time::Duration) {
+        while q
+            .front()
+            .is_some_and(|&ts| now.duration_since(ts) >= window)
+        {
+            q.pop_front();
+        }
+    }
+
+    /// Tentatively reserves a failure slot for `(ip, username)`.
+    /// Call `release_on_success` if the login succeeds so only failed logins accumulate penalties.
+    pub fn reserve(&self, ip: IpAddr, username: &str) -> std::result::Result<(), u64> {
         if self.max_per_min == 0 {
             return Ok(());
         }
+        let ip = canonical_ip(ip);
+        let norm_user = Self::normalize_username(username);
         let now = Instant::now();
         let window = std::time::Duration::from_secs(60);
-        let mut map = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let user_limit = self.max_per_min as usize;
+        let ip_limit = user_limit.saturating_mul(5);
 
-        // Prevent unbounded memory growth under distributed IP sprays.
-        if map.len() > 1024 {
-            map.retain(|_, q| {
-                while q
-                    .front()
-                    .is_some_and(|&ts| now.duration_since(ts) >= window)
-                {
-                    q.pop_front();
-                }
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+
+        if guard.by_ip_user.len() > 2048 {
+            guard.by_ip_user.retain(|_, q| {
+                Self::prune_queue(q, now, window);
+                !q.is_empty()
+            });
+        }
+        if guard.by_ip.len() > 1024 {
+            guard.by_ip.retain(|_, q| {
+                Self::prune_queue(q, now, window);
                 !q.is_empty()
             });
         }
 
-        let entry = map.entry(ip).or_default();
-        while entry
-            .front()
-            .is_some_and(|&ts| now.duration_since(ts) >= window)
-        {
-            entry.pop_front();
-        }
-        if entry.len() >= self.max_per_min as usize {
-            let oldest = entry.front().copied().unwrap_or(now);
-            let elapsed = now.duration_since(oldest);
-            let retry_after = window.saturating_sub(elapsed).as_secs().max(1);
+        let user_retry = {
+            let uq = guard.by_ip_user.entry((ip, norm_user.clone())).or_default();
+            Self::prune_queue(uq, now, window);
+            if uq.len() >= user_limit {
+                let oldest = uq.front().copied().unwrap_or(now);
+                Some(
+                    window
+                        .saturating_sub(now.duration_since(oldest))
+                        .as_secs()
+                        .max(1),
+                )
+            } else {
+                None
+            }
+        };
+        if let Some(retry_after) = user_retry {
             return Err(retry_after);
         }
-        entry.push_back(now);
+
+        let ip_retry = {
+            let iq = guard.by_ip.entry(ip).or_default();
+            Self::prune_queue(iq, now, window);
+            if iq.len() >= ip_limit {
+                let oldest = iq.front().copied().unwrap_or(now);
+                Some(
+                    window
+                        .saturating_sub(now.duration_since(oldest))
+                        .as_secs()
+                        .max(1),
+                )
+            } else {
+                None
+            }
+        };
+        if let Some(retry_after) = ip_retry {
+            return Err(retry_after);
+        }
+
+        guard
+            .by_ip_user
+            .entry((ip, norm_user))
+            .or_default()
+            .push_back(now);
+        guard.by_ip.entry(ip).or_default().push_back(now);
         Ok(())
+    }
+
+    /// Refunds a tentatively reserved slot after a successful login (or transient DB error).
+    pub fn release_on_success(&self, ip: IpAddr, username: &str) {
+        if self.max_per_min == 0 {
+            return;
+        }
+        let ip = canonical_ip(ip);
+        let norm_user = Self::normalize_username(username);
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (ip, norm_user);
+        if let Some(uq) = guard.by_ip_user.get_mut(&key) {
+            uq.pop_back();
+            if uq.is_empty() {
+                guard.by_ip_user.remove(&key);
+            }
+        }
+        if let Some(iq) = guard.by_ip.get_mut(&ip) {
+            iq.pop_back();
+            if iq.is_empty() {
+                guard.by_ip.remove(&ip);
+            }
+        }
+    }
+
+    /// Backwards-compatible per-IP failure check+record helper.
+    pub fn check_and_record(&self, ip: IpAddr) -> std::result::Result<(), u64> {
+        self.reserve(ip, "")
     }
 }
 
@@ -413,6 +664,9 @@ pub fn origin_matches_host(origin_or_referer: &str, host_header: &str) -> bool {
 
 /// Middleware enforcing same-origin `Origin`/`Referer` verification on cookie-authenticated
 /// state-changing requests (`POST`, `PUT`, `PATCH`, `DELETE`) when `Authorization: Bearer` is absent.
+///
+/// Supports both HTTP/1.1 (`Host` header) and HTTP/2 (`:authority` pseudo-header in `req.uri()`),
+/// and rejects cookie-authenticated mutations that omit both `Origin` and `Referer`.
 pub async fn csrf_origin_guard(req: Request<Body>, next: Next) -> Response {
     let is_mutation = matches!(
         *req.method(),
@@ -426,25 +680,47 @@ pub async fn csrf_origin_guard(req: Request<Body>, next: Next) -> Response {
             .is_some_and(|s| s.starts_with("Bearer "));
 
         if !has_bearer {
-            let source = req
+            let host_hdr = req
                 .headers()
-                .get(ORIGIN)
-                .or_else(|| req.headers().get(REFERER))
-                .and_then(|v| v.to_str().ok());
+                .get(HOST)
+                .and_then(|v| v.to_str().ok())
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| req.uri().authority().map(|a| a.as_str()))
+                .unwrap_or("");
 
-            if let Some(source_val) = source {
-                let host_hdr = req
-                    .headers()
-                    .get(HOST)
-                    .and_then(|v| v.to_str().ok())
-                    .unwrap_or("");
-                if !origin_matches_host(source_val, host_hdr) {
+            if let Some(origin_raw) = req.headers().get(ORIGIN) {
+                let valid = origin_raw
+                    .to_str()
+                    .is_ok_and(|origin_val| origin_matches_host(origin_val, host_hdr));
+                if !valid {
                     return (
                         StatusCode::FORBIDDEN,
                         Json(json!({ "error": "cross-origin request rejected" })),
                     )
                         .into_response();
                 }
+            } else if let Some(referer_raw) = req.headers().get(REFERER) {
+                let valid = referer_raw
+                    .to_str()
+                    .is_ok_and(|referer_val| origin_matches_host(referer_val, host_hdr));
+                if !valid {
+                    return (
+                        StatusCode::FORBIDDEN,
+                        Json(json!({ "error": "cross-origin request rejected" })),
+                    )
+                        .into_response();
+                }
+            } else if CookieJar::from_headers(req.headers())
+                .get(SESSION_COOKIE)
+                .is_some()
+            {
+                return (
+                    StatusCode::FORBIDDEN,
+                    Json(json!({
+                        "error": "missing Origin or Referer header on cookie-authenticated request"
+                    })),
+                )
+                    .into_response();
             }
         }
     }

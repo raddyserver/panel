@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   FileText,
+  GripVertical,
   Loader2,
   Lock,
   Maximize2,
@@ -15,6 +16,7 @@ import {
 } from 'lucide-react';
 import { api, formatBytes, type ManagedFileRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
+import { useSortableList } from '../components/useSortableList';
 import {
   DirtyBadge,
   EmptyState,
@@ -28,13 +30,22 @@ import {
   type ConfirmOptions,
 } from '../components/ui';
 import { useI18n } from '../i18n';
+import { inferManagedFileKind } from '../templateFormat';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const FILE_KINDS: ReadonlyArray<ManagedFileRow['kind']> = [
+  'snippet',
+  'cidr_list',
+  'waf_rules',
+  'tls_cert',
+  'tls_key',
+];
 
 export function FilesPage({
   files,
   externalOpenFileId,
   onClearExternalFile,
+  onReorderFiles,
   onRefresh,
   onConfirm,
   notify,
@@ -42,6 +53,7 @@ export function FilesPage({
   files: ManagedFileRow[];
   externalOpenFileId: string | null;
   onClearExternalFile: () => void;
+  onReorderFiles: (ids: string[]) => Promise<void>;
   onRefresh: () => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
@@ -51,6 +63,7 @@ export function FilesPage({
   const [creating, setCreating] = useState(false);
 
   const [relPath, setRelPath] = useState('');
+  const [kind, setKind] = useState<ManagedFileRow['kind']>('snippet');
   const [content, setContent] = useState('');
   const [isSecret, setIsSecret] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -58,6 +71,7 @@ export function FilesPage({
   const [copiedPath, setCopiedPath] = useState(false);
   const [draggingOver, setDraggingOver] = useState(false);
 
+  const kindTouchedRef = useRef(false);
   const dragDepthRef = useRef(0);
   const pathInputRef = useRef<HTMLInputElement | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -86,13 +100,17 @@ export function FilesPage({
     if (creating) return;
     if (!activeFile) {
       setRelPath('');
+      setKind('snippet');
       setContent('');
       setIsSecret(false);
+      kindTouchedRef.current = false;
       return;
     }
     setRelPath(activeFile.rel_path);
+    setKind(activeFile.kind);
     setContent(activeFile.is_secret ? '' : activeFile.content);
     setIsSecret(activeFile.is_secret);
+    kindTouchedRef.current = true;
   }, [activeFile, creating]);
 
   // Support external navigation from Command Palette (⌘K)
@@ -122,12 +140,15 @@ export function FilesPage({
     }
     if (!activeFile) return false;
     if (relPath.trim().replace(/^\/+/, '') !== activeFile.rel_path) return true;
+    if (kind !== activeFile.kind) return true;
     if (isSecret !== activeFile.is_secret) return true;
     if (activeFile.is_secret) return content.length > 0;
     return content !== activeFile.content;
-  }, [creating, activeFile, relPath, isSecret, content]);
+  }, [creating, activeFile, relPath, kind, isSecret, content]);
 
   const cleanRelPath = relPath.trim().replace(/^\/+/, '');
+  const isSecretDowngradeWithoutContent =
+    !creating && Boolean(activeFile?.is_secret) && !isSecret && content.trim().length === 0;
   const contentBytes = useMemo(() => new Blob([content]).size, [content]);
   const contentLines = useMemo(() => (content ? content.split('\n').length : 0), [content]);
 
@@ -147,13 +168,20 @@ export function FilesPage({
     });
   };
 
-  const startCreate = (prefill?: { relPath: string; content: string; isSecret: boolean }) => {
+  const startCreate = (prefill?: {
+    relPath: string;
+    kind?: ManagedFileRow['kind'];
+    content: string;
+    isSecret: boolean;
+  }) => {
     const run = () => {
       setCreating(true);
       setSelectedId(null);
       setRelPath(prefill?.relPath ?? '');
+      setKind(prefill?.kind ?? 'snippet');
       setContent(prefill?.content ?? '');
       setIsSecret(prefill?.isSecret ?? false);
+      kindTouchedRef.current = Boolean(prefill?.kind);
       if (focusTimerRef.current !== null) window.clearTimeout(focusTimerRef.current);
       focusTimerRef.current = window.setTimeout(() => {
         focusTimerRef.current = null;
@@ -183,15 +211,18 @@ export function FilesPage({
       return;
     }
     const text = new TextDecoder('utf-8').decode(buf);
-    const looksSecret = file.name.toLowerCase().endsWith('.key');
+    const inferredKind = inferManagedFileKind(file.name, text);
+    const looksSecret = inferredKind === 'tls_key';
 
     if (replaceCurrent && (activeFile || creating)) {
       if (!relPath.trim()) setRelPath(file.name);
+      if (creating && !kindTouchedRef.current) setKind(inferredKind);
       setContent(text);
       return;
     }
     startCreate({
       relPath: file.name,
+      kind: inferredKind,
       content: text,
       isSecret: looksSecret,
     });
@@ -201,6 +232,10 @@ export function FilesPage({
     if (!cleanRelPath) {
       notify('err', t('files.pathRequiredErr'));
       pathInputRef.current?.focus();
+      return;
+    }
+    if (isSecretDowngradeWithoutContent) {
+      notify('err', t('files.secretDowngradeWarn'));
       return;
     }
     const isEditingExistingSecret = !creating && Boolean(activeFile?.is_secret);
@@ -219,7 +254,7 @@ export function FilesPage({
               ? activeFile.name
               : cleanRelPath,
         rel_path: cleanRelPath,
-        kind: activeFile?.kind ?? 'snippet',
+        kind,
         is_secret: isSecret,
       };
       if (creating || !activeFile || hasNewContent) {
@@ -240,7 +275,18 @@ export function FilesPage({
     } finally {
       setBusy(false);
     }
-  }, [activeFile, cleanRelPath, content, creating, isSecret, notify, onRefresh, t]);
+  }, [
+    activeFile,
+    cleanRelPath,
+    content,
+    creating,
+    isSecret,
+    isSecretDowngradeWithoutContent,
+    kind,
+    notify,
+    onRefresh,
+    t,
+  ]);
 
   // ⌘S / Ctrl+S shortcut
   useEffect(() => {
@@ -376,6 +422,7 @@ export function FilesPage({
               draftPath={cleanRelPath}
               isDirty={isDirty}
               onSelect={selectFile}
+              onReorder={(ids) => void onReorderFiles(ids)}
             />
           )}
 
@@ -398,7 +445,15 @@ export function FilesPage({
                   <input
                     ref={pathInputRef}
                     value={relPath}
-                    onChange={(e) => setRelPath(e.target.value)}
+                    onChange={(e) => {
+                      const nextPath = e.target.value;
+                      setRelPath(nextPath);
+                      if (creating && !kindTouchedRef.current) {
+                        const detected = inferManagedFileKind(nextPath, content);
+                        setKind(detected);
+                        if (detected === 'tls_key') setIsSecret(true);
+                      }
+                    }}
                     placeholder="cloudflare-ips.txt"
                     spellCheck={false}
                     autoCorrect="off"
@@ -413,6 +468,25 @@ export function FilesPage({
 
               {/* Quiet Actions */}
               <div className="flex shrink-0 items-center gap-1.5">
+                <select
+                  aria-label={t('files.typeLabel')}
+                  title={t('files.typeLabel')}
+                  value={kind}
+                  onChange={(e) => {
+                    const nextKind = e.target.value as ManagedFileRow['kind'];
+                    kindTouchedRef.current = true;
+                    setKind(nextKind);
+                    if (creating && nextKind === 'tls_key') setIsSecret(true);
+                  }}
+                  className="h-8 rounded-xl border border-white/[0.06] bg-[#11141b] px-2.5 text-xs font-medium text-[#d8dce6] transition-colors hover:border-white/[0.12] focus:border-indigo-400/45 focus:outline-none"
+                >
+                  {FILE_KINDS.map((k) => (
+                    <option key={k} value={k} className="bg-[#161922] text-[#f3f4f6]">
+                      {t(`files.kind.${k}`)}
+                    </option>
+                  ))}
+                </select>
+
                 <button
                   type="button"
                   onClick={() => setIsSecret((v) => !v)}
@@ -466,7 +540,7 @@ export function FilesPage({
 
                 <button
                   type="button"
-                  disabled={busy || !isDirty || !cleanRelPath}
+                  disabled={busy || !isDirty || !cleanRelPath || isSecretDowngradeWithoutContent}
                   onClick={() => void handleSave()}
                   className={`${btnPrimaryCls} !h-8 !px-3.5`}
                 >
@@ -480,21 +554,39 @@ export function FilesPage({
               </div>
             </div>
 
-            {/* Quiet notice when viewing a masked secret file */}
-            {!creating && activeFile?.is_secret && !content && (
-              <div className="flex items-center justify-between gap-3 border-b border-amber-400/15 bg-amber-500/[0.06] px-5 py-2 text-[11.5px] text-amber-200/85">
+            {/* Quiet notice when viewing a masked secret file or attempting a 0600 -> 0644 downgrade */}
+            {!creating && activeFile?.is_secret && !isSecret && !content.trim() ? (
+              <div className="flex items-center justify-between gap-3 border-b border-rose-400/25 bg-rose-500/[0.08] px-5 py-2 text-[11.5px] text-rose-200">
                 <span className="flex items-center gap-2">
-                  <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
-                  <span>{t('files.secretHiddenNotice')}</span>
+                  <Lock className="h-3.5 w-3.5 shrink-0 text-rose-300" />
+                  <span>{t('files.secretDowngradeWarn')}</span>
                 </span>
               </div>
+            ) : (
+              !creating &&
+              activeFile?.is_secret &&
+              !content && (
+                <div className="flex items-center justify-between gap-3 border-b border-amber-400/15 bg-amber-500/[0.06] px-5 py-2 text-[11.5px] text-amber-200/85">
+                  <span className="flex items-center gap-2">
+                    <Lock className="h-3.5 w-3.5 shrink-0 text-amber-300/80" />
+                    <span>{t('files.secretHiddenNotice')}</span>
+                  </span>
+                </div>
+              )
             )}
 
             {/* Seamless Full-Height Code Editor */}
             <div className="min-h-0 flex-1 bg-[#11141b]">
               <CodeEditor
                 value={content}
-                onChange={setContent}
+                onChange={(next) => {
+                  setContent(next);
+                  if (creating && !kindTouchedRef.current) {
+                    const detected = inferManagedFileKind(relPath, next);
+                    setKind(detected);
+                    if (detected === 'tls_key') setIsSecret(true);
+                  }
+                }}
                 format={editorFormat}
                 height="100%"
               />
@@ -579,6 +671,7 @@ function FileListSidebar({
   draftPath,
   isDirty,
   onSelect,
+  onReorder,
 }: {
   files: ManagedFileRow[];
   activeFileId: string | null;
@@ -586,6 +679,7 @@ function FileListSidebar({
   draftPath: string;
   isDirty: boolean;
   onSelect: (id: string) => void;
+  onReorder: (ids: string[]) => void;
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -593,6 +687,7 @@ function FileListSidebar({
   const [fadeTop, setFadeTop] = useState(false);
   const [fadeBottom, setFadeBottom] = useState(false);
 
+  const canReorder = !creating && query.trim().length === 0 && files.length > 1;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return files;
@@ -600,6 +695,13 @@ function FileListSidebar({
       (f) => f.rel_path.toLowerCase().includes(q) || f.name.toLowerCase().includes(q),
     );
   }, [files, query]);
+
+  const { displayItems, draggingId, dragOffsetY, registerRow, getRowHandlers } = useSortableList({
+    items: filtered,
+    enabled: canReorder,
+    scrollRef,
+    onCommit: onReorder,
+  });
 
   const updateFades = useCallback(() => {
     const el = scrollRef.current;
@@ -633,7 +735,7 @@ function FileListSidebar({
         <div
           ref={scrollRef}
           onScroll={updateFades}
-          className="h-full space-y-1 overflow-y-auto overscroll-contain pr-1 pb-4"
+          className="relative h-full space-y-1 overflow-y-auto overscroll-contain pr-1 pb-4"
         >
           {creating && (
             <div className="flex h-10 w-full items-center gap-2.5 rounded-xl border border-indigo-400/35 bg-[#171a21] px-2.5 text-left text-white">
@@ -645,18 +747,28 @@ function FileListSidebar({
             </div>
           )}
 
-          {filtered.map((f) => {
+          {displayItems.map((f, index) => {
             const active = !creating && f.id === activeFileId;
+            const isDragging = draggingId === f.id;
+            const handlers = getRowHandlers(f.id, index, () => onSelect(f.id));
             return (
               <button
                 key={f.id}
+                ref={registerRow(f.id)}
                 type="button"
-                onClick={() => onSelect(f.id)}
-                className={`flex h-10 w-full items-center gap-2.5 rounded-xl border px-2.5 text-left transition-all ${
-                  active
-                    ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm'
-                    : 'border-transparent bg-transparent text-[#a8afbf] hover:bg-white/[0.035] hover:text-white'
-                }`}
+                {...handlers}
+                style={
+                  isDragging
+                    ? { transform: `translateY(${dragOffsetY}px)` }
+                    : undefined
+                }
+                className={`group flex h-10 w-full select-none items-center gap-2.5 rounded-xl border px-2.5 text-left ${
+                  isDragging
+                    ? 'relative z-20 cursor-grabbing border-indigo-400/50 bg-[#1c202b] text-white shadow-[0_10px_28px_rgba(0,0,0,0.5)]'
+                    : active
+                      ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm transition-colors'
+                      : 'border-transparent bg-transparent text-[#a8afbf] transition-colors hover:bg-white/[0.035] hover:text-white'
+                } ${canReorder ? 'touch-none' : ''}`}
               >
                 {f.is_secret ? (
                   <Lock
@@ -676,6 +788,16 @@ function FileListSidebar({
                 </span>
                 {active && isDirty && (
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
+                )}
+                {canReorder && (
+                  <GripVertical
+                    aria-hidden="true"
+                    className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
+                      isDragging
+                        ? 'text-indigo-300 opacity-100'
+                        : 'text-[#52586a] opacity-0 group-hover:opacity-80'
+                    }`}
+                  />
                 )}
               </button>
             );

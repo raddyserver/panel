@@ -18,6 +18,37 @@ use serde_json::Value;
 
 use crate::pki::{PanelPki, cert_der_sha256};
 
+/// Hard upper bound (4 MiB) on any HTTP response body read from a `raddy-agent` node
+/// so a compromised or malfunctioning node cannot exhaust panel memory.
+pub const MAX_AGENT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+pub(crate) async fn read_bounded_bytes(
+    mut resp: reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>> {
+    if let Some(len) = resp.content_length()
+        && len > limit as u64
+    {
+        bail!("agent response Content-Length ({len} bytes) exceeds {limit}-byte limit");
+    }
+    let initial_cap = resp
+        .content_length()
+        .map(|l| (l as usize).min(limit))
+        .unwrap_or(4096);
+    let mut buf = Vec::with_capacity(initial_cap);
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .context("failed to read agent response body chunk")?
+    {
+        if buf.len().saturating_add(chunk.len()) > limit {
+            bail!("agent response body exceeds {limit}-byte limit");
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
 #[allow(deprecated)]
 pub fn ring_provider() -> rustls::crypto::CryptoProvider {
     rustls::crypto::ring::default_provider()
@@ -286,8 +317,10 @@ impl AgentClient {
             .get(&url)
             .send()
             .await
-            .with_context(|| format!("mTLS request to {url} failed"))?;
-        Ok(resp.error_for_status()?.json().await?)
+            .with_context(|| format!("mTLS request to {url} failed"))?
+            .error_for_status()?;
+        let bytes = read_bounded_bytes(resp, MAX_AGENT_RESPONSE_BYTES).await?;
+        serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON from {url}"))
     }
 
     pub async fn metrics(
@@ -302,8 +335,10 @@ impl AgentClient {
             .get(&url)
             .send()
             .await
-            .with_context(|| format!("mTLS metrics request to {url} failed"))?;
-        Ok(resp.error_for_status()?.json().await?)
+            .with_context(|| format!("mTLS metrics request to {url} failed"))?
+            .error_for_status()?;
+        let bytes = read_bounded_bytes(resp, MAX_AGENT_RESPONSE_BYTES).await?;
+        serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON from {url}"))
     }
 
     pub async fn live_config(
@@ -318,8 +353,10 @@ impl AgentClient {
             .get(&url)
             .send()
             .await
-            .with_context(|| format!("mTLS config read from {url} failed"))?;
-        Ok(resp.error_for_status()?.json().await?)
+            .with_context(|| format!("mTLS config read from {url} failed"))?
+            .error_for_status()?;
+        let bytes = read_bounded_bytes(resp, MAX_AGENT_RESPONSE_BYTES).await?;
+        serde_json::from_slice(&bytes).with_context(|| format!("invalid JSON from {url}"))
     }
 
     pub async fn deploy(
@@ -338,17 +375,17 @@ impl AgentClient {
             .await
             .with_context(|| format!("mTLS deploy to {url} failed"))?;
         let status = resp.status();
-        let body = resp
-            .text()
+        let bytes = read_bounded_bytes(resp, MAX_AGENT_RESPONSE_BYTES)
             .await
             .context("failed to read agent deploy response body")?;
         if !status.is_success() {
-            if let Ok(parsed) = serde_json::from_str::<AgentDeployResponse>(&body) {
+            if let Ok(parsed) = serde_json::from_slice::<AgentDeployResponse>(&bytes) {
                 return Ok(parsed);
             }
+            let body = String::from_utf8_lossy(&bytes);
             bail!("agent deploy returned HTTP {status}: {}", body.trim());
         }
-        serde_json::from_str(&body)
+        serde_json::from_slice(&bytes)
             .with_context(|| format!("invalid JSON from agent deploy (HTTP {status})"))
     }
 
@@ -366,17 +403,17 @@ impl AgentClient {
             .await
             .with_context(|| format!("mTLS reload to {url} failed"))?;
         let status = resp.status();
-        let body = resp
-            .text()
+        let bytes = read_bounded_bytes(resp, MAX_AGENT_RESPONSE_BYTES)
             .await
             .context("failed to read agent reload response body")?;
         if !status.is_success() {
-            if let Ok(parsed) = serde_json::from_str::<AgentReloadResponse>(&body) {
+            if let Ok(parsed) = serde_json::from_slice::<AgentReloadResponse>(&bytes) {
                 return Ok(parsed);
             }
+            let body = String::from_utf8_lossy(&bytes);
             bail!("agent reload returned HTTP {status}: {}", body.trim());
         }
-        serde_json::from_str(&body)
+        serde_json::from_slice(&bytes)
             .with_context(|| format!("invalid JSON from agent reload (HTTP {status})"))
     }
 }

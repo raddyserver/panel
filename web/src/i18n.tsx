@@ -529,6 +529,36 @@ const ru = {
   'certs.colDomains': 'Домены',
   'certs.addDomainPlaceholder': 'Добавить домен...',
   'certs.noProviderOption': 'Не выбран',
+  'files.secretDowngradeWarn':
+    'Для снятия защиты секрета (0600 → 0644) введите новое содержимое файла — сохранённый секрет никогда не расшифровывается в открытый текст.',
+  'home.degradedCount': '{count} с проблемой',
+  'home.offlineAndDegraded': '{offline} офлайн · {degraded} с проблемой',
+  'nodes.driftedBadge': 'Отличается',
+  'nodes.syncDrifted': 'Синхронизировать ({count})',
+  'nodes.syncDriftedConfirmTitle': 'Синхронизировать {count} нод с отличиями?',
+  'nodes.syncDriftedConfirmDesc':
+    'Актуальный конфиг и прикреплённые файлы будут проверены (raddy validate) и применены на всех отличающихся нодах.',
+  'nodes.syncDriftedDone': 'Синхронизировано {synced} из {total} нод',
+  'createNode.agentDegraded': 'Агент подключён (Raddy ещё запускается или недоступен)',
+  'createNode.tabCompose': 'Docker Compose',
+  'createNode.tabEnv': 'agent.env',
+  'createNode.tabSystemd': 'systemd (Linux)',
+  'createNode.envLabel': 'agent.env (показывается один раз)',
+  'createNode.envCopied': 'Скопирован agent.env',
+  'createNode.systemdLabel': 'Установка systemd (показывается один раз)',
+  'createNode.systemdCopied': 'Скопированы команды systemd',
+  'createNode.systemdHint':
+    'Службы raddy и raddy-agent работают от непривилегированного пользователя raddy; агент автоматически находит /run/raddy/metrics.sock или /etc/raddy/metrics.sock.',
+  'editNode.hostChangedCertNotice':
+    'Адрес хоста изменён — автоматически выпущен новый mTLS-ключ NODE_CERT под новый SAN. Обновите ключ на сервере.',
+  'editNode.diffPreviewBtn': 'Сравнить (Diff)',
+  'editNode.hideDiffBtn': 'Скрыть Diff',
+  'editNode.diffTitle': 'Изменения перед деплоем',
+  'editNode.diffNoChanges': 'Желаемый конфиг совпадает с базовым на ноде',
+  'editNode.diffSourceLive': 'база: файл на ноде',
+  'editNode.diffSourceRev': 'база: последняя ревизия',
+  'editNode.diffSourceNone': 'первый деплой',
+  'editNode.diffFilesChanged': 'Изменены прикреплённые файлы ({count})',
 } as const;
 
 export type TranslationKey = keyof typeof ru;
@@ -1058,6 +1088,36 @@ const en: Record<TranslationKey, string> = {
   'certs.colDomains': 'Domains',
   'certs.addDomainPlaceholder': 'Add domain...',
   'certs.noProviderOption': 'None',
+  'files.secretDowngradeWarn':
+    'To disable write-only secret protection (0600 → 0644), enter new replacement content — stored secrets are never decrypted back to plaintext.',
+  'home.degradedCount': '{count} degraded',
+  'home.offlineAndDegraded': '{offline} offline · {degraded} degraded',
+  'nodes.driftedBadge': 'Drifted',
+  'nodes.syncDrifted': 'Sync drifted ({count})',
+  'nodes.syncDriftedConfirmTitle': 'Sync {count} drifted nodes?',
+  'nodes.syncDriftedConfirmDesc':
+    'Desired rendered configs and attached files will be validated (raddy validate) and deployed to every drifted node.',
+  'nodes.syncDriftedDone': 'Synced {synced} of {total} drifted nodes',
+  'createNode.agentDegraded': 'Agent connected (Raddy health pending or degraded)',
+  'createNode.tabCompose': 'Docker Compose',
+  'createNode.tabEnv': 'agent.env',
+  'createNode.tabSystemd': 'systemd (Linux)',
+  'createNode.envLabel': 'agent.env (shown once)',
+  'createNode.envCopied': 'Copied agent.env',
+  'createNode.systemdLabel': 'systemd setup (shown once)',
+  'createNode.systemdCopied': 'Copied systemd setup commands',
+  'createNode.systemdHint':
+    'Both raddy and raddy-agent run as the unprivileged raddy user; the agent auto-discovers /run/raddy/metrics.sock or /etc/raddy/metrics.sock.',
+  'editNode.hostChangedCertNotice':
+    'Host address changed — a new mTLS NODE_CERT was automatically issued for the new SAN. Update it on the server.',
+  'editNode.diffPreviewBtn': 'Diff preview',
+  'editNode.hideDiffBtn': 'Hide diff',
+  'editNode.diffTitle': 'Changes before deploy',
+  'editNode.diffNoChanges': 'Desired config matches the node baseline',
+  'editNode.diffSourceLive': 'vs live config on node',
+  'editNode.diffSourceRev': 'vs last deployed revision',
+  'editNode.diffSourceNone': 'initial deploy',
+  'editNode.diffFilesChanged': 'Attached files updated ({count})',
 };
 
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };

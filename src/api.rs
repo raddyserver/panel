@@ -3,6 +3,7 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
+    time::Duration,
 };
 
 use axum::{
@@ -10,10 +11,10 @@ use axum::{
     extract::{ConnectInfo, FromRequestParts, Path, Query, State},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, patch, post},
+    routing::{get, patch, post, put},
 };
 use axum_extra::extract::cookie::CookieJar;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -23,40 +24,41 @@ use crate::{
     agent_client::{AgentDeployRequest, AgentManagedFile},
     auth::{
         AnyAuthUser, AuthUser, SETUP_ADVISORY_LOCK_KEY, clear_session_cookie, dummy_password_hash,
-        hash_password_async, issue_jwt, session_cookie, verify_password_async,
+        extract_client_ip, hash_password_async, issue_jwt, session_cookie, verify_password_async,
     },
     crypto::{SecretCipher, mask_token},
     models::{
         AcmeProviderRow, AuditRow, CertificateRow, CertificateSummaryRow, CompleteSetupReq,
         CreateAcmeProviderReq, CreateCertificateReq, CreateNodeReq, CredentialsReq, ManagedFileRow,
-        MetricPointRow, NodeCertificateRow, NodeRow, RevisionRow, TemplateRow,
+        MetricPointRow, NodeCertificateRow, NodeRow, ReorderReq, RevisionRow, TemplateRow,
         UpdateAcmeProviderReq, UpdateCertificateReq, UpdateFileReq, UpdateNodeReq, UpsertFileReq,
         UpsertTemplateReq, ValidateTemplateReq, VerifyCloudflareTokenReq,
     },
     pki::{extract_cert_sans, generate_ephemeral_dummy_cert},
     poller::poll_one_node,
-    template::{render_config, sha256_str},
+    template::{
+        compute_line_diff, render_config_for_format, render_json_for_validation_preview, sha256_str,
+    },
 };
 
 const SECRET_MASK_PLACEHOLDER: &str = "•••••••• (secret — write-only)";
+pub const VALID_FILE_KINDS: &[&str] = &["snippet", "cidr_list", "waf_rules", "tls_cert", "tls_key"];
 
 struct ClientIp(IpAddr);
 
-impl<S> FromRequestParts<S> for ClientIp
-where
-    S: Send + Sync,
-{
+impl FromRequestParts<Arc<AppState>> for ClientIp {
     type Rejection = std::convert::Infallible;
 
     async fn from_request_parts(
         parts: &mut Parts,
-        _state: &S,
+        state: &Arc<AppState>,
     ) -> std::result::Result<Self, Self::Rejection> {
-        let ip = parts
+        let peer_ip = parts
             .extensions
             .get::<ConnectInfo<SocketAddr>>()
             .map(|ci| ci.0.ip())
             .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+        let ip = extract_client_ip(peer_ip, &parts.headers, &state.trusted_proxies);
         Ok(Self(ip))
     }
 }
@@ -113,21 +115,26 @@ type ApiResult<T> = Result<T, ApiError>;
 
 pub fn router(state: Arc<AppState>) -> Router {
     Router::new()
-        .route(
-            "/api/v1/healthz",
-            get(|| async { Json(json!({ "ok": true })) }),
-        )
+        .route("/api/v1/healthz", get(healthz))
+        .route("/api/v1/readyz", get(readyz))
         // Auth
         .route("/api/v1/auth/status", get(auth_status))
         .route("/api/v1/auth/setup", post(auth_setup))
         .route("/api/v1/auth/complete-setup", post(auth_complete_setup))
         .route("/api/v1/auth/login", post(auth_login))
         .route("/api/v1/auth/logout", post(auth_logout))
+        // PKI status & zero-downtime client certificate rotation
+        .route("/api/v1/pki/status", get(pki_status))
+        .route(
+            "/api/v1/pki/rotate-client-cert",
+            post(rotate_panel_client_cert),
+        )
         // Dashboard & Audit
         .route("/api/v1/dashboard", get(dashboard))
         .route("/api/v1/audit", get(list_audit))
         // Nodes
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
+        .route("/api/v1/nodes/sync-drifted", post(sync_drifted_nodes))
         .route(
             "/api/v1/nodes/{id}",
             get(get_node).patch(update_node).delete(delete_node),
@@ -136,6 +143,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/nodes/{id}/poll", post(poll_node_now))
         .route("/api/v1/nodes/{id}/metrics", get(node_metrics))
         .route("/api/v1/nodes/{id}/render", get(render_node_config))
+        .route("/api/v1/nodes/{id}/diff", get(diff_node_config))
         .route("/api/v1/nodes/{id}/live-config", get(fetch_live_config))
         .route("/api/v1/nodes/{id}/validate", post(validate_node_config))
         .route("/api/v1/nodes/{id}/deploy", post(deploy_node_config))
@@ -151,6 +159,7 @@ pub fn router(state: Arc<AppState>) -> Router {
             get(list_templates).post(create_template),
         )
         .route("/api/v1/templates/validate", post(validate_template_local))
+        .route("/api/v1/templates/reorder", put(reorder_templates))
         .route(
             "/api/v1/templates/{id}",
             get(get_template)
@@ -160,6 +169,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/templates/{id}/deploy", post(deploy_template_nodes))
         // Managed files
         .route("/api/v1/files", get(list_files).post(create_file))
+        .route("/api/v1/files/reorder", put(reorder_files))
         .route(
             "/api/v1/files/{id}",
             get(get_file).patch(update_file).delete(delete_file),
@@ -214,6 +224,83 @@ async fn record_audit(
 }
 
 // ---------------------------------------------------------------------------
+// Health, Readiness & PKI
+// ---------------------------------------------------------------------------
+
+async fn healthz() -> Json<Value> {
+    Json(json!({
+        "ok": true,
+        "version": env!("CARGO_PKG_VERSION"),
+        "git_commit": env!("RADDY_PANEL_GIT_COMMIT"),
+    }))
+}
+
+async fn readyz(State(state): State<Arc<AppState>>) -> Response {
+    let db_ok = tokio::time::timeout(
+        Duration::from_secs(3),
+        sqlx::query("SELECT 1").execute(&state.db),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok());
+
+    let pki_summary = state.pki_snapshot().status_summary();
+    let pki_ok = pki_summary.ok;
+    let ready = db_ok && pki_ok;
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+
+    (
+        status,
+        Json(json!({
+            "ok": ready,
+            "db": db_ok,
+            "pki": pki_ok,
+            "client_cert_remaining_secs": pki_summary.client_remaining_secs,
+            "version": env!("CARGO_PKG_VERSION"),
+            "git_commit": env!("RADDY_PANEL_GIT_COMMIT"),
+        })),
+    )
+        .into_response()
+}
+
+async fn pki_status(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
+    let summary = state.pki_snapshot().status_summary();
+    Ok(Json(serde_json::to_value(summary).unwrap_or_default()))
+}
+
+async fn rotate_panel_client_cert(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let current = state.pki_snapshot();
+    let rotated = current.rotate_client_cert(&state.db).await?;
+    let new_agent = crate::agent_client::AgentClient::from_pki(&rotated)?;
+    let summary = rotated.status_summary();
+    state.swap_pki_and_agent(rotated, new_agent);
+
+    record_audit(
+        &state,
+        &user.username,
+        "pki.rotate_client_cert",
+        "panel_pki",
+        "1",
+        json!({
+            "client_sha256": summary.client_sha256,
+            "client_not_after": summary.client_not_after,
+        }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": true,
+        "pki": summary,
+    })))
+}
+
+// ---------------------------------------------------------------------------
 // Auth
 // ---------------------------------------------------------------------------
 
@@ -230,6 +317,7 @@ async fn auth_status(
         "username": user.as_ref().map(|u| u.0.username.as_str()),
         "must_change_credentials": user.as_ref().is_some_and(|u| u.0.must_change_credentials),
         "panel_version": env!("CARGO_PKG_VERSION"),
+        "git_commit": env!("RADDY_PANEL_GIT_COMMIT"),
     })))
 }
 
@@ -309,11 +397,12 @@ async fn auth_login(
     jar: CookieJar,
     Json(req): Json<CredentialsReq>,
 ) -> Response {
-    if let Err(retry_after) = state.login_limiter.check_and_record(client_ip) {
+    let login_user_key = req.username.trim().to_owned();
+    if let Err(retry_after) = state.login_limiter.reserve(client_ip, &login_user_key) {
         return (
             StatusCode::TOO_MANY_REQUESTS,
             [(header::RETRY_AFTER, retry_after.to_string())],
-            Json(json!({ "error": "too many login attempts; please retry later" })),
+            Json(json!({ "error": "too many failed login attempts; please retry later" })),
         )
             .into_response();
     }
@@ -321,12 +410,17 @@ async fn auth_login(
     let row: Option<(Uuid, String, String, String, i64, bool)> = match sqlx::query_as(
         "SELECT id, username, password_hash, role, token_version, must_change_credentials FROM admins WHERE username = $1",
     )
-    .bind(req.username.trim())
+    .bind(&login_user_key)
     .fetch_optional(&state.db)
     .await
     {
         Ok(row) => row,
-        Err(err) => return ApiError::from(err).into_response(),
+        Err(err) => {
+            state
+                .login_limiter
+                .release_on_success(client_ip, &login_user_key);
+            return ApiError::from(err).into_response();
+        }
     };
 
     // Always run Argon2id verification (against a precomputed dummy hash when user is absent)
@@ -349,6 +443,11 @@ async fn auth_login(
         )
         .into_response();
     };
+
+    // Valid credentials must never accumulate rate-limit penalties against legitimate admins.
+    state
+        .login_limiter
+        .release_on_success(client_ip, &login_user_key);
 
     let token = match issue_jwt(&state.jwt_secret, id, &username, &role, token_version) {
         Ok(token) => token,
@@ -497,14 +596,241 @@ async fn auth_logout(
 }
 
 // ---------------------------------------------------------------------------
+// Fleet Drift Computation
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize)]
+struct NodeDriftState {
+    drifted: bool,
+    drift_reasons: Vec<&'static str>,
+    desired_config_sha256: Option<String>,
+    desired_files_sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct NodeView {
+    #[serde(flatten)]
+    node: NodeRow,
+    drifted: bool,
+    drift_reasons: Vec<&'static str>,
+    desired_config_sha256: Option<String>,
+    desired_files_sha256: String,
+}
+
+impl NodeView {
+    fn from_parts(node: NodeRow, drift: NodeDriftState) -> Self {
+        Self {
+            node,
+            drifted: drift.drifted,
+            drift_reasons: drift.drift_reasons,
+            desired_config_sha256: drift.desired_config_sha256,
+            desired_files_sha256: drift.desired_files_sha256,
+        }
+    }
+}
+
+pub(crate) fn compute_canonical_files_bundle_sha256(
+    mut entries: Vec<(String, String, bool)>,
+) -> String {
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut canonical = String::new();
+    for (path, sha, is_secret) in entries {
+        canonical.push_str(&path);
+        canonical.push('\t');
+        canonical.push_str(&sha);
+        canonical.push('\t');
+        canonical.push_str(if is_secret { "1" } else { "0" });
+        canonical.push('\n');
+    }
+    sha256_str(&canonical)
+}
+
+pub(crate) fn compute_payload_files_sha256(files: &[AgentManagedFile]) -> String {
+    let entries = files
+        .iter()
+        .map(|f| (f.rel_path.clone(), sha256_str(&f.content), f.is_secret))
+        .collect();
+    compute_canonical_files_bundle_sha256(entries)
+}
+
+struct FleetDriftContext {
+    templates: HashMap<Uuid, TemplateRow>,
+    file_meta: HashMap<Uuid, (String, String, bool)>,
+    node_files: HashMap<Uuid, Vec<Uuid>>,
+    cert_entries: HashMap<Uuid, [(String, String, bool); 2]>,
+    node_certs: HashMap<Uuid, Vec<Uuid>>,
+}
+
+impl FleetDriftContext {
+    async fn load(state: &AppState) -> Result<Self, sqlx::Error> {
+        type FileMetaRow = (Uuid, String, String, bool);
+        type CertBundleRow = (Uuid, String, String, String);
+        type LinkRow = (Uuid, Uuid);
+        type DriftQueryRows = (
+            Vec<TemplateRow>,
+            Vec<FileMetaRow>,
+            Vec<LinkRow>,
+            Vec<CertBundleRow>,
+            Vec<LinkRow>,
+        );
+
+        let (tpl_rows, file_rows, nf_rows, cert_rows, nc_rows): DriftQueryRows = tokio::try_join!(
+            sqlx::query_as("SELECT * FROM templates").fetch_all(&state.db),
+            sqlx::query_as("SELECT id, rel_path, sha256, is_secret FROM managed_files")
+                .fetch_all(&state.db),
+            sqlx::query_as("SELECT node_id, file_id FROM node_files").fetch_all(&state.db),
+            sqlx::query_as(
+                "SELECT id, name, cert_pem, key_pem_enc
+                 FROM certificates
+                 WHERE cert_pem IS NOT NULL AND key_pem_enc IS NOT NULL"
+            )
+            .fetch_all(&state.db),
+            sqlx::query_as("SELECT node_id, cert_id FROM node_certificates").fetch_all(&state.db),
+        )?;
+
+        let templates = tpl_rows.into_iter().map(|t| (t.id, t)).collect();
+        let file_meta = file_rows
+            .into_iter()
+            .map(|(id, rel_path, sha, is_secret)| (id, (rel_path, sha, is_secret)))
+            .collect();
+
+        let mut node_files: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for (nid, fid) in nf_rows {
+            node_files.entry(nid).or_default().push(fid);
+        }
+
+        let mut cert_entries: HashMap<Uuid, [(String, String, bool); 2]> = HashMap::new();
+        for (cid, name, cert_pem, key_enc) in cert_rows {
+            let key_aad = format!("certificate_key:{cid}");
+            if let Ok(key_pem) = state.cipher.decrypt_with_aad(&key_enc, key_aad.as_bytes()) {
+                cert_entries.insert(
+                    cid,
+                    [
+                        (format!("certs/{name}.crt"), sha256_str(&cert_pem), false),
+                        (format!("certs/{name}.key"), sha256_str(&key_pem), true),
+                    ],
+                );
+            }
+        }
+
+        let mut node_certs: HashMap<Uuid, Vec<Uuid>> = HashMap::new();
+        for (nid, cid) in nc_rows {
+            node_certs.entry(nid).or_default().push(cid);
+        }
+
+        Ok(Self {
+            templates,
+            file_meta,
+            node_files,
+            cert_entries,
+            node_certs,
+        })
+    }
+
+    fn evaluate_node(&self, node: &NodeRow) -> NodeDriftState {
+        let tpl = node.template_id.and_then(|tid| self.templates.get(&tid));
+        let desired_config_sha256 = if let Some(override_body) = node
+            .override_body
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+        {
+            Some(
+                render_config_for_format(
+                    &node.format,
+                    override_body,
+                    &node.name,
+                    &node.host,
+                    &node.region,
+                    tpl.map(|t| &t.default_vars),
+                    &node.vars,
+                )
+                .sha256,
+            )
+        } else {
+            tpl.map(|t| {
+                render_config_for_format(
+                    &t.format,
+                    &t.body,
+                    &node.name,
+                    &node.host,
+                    &node.region,
+                    Some(&t.default_vars),
+                    &node.vars,
+                )
+                .sha256
+            })
+        };
+
+        let mut bundle_entries: Vec<(String, String, bool)> = Vec::new();
+        if let Some(fids) = self.node_files.get(&node.id) {
+            for fid in fids {
+                if let Some(entry) = self.file_meta.get(fid) {
+                    bundle_entries.push(entry.clone());
+                }
+            }
+        }
+        if let Some(cids) = self.node_certs.get(&node.id) {
+            for cid in cids {
+                if let Some(pair) = self.cert_entries.get(cid) {
+                    bundle_entries.push(pair[0].clone());
+                    bundle_entries.push(pair[1].clone());
+                }
+            }
+        }
+        let has_attached_files = !bundle_entries.is_empty();
+        let desired_files_sha256 = compute_canonical_files_bundle_sha256(bundle_entries);
+
+        let mut reasons: Vec<&'static str> = Vec::new();
+        if let (Some(active), Some(deployed)) =
+            (&node.active_config_sha256, &node.last_deployed_sha256)
+            && active != deployed
+        {
+            reasons.push("disk");
+        }
+
+        if let Some(desired) = &desired_config_sha256 {
+            if let Some(deployed) = &node.last_deployed_sha256 {
+                if deployed != desired {
+                    reasons.push("config");
+                }
+            } else if matches!(node.status.as_str(), "online" | "degraded")
+                && node.active_config_sha256.as_deref() != Some(desired.as_str())
+            {
+                reasons.push("config");
+            }
+        }
+
+        if node.last_deployed_sha256.is_some() {
+            match &node.last_deployed_files_sha256 {
+                Some(deployed_files) if deployed_files != &desired_files_sha256 => {
+                    reasons.push("files");
+                }
+                None if has_attached_files => {
+                    reasons.push("files");
+                }
+                _ => {}
+            }
+        }
+
+        NodeDriftState {
+            drifted: node.enabled && !reasons.is_empty(),
+            drift_reasons: if node.enabled { reasons } else { Vec::new() },
+            desired_config_sha256,
+            desired_files_sha256,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Dashboard & Audit
 // ---------------------------------------------------------------------------
 
 async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
-    let (nodes, recent_audit): (Vec<NodeRow>, Vec<AuditRow>) = tokio::try_join!(
+    let (nodes, recent_audit, drift_ctx): (Vec<NodeRow>, Vec<AuditRow>, FleetDriftContext) = tokio::try_join!(
         sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
         sqlx::query_as("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 20")
             .fetch_all(&state.db),
+        FleetDriftContext::load(&state),
     )?;
 
     let mut online = 0usize;
@@ -527,9 +853,7 @@ async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiRe
             "degraded" => degraded += 1,
             _ => offline += 1,
         }
-        if let (Some(active), Some(deployed)) = (&n.active_config_sha256, &n.last_deployed_sha256)
-            && active != deployed
-        {
+        if drift_ctx.evaluate_node(n).drifted {
             drifted += 1;
         }
         if let Some(m) = &n.last_metrics
@@ -620,11 +944,19 @@ async fn list_audit(
 async fn list_nodes(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
-) -> ApiResult<Json<Vec<NodeRow>>> {
-    let rows: Vec<NodeRow> = sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC")
-        .fetch_all(&state.db)
-        .await?;
-    Ok(Json(rows))
+) -> ApiResult<Json<Vec<NodeView>>> {
+    let (rows, drift_ctx): (Vec<NodeRow>, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let out = rows
+        .into_iter()
+        .map(|node| {
+            let drift = drift_ctx.evaluate_node(&node);
+            NodeView::from_parts(node, drift)
+        })
+        .collect();
+    Ok(Json(out))
 }
 
 async fn get_node(
@@ -632,21 +964,26 @@ async fn get_node(
     _user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
-    let file_ids: Vec<(Uuid,)> =
+    let (node, file_ids, cert_ids, drift_ctx): (
+        NodeRow,
+        Vec<(Uuid,)>,
+        Vec<(Uuid,)>,
+        FleetDriftContext,
+    ) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.db),
         sqlx::query_as("SELECT file_id FROM node_files WHERE node_id = $1")
             .bind(id)
-            .fetch_all(&state.db)
-            .await?;
-    let cert_ids: Vec<(Uuid,)> =
+            .fetch_all(&state.db),
         sqlx::query_as("SELECT cert_id FROM node_certificates WHERE node_id = $1")
             .bind(id)
-            .fetch_all(&state.db)
-            .await?;
-    let mut val = serde_json::to_value(&node).unwrap_or_default();
+            .fetch_all(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let drift = drift_ctx.evaluate_node(&node);
+    let view = NodeView::from_parts(node, drift);
+    let mut val = serde_json::to_value(&view).unwrap_or_default();
     if let Some(obj) = val.as_object_mut() {
         obj.insert(
             "file_ids".to_owned(),
@@ -660,19 +997,41 @@ async fn get_node(
     Ok(Json(val))
 }
 
-/// Validates node name, host (strict IPv4/IPv6 or RFC hostname without URL/port/userinfo injection),
-/// agent port (`1..=65535`), and config format (`caddyfile` or `json`).
+fn is_safe_identifier_token(s: &str, max_len: usize) -> bool {
+    !s.is_empty()
+        && s.len() <= max_len
+        && s.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+}
+
+/// Validates node name, region, host (strict IPv4/IPv6 or RFC hostname without URL/port/userinfo
+/// injection), agent port (`1..=65535`), and config format (`caddyfile` or `json`).
+///
+/// `name` and `region` are interpolated into `{{node.name}}` and `{{node.region}}` in both
+/// Raddyfile and JSON templates, so quotes, whitespace, braces, comments, and control characters
+/// are strictly rejected.
 pub(crate) fn validate_node_fields(
     name: &str,
     host: &str,
     agent_port: i32,
+    region: &str,
     format: &str,
 ) -> Result<(), ApiError> {
     let trimmed_name = name.trim();
-    if trimmed_name.is_empty() || trimmed_name.len() > 128 {
+    if !is_safe_identifier_token(trimmed_name, 64) {
         return Err(ApiError(
             StatusCode::BAD_REQUEST,
-            "name is required (1..=128 chars)".into(),
+            "name must be 1..=64 chars starting with a letter/digit and using only [A-Za-z0-9._-]"
+                .into(),
+        ));
+    }
+    let trimmed_region = region.trim();
+    if !trimmed_region.is_empty() && !is_safe_identifier_token(trimmed_region, 64) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "region must be empty or 1..=64 chars starting with a letter/digit and using only [A-Za-z0-9._-]"
+                .into(),
         ));
     }
     validate_node_host(host)?;
@@ -770,8 +1129,8 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.12";
-const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.4";
+const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.13";
+const DEFAULT_AGENT_IMAGE: &str = concat!("ghcr.io/raddyserver/agent:v", env!("CARGO_PKG_VERSION"));
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
     let raddy_image = std::env::var("RADDY_IMAGE")
@@ -786,48 +1145,22 @@ pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: 
         .unwrap_or_else(|| DEFAULT_AGENT_IMAGE.to_owned());
 
     let is_json = format.eq_ignore_ascii_case("json");
-    let config_path = if is_json {
-        "/etc/raddy/raddy.json"
-    } else {
-        "/etc/raddy/Raddyfile"
-    };
-    let init_write = if is_json {
-        r#"        if [ ! -f /etc/raddy/raddy.json ]; then
-          printf '{"metrics_addr":"unix:///etc/raddy/metrics.sock","sites":[{"hosts":["*"],"tls":false,"responses":[{"path":"/healthz","status":200,"body":"ok"}]}]}\n' > /etc/raddy/raddy.json
-          chown 10001:10001 /etc/raddy/raddy.json
-        fi"#
-    } else {
-        r#"        if [ ! -f /etc/raddy/Raddyfile ]; then
-          printf '{\n    metrics_addr unix:///etc/raddy/metrics.sock\n}\n\n:80 {\n    respond /healthz "ok" 200\n}\n' > /etc/raddy/Raddyfile
-          chown 10001:10001 /etc/raddy/Raddyfile
-        fi"#
-    };
     let raddy_entrypoint = if is_json {
         "\n    entrypoint: [\"/usr/local/bin/raddy\", \"--config\", \"/etc/raddy/raddy.json\"]\n    command: [\"run\"]"
+    } else {
+        ""
+    };
+    let agent_config_env = if is_json {
+        "\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json"
     } else {
         ""
     };
 
     format!(
         r#"services:
-  init:
-    image: {agent_image}
-    user: "0:0"
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        chown -R 10001:10001 /etc/raddy
-{init_write}
-    volumes:
-      - raddy_etc:/etc/raddy
-    restart: "no"
-
   raddy:
     image: {raddy_image}{raddy_entrypoint}
     restart: unless-stopped
-    depends_on:
-      init:
-        condition: service_completed_successfully
     network_mode: host
     volumes:
       - raddy_etc:/etc/raddy
@@ -843,10 +1176,7 @@ pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: 
     pid: "service:raddy"
     environment:
       AGENT_PORT: "{agent_port}"
-      NODE_CERT: "{node_cert}"
-      RADDY_BIN: /usr/local/bin/raddy
-      RADDY_CONFIG_PATH: {config_path}
-      RADDY_METRICS_URL: unix:///etc/raddy/metrics.sock
+      NODE_CERT: "{node_cert}"{agent_config_env}
     volumes:
       - raddy_etc:/etc/raddy
 
@@ -857,14 +1187,66 @@ volumes:
     )
 }
 
-fn build_agent_env_snippet(agent_port: i32, node_cert: &str, format: &str) -> String {
+pub(crate) fn build_agent_env_snippet(agent_port: i32, node_cert: &str, format: &str) -> String {
     let config_path = if format.eq_ignore_ascii_case("json") {
         "/etc/raddy/raddy.json"
     } else {
         "/etc/raddy/Raddyfile"
     };
     format!(
-        "AGENT_PORT={agent_port}\nNODE_CERT={node_cert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH={config_path}\nRADDY_METRICS_URL=unix:///etc/raddy/metrics.sock\n"
+        "AGENT_PORT={agent_port}\nNODE_CERT={node_cert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH={config_path}\n# RADDY_METRICS_URL is optional; raddy-agent auto-discovers /etc/raddy/metrics.sock and /run/raddy/metrics.sock\n"
+    )
+}
+
+pub(crate) fn build_systemd_snippet(agent_port: i32, node_cert: &str, format: &str) -> String {
+    let config_path = if format.eq_ignore_ascii_case("json") {
+        "/etc/raddy/raddy.json"
+    } else {
+        "/etc/raddy/Raddyfile"
+    };
+    format!(
+        r#"# 1. Write /etc/raddy/agent.env (0600, owned by raddy:raddy)
+sudo install -d -m 0750 -o raddy -g raddy /etc/raddy /etc/raddy/managed
+sudo tee /etc/raddy/agent.env > /dev/null <<'EOF'
+AGENT_PORT={agent_port}
+NODE_CERT={node_cert}
+RADDY_BIN=/usr/local/bin/raddy
+RADDY_CONFIG_PATH={config_path}
+EOF
+sudo chown raddy:raddy /etc/raddy/agent.env
+sudo chmod 0600 /etc/raddy/agent.env
+
+# 2. Install & start raddy-agent.service (runs as User=raddy alongside raddy.service)
+sudo tee /etc/systemd/system/raddy-agent.service > /dev/null <<'EOF'
+[Unit]
+Description=Raddy Node Agent (mTLS configuration & telemetry daemon)
+After=network-online.target raddy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=raddy
+Group=raddy
+UMask=0027
+EnvironmentFile=/etc/raddy/agent.env
+ExecStart=/usr/local/bin/raddy-agent
+Restart=on-failure
+RestartSec=3s
+KillMode=process
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+MemoryDenyWriteExecute=true
+ReadWritePaths=/etc/raddy -/run/raddy
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now raddy-agent.service
+"#
     )
 }
 
@@ -873,10 +1255,16 @@ async fn create_node(
     user: AuthUser,
     Json(req): Json<CreateNodeReq>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
-    validate_node_fields(&req.name, &req.host, req.agent_port, &req.format)?;
+    validate_node_fields(
+        &req.name,
+        &req.host,
+        req.agent_port,
+        &req.region,
+        &req.format,
+    )?;
     let id = Uuid::new_v4();
     let (node_cert, cert_sha256) = state
-        .pki
+        .pki_snapshot()
         .issue_node_cert(req.name.trim(), req.host.trim())?;
 
     let mut tx = state.db.begin().await?;
@@ -922,14 +1310,19 @@ async fn create_node(
 
     let env_snippet = build_agent_env_snippet(node.agent_port, &node_cert, &node.format);
     let compose_yaml = build_node_compose_yaml(node.agent_port, &node_cert, &node.format);
+    let systemd_snippet = build_systemd_snippet(node.agent_port, &node_cert, &node.format);
+    let drift_ctx = FleetDriftContext::load(&state).await?;
+    let drift = drift_ctx.evaluate_node(&node);
+    let view = NodeView::from_parts(node, drift);
 
     Ok((
         StatusCode::CREATED,
         Json(json!({
-            "node": node,
+            "node": view,
             "node_cert": node_cert,
             "agent_env_snippet": env_snippet,
             "agent_compose_yaml": compose_yaml,
+            "agent_systemd_snippet": systemd_snippet,
         })),
     ))
 }
@@ -939,12 +1332,14 @@ async fn update_node(
     user: AuthUser,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateNodeReq>,
-) -> ApiResult<Json<NodeRow>> {
+) -> ApiResult<Json<Value>> {
     let mut tx = state.db.begin().await?;
     let mut node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
         .bind(id)
         .fetch_one(&mut *tx)
         .await?;
+    let prev_host = node.host.clone();
+    let prev_cert_sha = node.cert_sha256.clone();
 
     if let Some(name) = req.name {
         node.name = name.trim().to_owned();
@@ -977,13 +1372,30 @@ async fn update_node(
         node.vars = vars;
     }
 
-    validate_node_fields(&node.name, &node.host, node.agent_port, &node.format)?;
+    validate_node_fields(
+        &node.name,
+        &node.host,
+        node.agent_port,
+        &node.region,
+        &node.format,
+    )?;
+
+    let host_changed = !node.host.eq_ignore_ascii_case(&prev_host);
+    let reissued_cert = if host_changed {
+        let (new_cert, new_sha) = state
+            .pki_snapshot()
+            .issue_node_cert(&node.name, &node.host)?;
+        node.cert_sha256 = Some(new_sha);
+        Some(new_cert)
+    } else {
+        None
+    };
 
     let updated: NodeRow = sqlx::query_as(
         "UPDATE nodes
          SET name = $2, host = $3, agent_port = $4, region = $5, tags = $6,
              enabled = $7, template_id = $8, format = $9, override_body = $10, vars = $11,
-             updated_at = NOW()
+             cert_sha256 = $12, updated_at = NOW()
          WHERE id = $1
          RETURNING *",
     )
@@ -998,6 +1410,7 @@ async fn update_node(
     .bind(&node.format)
     .bind(&node.override_body)
     .bind(&node.vars)
+    .bind(&node.cert_sha256)
     .fetch_one(&mut *tx)
     .await?;
 
@@ -1036,17 +1449,60 @@ async fn update_node(
 
     tx.commit().await?;
 
+    if host_changed && let Some(old_sha) = prev_cert_sha.as_deref() {
+        state.agent_client().evict_pinned_cert(old_sha);
+    }
+
     record_audit(
         &state,
         &user.username,
         "node.update",
         "node",
         &id.to_string(),
-        json!({ "name": updated.name }),
+        json!({
+            "name": updated.name,
+            "host": updated.host,
+            "cert_reissued": host_changed,
+        }),
     )
     .await;
 
-    Ok(Json(updated))
+    let drift_ctx = FleetDriftContext::load(&state).await?;
+    let drift = drift_ctx.evaluate_node(&updated);
+    let view = NodeView::from_parts(updated, drift);
+    let mut out = serde_json::to_value(&view).unwrap_or_default();
+    if let Some(obj) = out.as_object_mut() {
+        obj.insert("cert_reissued".to_owned(), json!(host_changed));
+        if let Some(node_cert) = reissued_cert {
+            obj.insert(
+                "agent_compose_yaml".to_owned(),
+                json!(build_node_compose_yaml(
+                    view.node.agent_port,
+                    &node_cert,
+                    &view.node.format
+                )),
+            );
+            obj.insert(
+                "agent_env_snippet".to_owned(),
+                json!(build_agent_env_snippet(
+                    view.node.agent_port,
+                    &node_cert,
+                    &view.node.format
+                )),
+            );
+            obj.insert(
+                "agent_systemd_snippet".to_owned(),
+                json!(build_systemd_snippet(
+                    view.node.agent_port,
+                    &node_cert,
+                    &view.node.format
+                )),
+            );
+            obj.insert("node_cert".to_owned(), json!(node_cert));
+        }
+    }
+
+    Ok(Json(out))
 }
 
 async fn delete_node(
@@ -1063,7 +1519,7 @@ async fn delete_node(
         return Err(ApiError(StatusCode::NOT_FOUND, "node not found".into()));
     };
     if let Some(sha) = old_sha {
-        state.agent.evict_pinned_cert(&sha);
+        state.agent_client().evict_pinned_cert(&sha);
     }
     state.remove_node_deploy_lock(id);
     record_audit(
@@ -1087,14 +1543,16 @@ async fn rotate_node_cert(
         .bind(id)
         .fetch_one(&state.db)
         .await?;
-    let (node_cert, new_sha256) = state.pki.issue_node_cert(&node.name, &node.host)?;
+    let (node_cert, new_sha256) = state
+        .pki_snapshot()
+        .issue_node_cert(&node.name, &node.host)?;
     sqlx::query("UPDATE nodes SET cert_sha256 = $2, updated_at = NOW() WHERE id = $1")
         .bind(id)
         .bind(&new_sha256)
         .execute(&state.db)
         .await?;
     if let Some(old_sha) = node.cert_sha256.as_deref() {
-        state.agent.evict_pinned_cert(old_sha);
+        state.agent_client().evict_pinned_cert(old_sha);
     }
     record_audit(
         &state,
@@ -1106,11 +1564,13 @@ async fn rotate_node_cert(
     )
     .await;
     let compose_yaml = build_node_compose_yaml(node.agent_port, &node_cert, &node.format);
+    let systemd_snippet = build_systemd_snippet(node.agent_port, &node_cert, &node.format);
     Ok(Json(json!({
         "node_cert": node_cert,
         "cert_sha256": new_sha256,
         "agent_env_snippet": build_agent_env_snippet(node.agent_port, &node_cert, &node.format),
         "agent_compose_yaml": compose_yaml,
+        "agent_systemd_snippet": systemd_snippet,
     })))
 }
 
@@ -1118,7 +1578,7 @@ async fn poll_node_now(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
-) -> ApiResult<Json<NodeRow>> {
+) -> ApiResult<Json<NodeView>> {
     let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
         .bind(id)
         .fetch_one(&state.db)
@@ -1132,11 +1592,14 @@ async fn poll_node_now(
         Some((node.last_seen_at, node.last_metrics)),
     )
     .await;
-    let refreshed: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
-    Ok(Json(refreshed))
+    let (refreshed, drift_ctx): (NodeRow, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let drift = drift_ctx.evaluate_node(&refreshed);
+    Ok(Json(NodeView::from_parts(refreshed, drift)))
 }
 
 #[derive(Deserialize)]
@@ -1301,7 +1764,8 @@ async fn resolve_node_render(state: &AppState, node: &NodeRow) -> ApiResult<Rend
         ));
     };
 
-    let rendered = render_config(
+    let rendered = render_config_for_format(
+        &format,
         &raw_body,
         &node.name,
         &node.host,
@@ -1344,6 +1808,196 @@ async fn render_node_config(
     })))
 }
 
+async fn diff_node_config(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let (node, drift_ctx): (NodeRow, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let drift = drift_ctx.evaluate_node(&node);
+
+    let resolved = match resolve_node_render(&state, &node).await {
+        Ok(r) => r,
+        Err(_) => {
+            return Ok(Json(json!({
+                "has_config": false,
+                "format": node.format,
+                "baseline_source": "none",
+                "current_sha256": node.active_config_sha256,
+                "desired_sha256": null,
+                "unresolved_vars": [],
+                "drifted": drift.drifted,
+                "drift_reasons": drift.drift_reasons,
+                "files_changed": drift.drift_reasons.contains(&"files"),
+                "files": [],
+                "diff": compute_line_diff("", ""),
+            })));
+        }
+    };
+
+    let mut baseline_source = "none";
+    let mut current_content = String::new();
+    let mut current_sha256: Option<String> = None;
+
+    if matches!(node.status.as_str(), "online" | "degraded")
+        && let Ok(Ok(live)) = tokio::time::timeout(
+            Duration::from_secs(3),
+            state.agent_client().live_config(
+                &node.host,
+                node.agent_port,
+                node.cert_sha256.as_deref(),
+            ),
+        )
+        .await
+    {
+        baseline_source = "live_agent";
+        if live.exists {
+            current_sha256 = live.sha256.or_else(|| Some(sha256_str(&live.content)));
+            current_content = live.content;
+        }
+    }
+
+    if baseline_source == "none" {
+        let last_rev: Option<(String, String)> = sqlx::query_as(
+            "SELECT rendered_content, sha256
+             FROM config_revisions
+             WHERE node_id = $1 AND status = 'applied'
+             ORDER BY revision_num DESC
+             LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(&state.db)
+        .await?;
+        if let Some((rev_content, rev_sha)) = last_rev {
+            baseline_source = "last_revision";
+            current_content = rev_content;
+            current_sha256 = Some(rev_sha);
+        }
+    }
+
+    let diff = compute_line_diff(&current_content, &resolved.rendered);
+    let files_summary: Vec<Value> = resolved
+        .files
+        .iter()
+        .map(|f| {
+            json!({
+                "rel_path": f.rel_path,
+                "is_secret": f.is_secret,
+                "bytes": f.content.len(),
+                "sha256": sha256_str(&f.content),
+            })
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "has_config": true,
+        "format": resolved.format,
+        "baseline_source": baseline_source,
+        "current_sha256": current_sha256,
+        "desired_sha256": resolved.sha256,
+        "unresolved_vars": resolved.unresolved,
+        "drifted": drift.drifted,
+        "drift_reasons": drift.drift_reasons,
+        "files_changed": drift.drift_reasons.contains(&"files"),
+        "files": files_summary,
+        "diff": diff,
+    })))
+}
+
+async fn sync_drifted_nodes(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let (nodes, drift_ctx): (Vec<NodeRow>, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE enabled = TRUE ORDER BY name ASC")
+            .fetch_all(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+
+    let drifted_nodes: Vec<(NodeRow, NodeDriftState)> = nodes
+        .into_iter()
+        .filter_map(|n| {
+            let d = drift_ctx.evaluate_node(&n);
+            d.drifted.then_some((n, d))
+        })
+        .collect();
+
+    let mut synced = 0usize;
+    let mut failed = 0usize;
+    let mut results = Vec::with_capacity(drifted_nodes.len());
+
+    for (node, drift) in &drifted_nodes {
+        let (ok, outcome) = match resolve_node_render(&state, node).await {
+            Ok(resolved) if resolved.unresolved.is_empty() => {
+                match execute_node_deploy(
+                    &state,
+                    node,
+                    &user.username,
+                    resolved.format,
+                    resolved.rendered,
+                    resolved.sha256,
+                    resolved.files,
+                )
+                .await
+                {
+                    Ok(v) => {
+                        let deploy_ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                        (deploy_ok, v)
+                    }
+                    Err(e) => (false, json!({ "ok": false, "error": e.1 })),
+                }
+            }
+            Ok(resolved) => (
+                false,
+                json!({
+                    "ok": false,
+                    "error": format!("unresolved vars: {}", resolved.unresolved.join(", "))
+                }),
+            ),
+            Err(e) => (false, json!({ "ok": false, "error": e.1 })),
+        };
+        if ok {
+            synced += 1;
+        } else {
+            failed += 1;
+        }
+        results.push(json!({
+            "node_id": node.id,
+            "node_name": node.name,
+            "ok": ok,
+            "drift_reasons": drift.drift_reasons,
+            "outcome": outcome,
+        }));
+    }
+
+    record_audit(
+        &state,
+        &user.username,
+        "fleet.sync_drifted",
+        "fleet",
+        "drifted",
+        json!({
+            "total": drifted_nodes.len(),
+            "synced": synced,
+            "failed": failed,
+        }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": failed == 0,
+        "total": drifted_nodes.len(),
+        "synced": synced,
+        "failed": failed,
+        "results": results,
+    })))
+}
+
 async fn fetch_live_config(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
@@ -1354,7 +2008,7 @@ async fn fetch_live_config(
         .fetch_one(&state.db)
         .await?;
     let live = state
-        .agent
+        .agent_client()
         .live_config(&node.host, node.agent_port, node.cert_sha256.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
@@ -1372,7 +2026,7 @@ async fn validate_node_config(
         .await?;
     let resolved = resolve_node_render(&state, &node).await?;
     let result = state
-        .agent
+        .agent_client()
         .deploy(
             &node.host,
             node.agent_port,
@@ -1436,8 +2090,9 @@ async fn execute_node_deploy(
     .await?;
     tx.commit().await?;
 
+    let files_sha256 = compute_payload_files_sha256(&files);
     let agent_res = state
-        .agent
+        .agent_client()
         .deploy(
             &node.host,
             node.agent_port,
@@ -1463,6 +2118,7 @@ async fn execute_node_deploy(
             sqlx::query(
                 "UPDATE nodes
                  SET last_deployed_sha256 = $2,
+                     last_deployed_files_sha256 = $4,
                      active_config_sha256 = COALESCE($3, $2),
                      last_error = NULL,
                      updated_at = NOW()
@@ -1471,6 +2127,7 @@ async fn execute_node_deploy(
             .bind(node.id)
             .bind(&sha256)
             .bind(&resp.active_config_sha256)
+            .bind(&files_sha256)
             .execute(&state.db)
             .await?;
             // Sync certificate push status for every issued cert attached to this node.
@@ -1588,7 +2245,7 @@ async fn reload_node(
         .fetch_one(&state.db)
         .await?;
     let res = state
-        .agent
+        .agent_client()
         .reload(&node.host, node.agent_port, node.cert_sha256.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
@@ -1652,14 +2309,75 @@ async fn rollback_revision(
 // Templates
 // ---------------------------------------------------------------------------
 
+const MAX_REORDER_ITEMS: usize = 10_000;
+
+pub(crate) fn dedup_uuids(ids: &[Uuid]) -> Vec<Uuid> {
+    let mut seen = std::collections::HashSet::with_capacity(ids.len());
+    ids.iter().copied().filter(|id| seen.insert(*id)).collect()
+}
+
 async fn list_templates(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Vec<TemplateRow>>> {
-    let rows: Vec<TemplateRow> = sqlx::query_as("SELECT * FROM templates ORDER BY name ASC")
-        .fetch_all(&state.db)
-        .await?;
+    let rows: Vec<TemplateRow> =
+        sqlx::query_as("SELECT * FROM templates ORDER BY sort_order ASC, name ASC")
+            .fetch_all(&state.db)
+            .await?;
     Ok(Json(rows))
+}
+
+async fn reorder_templates(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<ReorderReq>,
+) -> ApiResult<Json<Value>> {
+    let ids = dedup_uuids(&req.ids);
+    if ids.is_empty() || ids.len() > MAX_REORDER_ITEMS {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("ids must contain between 1 and {MAX_REORDER_ITEMS} items"),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE templates AS t
+         SET sort_order = (u.ord - 1)::INT
+         FROM UNNEST($1::UUID[]) WITH ORDINALITY AS u(id, ord)
+         WHERE t.id = u.id",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+
+    let offset = ids.len() as i32;
+    sqlx::query(
+        "WITH rest AS (
+             SELECT id, (ROW_NUMBER() OVER (ORDER BY sort_order ASC, name ASC) - 1)::INT AS rn
+             FROM templates
+             WHERE NOT (id = ANY($1::UUID[]))
+         )
+         UPDATE templates AS t
+         SET sort_order = $2 + rest.rn
+         FROM rest
+         WHERE t.id = rest.id",
+    )
+    .bind(&ids)
+    .bind(offset)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "template.reorder",
+        "template",
+        "list",
+        json!({ "count": ids.len() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn get_template(
@@ -1681,8 +2399,8 @@ async fn create_template(
 ) -> ApiResult<(StatusCode, Json<TemplateRow>)> {
     let id = Uuid::new_v4();
     let row: TemplateRow = sqlx::query_as(
-        "INSERT INTO templates (id, name, description, format, body, default_vars)
-         VALUES ($1, $2, $3, $4, $5, $6)
+        "INSERT INTO templates (id, name, description, format, body, default_vars, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, COALESCE((SELECT MAX(sort_order) + 1 FROM templates), 0))
          RETURNING *",
     )
     .bind(id)
@@ -1823,18 +2541,29 @@ async fn validate_template_local(
     _user: AuthUser,
     Json(req): Json<ValidateTemplateReq>,
 ) -> ApiResult<Json<Value>> {
-    let rendered = render_config(
-        &req.body,
-        "preview-node",
-        "127.0.0.1",
-        "eu",
-        Some(&req.default_vars),
-        &json!({}),
-    );
+    let is_json = req.format.eq_ignore_ascii_case("json");
+    let rendered = if is_json {
+        render_json_for_validation_preview(
+            &req.body,
+            "preview-node",
+            "127.0.0.1",
+            "DE",
+            Some(&req.default_vars),
+            &json!({}),
+        )
+    } else {
+        render_config_for_format(
+            "caddyfile",
+            &req.body,
+            "preview-node",
+            "127.0.0.1",
+            "DE",
+            Some(&req.default_vars),
+            &json!({}),
+        )
+    };
 
-    if req.format == "json"
-        && let Err(err) = serde_json::from_str::<Value>(&rendered.rendered)
-    {
+    if is_json && let Err(err) = serde_json::from_str::<Value>(&rendered.rendered) {
         return Ok(Json(json!({
             "ok": false,
             "unresolved_vars": rendered.unresolved,
@@ -1906,9 +2635,15 @@ async fn validate_template_local(
             if let Some(parent) = target.parent() {
                 let _ = create_dir_mode(parent, 0o700).await;
             }
-            if f.kind == "tls_cert" {
+            let lower_path = f.rel_path.to_ascii_lowercase();
+            let is_cert = f.kind == "tls_cert"
+                || (!f.is_secret && f.content.contains("-----BEGIN CERTIFICATE-----"));
+            let is_key = f.kind == "tls_key"
+                || lower_path.ends_with(".key")
+                || (!f.is_secret && f.content.contains("PRIVATE KEY-----"));
+            if is_cert {
                 let _ = write_file_mode(&target, dummy_cert_pem.as_bytes(), 0o600).await;
-            } else if f.kind == "tls_key" {
+            } else if is_key {
                 let _ = write_file_mode(&target, dummy_key_pem.as_bytes(), 0o600).await;
             } else if f.is_secret {
                 let placeholder = b"# placeholder for write-only secret managed file\n";
@@ -2074,10 +2809,52 @@ async fn deploy_template_nodes(
 // ---------------------------------------------------------------------------
 
 fn mask_secret_file(mut row: ManagedFileRow) -> ManagedFileRow {
-    if row.is_secret {
+    if row.is_secret || SecretCipher::is_encrypted(&row.content) {
         row.content = SECRET_MASK_PLACEHOLDER.to_owned();
     }
     row
+}
+
+pub(crate) fn infer_file_kind(rel_path: &str, content: Option<&str>) -> &'static str {
+    let lower = rel_path.trim().to_ascii_lowercase();
+    if lower.ends_with(".key") || content.is_some_and(|c| c.contains("PRIVATE KEY-----")) {
+        return "tls_key";
+    }
+    if lower.ends_with(".crt")
+        || lower.ends_with(".cer")
+        || lower.ends_with(".pem")
+        || content.is_some_and(|c| c.contains("-----BEGIN CERTIFICATE-----"))
+    {
+        return "tls_cert";
+    }
+    if lower.ends_with(".rules") || lower.contains("waf") {
+        return "waf_rules";
+    }
+    if lower.ends_with(".cidr") || lower.contains("cidr") || lower.contains("ips") {
+        return "cidr_list";
+    }
+    "snippet"
+}
+
+pub(crate) fn resolve_file_kind(
+    requested_kind: &str,
+    rel_path: &str,
+    content: Option<&str>,
+) -> Result<String, ApiError> {
+    let trimmed = requested_kind.trim();
+    if trimmed.is_empty() {
+        return Ok(infer_file_kind(rel_path, content).to_owned());
+    }
+    if VALID_FILE_KINDS.contains(&trimmed) {
+        return Ok(trimmed.to_owned());
+    }
+    Err(ApiError(
+        StatusCode::BAD_REQUEST,
+        format!(
+            "invalid file kind {trimmed:?}; expected one of: {}",
+            VALID_FILE_KINDS.join(", ")
+        ),
+    ))
 }
 
 async fn list_files(
@@ -2085,10 +2862,63 @@ async fn list_files(
     _user: AuthUser,
 ) -> ApiResult<Json<Vec<ManagedFileRow>>> {
     let rows: Vec<ManagedFileRow> =
-        sqlx::query_as("SELECT * FROM managed_files ORDER BY rel_path ASC")
+        sqlx::query_as("SELECT * FROM managed_files ORDER BY sort_order ASC, rel_path ASC")
             .fetch_all(&state.db)
             .await?;
     Ok(Json(rows.into_iter().map(mask_secret_file).collect()))
+}
+
+async fn reorder_files(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<ReorderReq>,
+) -> ApiResult<Json<Value>> {
+    let ids = dedup_uuids(&req.ids);
+    if ids.is_empty() || ids.len() > MAX_REORDER_ITEMS {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("ids must contain between 1 and {MAX_REORDER_ITEMS} items"),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE managed_files AS f
+         SET sort_order = (u.ord - 1)::INT
+         FROM UNNEST($1::UUID[]) WITH ORDINALITY AS u(id, ord)
+         WHERE f.id = u.id",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+
+    let offset = ids.len() as i32;
+    sqlx::query(
+        "WITH rest AS (
+             SELECT id, (ROW_NUMBER() OVER (ORDER BY sort_order ASC, rel_path ASC) - 1)::INT AS rn
+             FROM managed_files
+             WHERE NOT (id = ANY($1::UUID[]))
+         )
+         UPDATE managed_files AS f
+         SET sort_order = $2 + rest.rn
+         FROM rest
+         WHERE f.id = rest.id",
+    )
+    .bind(&ids)
+    .bind(offset)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "file.reorder",
+        "managed_file",
+        "list",
+        json!({ "count": ids.len() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn get_file(
@@ -2115,6 +2945,7 @@ async fn create_file(
             "refusing to store secret mask placeholder as file content".into(),
         ));
     }
+    let resolved_kind = resolve_file_kind(&req.kind, &req.rel_path, Some(&req.content))?;
     let id = Uuid::new_v4();
     let sha = sha256_str(&req.content);
     let stored_content = if req.is_secret {
@@ -2134,14 +2965,14 @@ async fn create_file(
     };
 
     let row: ManagedFileRow = sqlx::query_as(
-        "INSERT INTO managed_files (id, name, rel_path, kind, content, is_secret, sha256)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)
+        "INSERT INTO managed_files (id, name, rel_path, kind, content, is_secret, sha256, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, COALESCE((SELECT MAX(sort_order) + 1 FROM managed_files), 0))
          RETURNING *",
     )
     .bind(id)
     .bind(req.name.trim())
     .bind(req.rel_path.trim())
-    .bind(&req.kind)
+    .bind(&resolved_kind)
     .bind(&stored_content)
     .bind(req.is_secret)
     .bind(&sha)
@@ -2154,7 +2985,7 @@ async fn create_file(
         "file.create",
         "managed_file",
         &id.to_string(),
-        json!({ "name": row.name, "rel_path": row.rel_path, "is_secret": row.is_secret }),
+        json!({ "name": row.name, "rel_path": row.rel_path, "kind": row.kind, "is_secret": row.is_secret }),
     )
     .await;
     Ok((StatusCode::CREATED, Json(mask_secret_file(row))))
@@ -2172,40 +3003,83 @@ async fn update_file(
         .fetch_one(&state.db)
         .await?;
 
-    let plaintext = match req.content {
-        Some(content) => {
-            if content == SECRET_MASK_PLACEHOLDER {
-                return Err(ApiError(
-                    StatusCode::BAD_REQUEST,
-                    "refusing to overwrite file with secret mask placeholder".into(),
-                ));
-            }
-            content
-        }
-        None => {
-            if existing.is_secret {
-                decrypt_managed_file_content(&state.cipher, id, &existing.content)?
-            } else {
-                existing.content
-            }
-        }
-    };
+    if let Some(ref c) = req.content
+        && c == SECRET_MASK_PLACEHOLDER
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "refusing to overwrite file with secret mask placeholder".into(),
+        ));
+    }
 
-    let sha = sha256_str(&plaintext);
-    let stored_content = if req.is_secret {
-        let aad = format!("managed_file:{id}");
-        state
-            .cipher
-            .encrypt_with_aad(&plaintext, aad.as_bytes())
-            .map_err(|err| {
-                tracing::error!(file_id = %id, error = %err, "failed to encrypt secret managed file");
-                ApiError(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "internal encryption error".into(),
-                )
-            })?
-    } else {
-        plaintext
+    let resolved_kind = resolve_file_kind(&req.kind, &req.rel_path, req.content.as_deref())?;
+    let aad = format!("managed_file:{id}");
+
+    // Never decrypt an existing write-only secret when downgrading `is_secret: true -> false`.
+    // Disabling write-only secret protection requires explicit new replacement content.
+    let (stored_content, sha) = match (existing.is_secret, req.is_secret, req.content) {
+        (true, false, Some(replacement)) if !replacement.is_empty() => {
+            let new_sha = sha256_str(&replacement);
+            (replacement, new_sha)
+        }
+        (true, false, _) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "cannot disable write-only secret protection without providing new replacement content"
+                    .into(),
+            ));
+        }
+        (true, true, Some(new_secret)) => {
+            let new_sha = sha256_str(&new_secret);
+            let enc = state
+                .cipher
+                .encrypt_with_aad(&new_secret, aad.as_bytes())
+                .map_err(|err| {
+                    tracing::error!(file_id = %id, error = %err, "failed to encrypt secret managed file");
+                    ApiError(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal encryption error".into(),
+                    )
+                })?;
+            (enc, new_sha)
+        }
+        (true, true, None) => {
+            if SecretCipher::is_encrypted(&existing.content) {
+                (existing.content, existing.sha256)
+            } else {
+                let enc = state
+                    .cipher
+                    .encrypt_with_aad(&existing.content, aad.as_bytes())
+                    .map_err(|err| {
+                        tracing::error!(file_id = %id, error = %err, "failed to encrypt legacy secret file");
+                        ApiError(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal encryption error".into(),
+                        )
+                    })?;
+                (enc, existing.sha256)
+            }
+        }
+        (false, true, maybe_content) => {
+            let plain = maybe_content.unwrap_or(existing.content);
+            let new_sha = sha256_str(&plain);
+            let enc = state
+                .cipher
+                .encrypt_with_aad(&plain, aad.as_bytes())
+                .map_err(|err| {
+                    tracing::error!(file_id = %id, error = %err, "failed to encrypt secret managed file");
+                    ApiError(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal encryption error".into(),
+                    )
+                })?;
+            (enc, new_sha)
+        }
+        (false, false, maybe_content) => {
+            let plain = maybe_content.unwrap_or(existing.content);
+            let new_sha = sha256_str(&plain);
+            (plain, new_sha)
+        }
     };
 
     let row: ManagedFileRow = sqlx::query_as(
@@ -2217,7 +3091,7 @@ async fn update_file(
     .bind(id)
     .bind(req.name.trim())
     .bind(req.rel_path.trim())
-    .bind(&req.kind)
+    .bind(&resolved_kind)
     .bind(&stored_content)
     .bind(req.is_secret)
     .bind(&sha)
@@ -2230,7 +3104,7 @@ async fn update_file(
         "file.update",
         "managed_file",
         &id.to_string(),
-        json!({ "name": row.name, "rel_path": row.rel_path }),
+        json!({ "name": row.name, "rel_path": row.rel_path, "kind": row.kind, "is_secret": row.is_secret }),
     )
     .await;
     Ok(Json(mask_secret_file(row)))

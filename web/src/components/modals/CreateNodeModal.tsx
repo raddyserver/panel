@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   FileCode2,
@@ -9,17 +10,40 @@ import {
   Server,
   Terminal,
 } from 'lucide-react';
-import { api, type NodeRow, type TemplateRow } from '../../api';
+import { api, type NodeRow, type NodeSetupSnippets, type TemplateRow } from '../../api';
 import { useI18n } from '../../i18n';
 import {
   CopyBox,
   Drawer,
   RegionSelect,
   VarsEditor,
+  applySavedVarsOrder,
   btnGhostCls,
   btnPrimaryCls,
   inputCls,
 } from '../ui';
+
+function varsFromTemplate(tpl?: TemplateRow): Array<{ key: string; value: string }> {
+  if (!tpl) return [];
+  const entries = applySavedVarsOrder(
+    Object.entries(tpl.default_vars ?? {}).map(([key, v]) => ({
+      key,
+      value: typeof v === 'string' ? v : JSON.stringify(v),
+    })),
+    `profile:${tpl.id}`,
+  );
+  const seen = new Set(entries.map((row) => row.key));
+  const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(tpl.body ?? '')) !== null) {
+    const key = m[1];
+    if (!key.startsWith('node.') && !seen.has(key)) {
+      seen.add(key);
+      entries.push({ key, value: '' });
+    }
+  }
+  return entries;
+}
 import { ProfileDropdown } from './EditNodeModal';
 
 export function CreateNodeModal({
@@ -47,7 +71,8 @@ export function CreateNodeModal({
   const [checking, setChecking] = useState(false);
 
   const [createdNode, setCreatedNode] = useState<NodeRow | null>(null);
-  const [issuedCompose, setIssuedCompose] = useState<string>('');
+  const [issuedSnippets, setIssuedSnippets] = useState<NodeSetupSnippets | null>(null);
+  const [snippetTab, setSnippetTab] = useState<'compose' | 'env' | 'systemd'>('compose');
   const prevOpenRef = useRef(false);
   const checkInFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -68,16 +93,10 @@ export function CreateNodeModal({
     setPortInput('8481');
     const firstTpl = templates[0];
     setTemplateId(firstTpl?.id ?? '');
-    setVarsList(
-      firstTpl
-        ? Object.entries(firstTpl.default_vars ?? {}).map(([key, v]) => ({
-            key,
-            value: typeof v === 'string' ? v : JSON.stringify(v),
-          }))
-        : [],
-    );
+    setVarsList(varsFromTemplate(firstTpl));
     setCreatedNode(null);
-    setIssuedCompose('');
+    setIssuedSnippets(null);
+    setSnippetTab('compose');
   };
 
   useEffect(() => {
@@ -97,7 +116,7 @@ export function CreateNodeModal({
       const updated = await api.pollNode(nodeId);
       if (!mountedRef.current) return;
       setCreatedNode((prev) => (prev && prev.id === nodeId ? updated : prev));
-      if (updated.status === 'online') await onCreated();
+      if (updated.status === 'online' || updated.status === 'degraded') await onCreated();
     } catch {
       // Agent not ready yet
     } finally {
@@ -117,14 +136,7 @@ export function CreateNodeModal({
   const handleSelectProfile = (nextId: string) => {
     setTemplateId(nextId);
     const tpl = templates.find((item) => item.id === nextId);
-    if (tpl) {
-      setVarsList(
-        Object.entries(tpl.default_vars ?? {}).map(([k, v]) => ({
-          key: k,
-          value: typeof v === 'string' ? v : JSON.stringify(v),
-        })),
-      );
-    }
+    setVarsList(varsFromTemplate(tpl));
   };
 
   const parsedPort = Number(portInput.trim());
@@ -153,7 +165,13 @@ export function CreateNodeModal({
         vars,
       });
       setCreatedNode(res.node);
-      setIssuedCompose(res.agent_compose_yaml || res.agent_env_snippet);
+      setIssuedSnippets({
+        node_cert: res.node_cert,
+        agent_compose_yaml: res.agent_compose_yaml,
+        agent_env_snippet: res.agent_env_snippet,
+        agent_systemd_snippet: res.agent_systemd_snippet,
+      });
+      setSnippetTab('compose');
       setStep(2);
       await onCreated();
       notify('ok', t('createNode.createdToast', { name: res.node.name }));
@@ -328,11 +346,15 @@ export function CreateNodeModal({
               className={`flex items-center gap-3 rounded-2xl border px-4 py-3.5 text-xs transition-colors ${
                 createdNode.status === 'online'
                   ? 'border-emerald-400/25 bg-emerald-500/[0.08] text-emerald-100'
-                  : 'border-white/[0.06] bg-[#11141c] text-[#eceef2]'
+                  : createdNode.status === 'degraded'
+                    ? 'border-amber-400/25 bg-amber-500/[0.08] text-amber-100'
+                    : 'border-white/[0.06] bg-[#11141c] text-[#eceef2]'
               }`}
             >
               {createdNode.status === 'online' ? (
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+              ) : createdNode.status === 'degraded' ? (
+                <AlertTriangle className="h-4 w-4 shrink-0 text-amber-400" />
               ) : (
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-300" />
               )}
@@ -342,33 +364,89 @@ export function CreateNodeModal({
                     ? t('createNode.agentConnected', {
                         version: createdNode.raddy_version ?? 'raddy',
                       })
-                    : t('createNode.agentWaiting', {
-                        host: createdNode.host,
-                        port: createdNode.agent_port,
-                      })}
+                    : createdNode.status === 'degraded'
+                      ? t('createNode.agentDegraded')
+                      : t('createNode.agentWaiting', {
+                          host: createdNode.host,
+                          port: createdNode.agent_port,
+                        })}
                 </div>
               </div>
             </div>
 
-            <CopyBox
-              label={t('createNode.composeLabel')}
-              value={issuedCompose}
-              maxHeightClass="max-h-80"
-              onCopy={() => notify('ok', t('createNode.composeCopied'))}
-            />
+            {issuedSnippets && (
+              <div className="space-y-2.5">
+                <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#11141c] p-0.5">
+                  {(
+                    [
+                      ['compose', t('createNode.tabCompose')],
+                      ['env', t('createNode.tabEnv')],
+                      ['systemd', t('createNode.tabSystemd')],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      onClick={() => setSnippetTab(id)}
+                      className={`rounded-lg px-3 py-1.5 text-[11.5px] font-medium transition-colors ${
+                        snippetTab === id
+                          ? 'bg-white/[0.11] text-white'
+                          : 'text-[#7e8599] hover:text-[#d8dce6]'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+
+                <CopyBox
+                  label={
+                    snippetTab === 'compose'
+                      ? t('createNode.composeLabel')
+                      : snippetTab === 'env'
+                        ? t('createNode.envLabel')
+                        : t('createNode.systemdLabel')
+                  }
+                  value={
+                    snippetTab === 'compose'
+                      ? issuedSnippets.agent_compose_yaml
+                      : snippetTab === 'env'
+                        ? issuedSnippets.agent_env_snippet
+                        : (issuedSnippets.agent_systemd_snippet ?? issuedSnippets.agent_env_snippet)
+                  }
+                  maxHeightClass="max-h-80"
+                  onCopy={() =>
+                    notify(
+                      'ok',
+                      snippetTab === 'compose'
+                        ? t('createNode.composeCopied')
+                        : snippetTab === 'env'
+                          ? t('createNode.envCopied')
+                          : t('createNode.systemdCopied'),
+                    )
+                  }
+                />
+              </div>
+            )}
 
             <div className="space-y-2 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4 text-xs leading-relaxed text-[#8c93a6]">
               <div className="flex items-center gap-2 font-medium text-[#eceef2]">
                 <Terminal className="h-3.5 w-3.5 text-[#7e8599]" />
                 <span>{t('createNode.setupTitle')}</span>
               </div>
-              <p>
-                {t('createNode.composeInstructionsPre')}{' '}
-                <span className="text-[#e5e7eb]">compose.yaml</span>{' '}
-                {t('createNode.composeInstructionsMid')}{' '}
-                <span className="text-[#e5e7eb]">docker compose up -d</span>.
-              </p>
-              <p className="text-[11px] text-[#6f7688]">{t('createNode.composeHint')}</p>
+              {snippetTab === 'compose' ? (
+                <>
+                  <p>
+                    {t('createNode.composeInstructionsPre')}{' '}
+                    <span className="text-[#e5e7eb]">compose.yaml</span>{' '}
+                    {t('createNode.composeInstructionsMid')}{' '}
+                    <span className="text-[#e5e7eb]">docker compose up -d</span>.
+                  </p>
+                  <p className="text-[11px] text-[#6f7688]">{t('createNode.composeHint')}</p>
+                </>
+              ) : (
+                <p className="text-[11px] text-[#8c93a6]">{t('createNode.systemdHint')}</p>
+              )}
             </div>
           </div>
         )

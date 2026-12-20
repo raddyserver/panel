@@ -8,6 +8,50 @@ export interface AuthStatus {
   username: string | null;
   must_change_credentials?: boolean;
   panel_version: string;
+  git_commit?: string;
+}
+
+export interface NodeSetupSnippets {
+  node_cert: string;
+  agent_env_snippet: string;
+  agent_compose_yaml: string;
+  agent_systemd_snippet?: string;
+}
+
+export interface DiffLine {
+  kind: 'context' | 'add' | 'remove';
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+}
+
+export interface NodeDiffResponse {
+  has_config: boolean;
+  format: 'caddyfile' | 'json';
+  baseline_source: 'live_agent' | 'last_revision' | 'none';
+  current_sha256: string | null;
+  desired_sha256: string | null;
+  unresolved_vars: string[];
+  drifted: boolean;
+  drift_reasons: string[];
+  files_changed: boolean;
+  files: Array<{ rel_path: string; is_secret: boolean; bytes: number; sha256: string }>;
+  diff: {
+    has_changes: boolean;
+    added_count: number;
+    removed_count: number;
+    lines: DiffLine[];
+  };
+}
+
+export interface PkiStatusSummary {
+  ok: boolean;
+  ca_sha256: string | null;
+  ca_not_after: string | null;
+  ca_remaining_secs: number | null;
+  client_sha256: string | null;
+  client_not_after: string | null;
+  client_remaining_secs: number | null;
 }
 
 export interface NodeRow {
@@ -28,6 +72,11 @@ export interface NodeRow {
   agent_version: string | null;
   active_config_sha256: string | null;
   last_deployed_sha256: string | null;
+  last_deployed_files_sha256?: string | null;
+  drifted?: boolean;
+  drift_reasons?: string[];
+  desired_config_sha256?: string | null;
+  desired_files_sha256?: string;
   last_error: string | null;
   last_seen_at: string | null;
   last_metrics: {
@@ -345,28 +394,23 @@ const realApi = {
   listNodes: () => request<NodeRow[]>('/api/v1/nodes'),
   getNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}`),
   createNode: (payload: Record<string, unknown>) =>
-    request<{
-      node: NodeRow;
-      node_cert: string;
-      agent_env_snippet: string;
-      agent_compose_yaml: string;
-    }>('/api/v1/nodes', {
+    request<{ node: NodeRow } & NodeSetupSnippets>('/api/v1/nodes', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
   updateNode: (id: string, payload: Record<string, unknown>) =>
-    request<NodeRow>(`/api/v1/nodes/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  deleteNode: (id: string) => request<{ ok: boolean }>(`/api/v1/nodes/${id}`, { method: 'DELETE' }),
-  rotateCert: (id: string) =>
-    request<{ node_cert: string; agent_env_snippet: string; agent_compose_yaml: string }>(
-      `/api/v1/nodes/${id}/rotate-cert`,
+    request<NodeRow & { cert_reissued?: boolean } & Partial<NodeSetupSnippets>>(
+      `/api/v1/nodes/${id}`,
       {
-        method: 'POST',
+        method: 'PATCH',
+        body: JSON.stringify(payload),
       },
     ),
+  deleteNode: (id: string) => request<{ ok: boolean }>(`/api/v1/nodes/${id}`, { method: 'DELETE' }),
+  rotateCert: (id: string) =>
+    request<NodeSetupSnippets & { cert_sha256?: string }>(`/api/v1/nodes/${id}/rotate-cert`, {
+      method: 'POST',
+    }),
   pollNode: (id: string) => request<NodeRow>(`/api/v1/nodes/${id}/poll`, { method: 'POST' }),
   nodeMetrics: (id: string, minutes = 60, signal?: AbortSignal) =>
     request<MetricPointRow[]>(`/api/v1/nodes/${id}/metrics?minutes=${minutes}`, { signal }),
@@ -378,6 +422,20 @@ const realApi = {
       unresolved_vars: string[];
       files: Array<{ rel_path: string; is_secret: boolean; bytes: number }>;
     }>(`/api/v1/nodes/${id}/render`),
+  nodeDiff: (id: string) => request<NodeDiffResponse>(`/api/v1/nodes/${id}/diff`),
+  syncDriftedNodes: () =>
+    request<{
+      ok: boolean;
+      total: number;
+      synced: number;
+      failed: number;
+      results: Array<{ node_id: string; node_name: string; ok: boolean }>;
+    }>('/api/v1/nodes/sync-drifted', { method: 'POST' }),
+  pkiStatus: () => request<PkiStatusSummary>('/api/v1/pki/status'),
+  rotateClientCert: () =>
+    request<{ ok: boolean; pki: PkiStatusSummary }>('/api/v1/pki/rotate-client-cert', {
+      method: 'POST',
+    }),
   liveConfig: (id: string) =>
     request<{ path: string; exists: boolean; content: string; sha256: string | null }>(
       `/api/v1/nodes/${id}/live-config`,
@@ -414,6 +472,11 @@ const realApi = {
     }),
   deleteTemplate: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/templates/${id}`, { method: 'DELETE' }),
+  reorderTemplates: (ids: string[]) =>
+    request<{ ok: boolean }>('/api/v1/templates/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    }),
   validateTemplate: (payload: {
     format: 'caddyfile' | 'json';
     body: string;
@@ -448,6 +511,11 @@ const realApi = {
     }),
   deleteFile: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/files/${id}`, { method: 'DELETE' }),
+  reorderFiles: (ids: string[]) =>
+    request<{ ok: boolean }>('/api/v1/files/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    }),
 
   listAcmeProviders: () =>
     request<{ providers: AcmeProviderRow[] }>('/api/v1/acme-providers').then((r) => r.providers),

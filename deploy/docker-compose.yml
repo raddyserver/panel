@@ -15,7 +15,7 @@ services:
       retries: 10
 
   panel:
-    image: ghcr.io/raddyserver/panel:${PANEL_VERSION:-v0.1.0-rc.4}
+    image: ghcr.io/raddyserver/panel:${PANEL_VERSION:-v0.1.0-rc.5}
     # To build from local source instead, comment out `image:` above and uncomment below:
     # build:
     #   context: ..
@@ -33,10 +33,19 @@ services:
       PANEL_MASTER_KEY: ${PANEL_MASTER_KEY:-}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       LOGIN_RATE_LIMIT_PER_MIN: ${LOGIN_RATE_LIMIT_PER_MIN:-30}
+      PANEL_TRUSTED_PROXIES: ${PANEL_TRUSTED_PROXIES:-}
       ADMIN_USERNAME: ${ADMIN_USERNAME:-admin}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
-      POLL_INTERVAL_SECS: 10
-      METRICS_RETENTION_DAYS: 14
+      POLL_INTERVAL_SECS: ${POLL_INTERVAL_SECS:-10}
+      METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-14}
+      RADDY_IMAGE: ${RADDY_IMAGE:-}
+      AGENT_IMAGE: ${AGENT_IMAGE:-}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/raddy-panel", "--healthcheck"]
+      interval: 15s
+      timeout: 5s
+      start_period: 10s
+      retries: 3
 
 volumes:
   pgdata:

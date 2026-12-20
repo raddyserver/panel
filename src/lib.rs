@@ -13,16 +13,18 @@ pub mod ui;
 use std::{
     collections::HashMap,
     net::SocketAddr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use axum::{
     body::Body,
     extract::DefaultBodyLimit,
     http::{
         HeaderValue, Request,
-        header::{REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS},
+        header::{
+            CONTENT_SECURITY_POLICY, REFERRER_POLICY, X_CONTENT_TYPE_OPTIONS, X_FRAME_OPTIONS,
+        },
     },
     middleware::{self, Next},
     response::Response,
@@ -36,8 +38,8 @@ use uuid::Uuid;
 use crate::{
     agent_client::AgentClient,
     auth::{
-        LoginRateLimiter, bootstrap_admin_if_configured, csrf_origin_guard, dummy_password_hash,
-        validate_jwt_secret,
+        IpCidr, LoginRateLimiter, bootstrap_admin_if_configured, csrf_origin_guard,
+        dummy_password_hash, parse_trusted_proxies, validate_jwt_secret,
     },
     config::PanelConfig,
     crypto::SecretCipher,
@@ -47,15 +49,29 @@ use crate::{
 pub struct AppState {
     pub config: PanelConfig,
     pub db: sqlx::PgPool,
-    pub pki: PanelPki,
-    pub agent: AgentClient,
+    pub pki: RwLock<PanelPki>,
+    pub agent: RwLock<AgentClient>,
     pub cipher: SecretCipher,
     pub jwt_secret: String,
     pub login_limiter: LoginRateLimiter,
+    pub trusted_proxies: Vec<IpCidr>,
     deploy_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AppState {
+    pub fn pki_snapshot(&self) -> PanelPki {
+        self.pki.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn agent_client(&self) -> AgentClient {
+        self.agent.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn swap_pki_and_agent(&self, new_pki: PanelPki, new_agent: AgentClient) {
+        *self.pki.write().unwrap_or_else(|e| e.into_inner()) = new_pki;
+        *self.agent.write().unwrap_or_else(|e| e.into_inner()) = new_agent;
+    }
+
     pub fn node_deploy_lock(&self, node_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
         let mut map = self.deploy_locks.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(node_id)
@@ -69,17 +85,33 @@ impl AppState {
     }
 }
 
+pub const PANEL_CSP: &str = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'";
+
 async fn security_headers(req: Request<Body>, next: Next) -> Response {
     let mut resp = next.run(req).await;
     let headers = resp.headers_mut();
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static(PANEL_CSP));
     resp
 }
 
 pub async fn run(config: PanelConfig) -> Result<()> {
     let _ = crate::agent_client::ring_provider().install_default();
+
+    ensure!(
+        !config.database_url.trim().is_empty(),
+        "DATABASE_URL is required (set DATABASE_URL or --database-url)"
+    );
+    let trusted_proxies = parse_trusted_proxies(&config.trusted_proxies)
+        .context("invalid PANEL_TRUSTED_PROXIES configuration")?;
+    if !trusted_proxies.is_empty() {
+        info!(
+            count = trusted_proxies.len(),
+            "configured trusted reverse proxies for client IP extraction"
+        );
+    }
 
     // Validate JWT_SECRET up front before connecting to PostgreSQL.
     let jwt_secret = match config.jwt_secret.as_deref() {
@@ -145,11 +177,12 @@ pub async fn run(config: PanelConfig) -> Result<()> {
     let state = Arc::new(AppState {
         config,
         db,
-        pki,
-        agent,
+        pki: RwLock::new(pki),
+        agent: RwLock::new(agent),
         cipher,
         jwt_secret,
         login_limiter,
+        trusted_proxies,
         deploy_locks: Mutex::new(HashMap::new()),
     });
 
@@ -439,23 +472,35 @@ https://{{domain}} {
 
     #[test]
     fn h09_node_field_validation_blocks_injection_and_invalid_inputs() {
-        assert!(validate_node_fields("eu-1", "10.164.0.9", 2222, "caddyfile").is_ok());
-        assert!(validate_node_fields("eu-2", "node-1.example.com", 443, "json").is_ok());
-        assert!(validate_node_fields("v6", "::1", 2222, "caddyfile").is_ok());
-        assert!(validate_node_fields("v6b", "[2001:db8::1]", 2222, "caddyfile").is_ok());
+        assert!(validate_node_fields("eu-1", "10.164.0.9", 2222, "DE", "caddyfile").is_ok());
+        assert!(
+            validate_node_fields("eu-2", "node-1.example.com", 443, "eu-central", "json").is_ok()
+        );
+        assert!(validate_node_fields("v6", "::1", 2222, "", "caddyfile").is_ok());
+        assert!(validate_node_fields("v6b", "[2001:db8::1]", 2222, "NL", "caddyfile").is_ok());
 
-        // Invalid names / ports / formats
-        assert!(validate_node_fields("", "10.0.0.1", 2222, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "", 2222, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "10.0.0.1", 0, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "10.0.0.1", 99999, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "10.0.0.1", 2222, "yaml").is_err());
+        // Invalid names / regions / ports / formats
+        assert!(validate_node_fields("", "10.0.0.1", 2222, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "", 2222, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "10.0.0.1", 0, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "10.0.0.1", 99999, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "10.0.0.1", 2222, "", "yaml").is_err());
+
+        // Directive / quote / brace / newline injection in node.name or node.region
+        assert!(
+            validate_node_fields("n1\"\nrespond 200", "10.0.0.1", 2222, "", "caddyfile").is_err()
+        );
+        assert!(validate_node_fields("n1 { evil }", "10.0.0.1", 2222, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "10.0.0.1", 2222, "DE\"}\n#", "caddyfile").is_err());
+        assert!(validate_node_fields("-leading-dash", "10.0.0.1", 2222, "", "caddyfile").is_err());
 
         // URL / authority injection & metadata IP
-        assert!(validate_node_fields("n1", "127.0.0.1:9100/metrics#", 2222, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "user@10.0.0.1", 2222, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "example.com:8443", 2222, "caddyfile").is_err());
-        assert!(validate_node_fields("n1", "169.254.169.254", 2222, "caddyfile").is_err());
+        assert!(
+            validate_node_fields("n1", "127.0.0.1:9100/metrics#", 2222, "", "caddyfile").is_err()
+        );
+        assert!(validate_node_fields("n1", "user@10.0.0.1", 2222, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "example.com:8443", 2222, "", "caddyfile").is_err());
+        assert!(validate_node_fields("n1", "169.254.169.254", 2222, "", "caddyfile").is_err());
     }
 
     #[test]
@@ -530,15 +575,299 @@ https://{{domain}} {
         let yaml = crate::api::build_node_compose_yaml(9481, "TEST_BASE64_CERT==", "caddyfile");
         assert!(yaml.contains("AGENT_PORT: \"9481\""));
         assert!(yaml.contains("NODE_CERT: \"TEST_BASE64_CERT==\""));
-        assert!(yaml.contains("RADDY_CONFIG_PATH: /etc/raddy/Raddyfile"));
-        assert!(yaml.contains("metrics_addr unix:///etc/raddy/metrics.sock"));
-        assert!(yaml.contains("RADDY_METRICS_URL: unix:///etc/raddy/metrics.sock"));
+        assert!(!yaml.contains("init:"));
         assert_eq!(yaml.matches("network_mode: host").count(), 2);
         assert!(yaml.contains("pid: \"service:raddy\""));
 
         let json_yaml = crate::api::build_node_compose_yaml(9481, "TEST_BASE64_CERT==", "json");
         assert!(json_yaml.contains("RADDY_CONFIG_PATH: /etc/raddy/raddy.json"));
         assert!(json_yaml.contains("--config\", \"/etc/raddy/raddy.json"));
-        assert!(json_yaml.contains("\"metrics_addr\":\"unix:///etc/raddy/metrics.sock\""));
+        assert!(!json_yaml.contains("init:"));
+    }
+
+    #[test]
+    fn dedup_uuids_preserves_order_and_drops_duplicates() {
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let c = Uuid::new_v4();
+        assert_eq!(crate::api::dedup_uuids(&[b, a, b, c, a]), vec![b, a, c]);
+        assert!(crate::api::dedup_uuids(&[]).is_empty());
+    }
+
+    #[test]
+    fn issue07_file_kind_inference_and_validation() {
+        use crate::api::{infer_file_kind, resolve_file_kind};
+
+        assert_eq!(infer_file_kind("tls/manual.key", None), "tls_key");
+        assert_eq!(
+            infer_file_kind("secrets/k.txt", Some("-----BEGIN PRIVATE KEY-----\nabc")),
+            "tls_key"
+        );
+        assert_eq!(infer_file_kind("tls/manual.crt", None), "tls_cert");
+        assert_eq!(
+            infer_file_kind("certs/fullchain.pem", Some("-----BEGIN CERTIFICATE-----")),
+            "tls_cert"
+        );
+        assert_eq!(infer_file_kind("edge-waf.rules", None), "waf_rules");
+        assert_eq!(infer_file_kind("cloudflare-ips.txt", None), "cidr_list");
+        assert_eq!(infer_file_kind("snippets/headers.conf", None), "snippet");
+
+        assert_eq!(
+            resolve_file_kind("", "tls/site.key", None).unwrap(),
+            "tls_key"
+        );
+        assert_eq!(
+            resolve_file_kind("snippet", "tls/site.key", None).unwrap(),
+            "snippet"
+        );
+        assert!(resolve_file_kind("invalid_kind", "a.txt", None).is_err());
+    }
+
+    #[test]
+    fn issue10_json_template_renderer_escapes_strings_and_types_bare_values() {
+        use crate::template::{render_config_for_format, render_json_for_validation_preview};
+
+        let raw = r#"{
+  "http_addr": {{listen}},
+  "workers": {{workers}},
+  "debug": {{debug}},
+  "banner": "node={{node.name}} msg={{greeting}}"
+}"#;
+        let rendered = render_config_for_format(
+            "json",
+            raw,
+            "eu-fra-1",
+            "10.0.0.5",
+            "DE",
+            Some(&json!({ "listen": ":8080", "workers": "4", "debug": "false" })),
+            &json!({ "greeting": "hi \"world\"\nline2" }),
+        );
+        assert!(rendered.unresolved.is_empty());
+        let parsed: serde_json::Value = serde_json::from_str(&rendered.rendered).unwrap();
+        assert_eq!(parsed["http_addr"], ":8080");
+        assert_eq!(parsed["workers"], 4);
+        assert_eq!(parsed["debug"], false);
+        assert_eq!(parsed["banner"], "node=eu-fra-1 msg=hi \"world\"\nline2");
+
+        // Validation preview substitutes dummy valid JSON tokens for unresolved variables while still reporting them.
+        let preview = render_json_for_validation_preview(
+            raw,
+            "preview-node",
+            "127.0.0.1",
+            "DE",
+            None,
+            &json!({}),
+        );
+        assert_eq!(
+            preview.unresolved,
+            vec!["debug", "greeting", "listen", "workers"]
+        );
+        assert!(serde_json::from_str::<serde_json::Value>(&preview.rendered).is_ok());
+    }
+
+    #[test]
+    fn issue11_trusted_proxy_ip_extraction_and_failed_only_rate_limiting() {
+        use axum::http::{HeaderMap, HeaderValue};
+
+        use crate::auth::{extract_client_ip, parse_trusted_proxies};
+
+        let trusted =
+            parse_trusted_proxies(&["127.0.0.1".to_owned(), "10.0.0.0/8".to_owned()]).unwrap();
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            HeaderValue::from_static("1.2.3.4, 198.51.100.42, 10.1.2.3"),
+        );
+
+        // Untrusted peer cannot spoof X-Forwarded-For!
+        let untrusted_peer: IpAddr = "203.0.113.9".parse().unwrap();
+        assert_eq!(
+            extract_client_ip(untrusted_peer, &headers, &trusted),
+            untrusted_peer
+        );
+
+        // Trusted reverse proxy selects right-most untrusted hop (198.51.100.42), ignoring spoofed 1.2.3.4!
+        let trusted_peer: IpAddr = "127.0.0.1".parse().unwrap();
+        let expected_client: IpAddr = "198.51.100.42".parse().unwrap();
+        assert_eq!(
+            extract_client_ip(trusted_peer, &headers, &trusted),
+            expected_client
+        );
+
+        // Rate limiter: 25 valid logins in a row NEVER lock out the admin!
+        let limiter = LoginRateLimiter::new(3);
+        for _ in 0..25 {
+            assert!(limiter.reserve(expected_client, "admin").is_ok());
+            limiter.release_on_success(expected_client, "admin");
+        }
+
+        // 3 failed logins for "admin" trigger 429 on the 4th attempt for "admin",
+        // while "ops" from the same NAT IP can still log in!
+        assert!(limiter.reserve(expected_client, "admin").is_ok());
+        assert!(limiter.reserve(expected_client, "admin").is_ok());
+        assert!(limiter.reserve(expected_client, "admin").is_ok());
+        assert!(limiter.reserve(expected_client, "admin").is_err());
+
+        assert!(limiter.reserve(expected_client, "ops").is_ok());
+        limiter.release_on_success(expected_client, "ops");
+    }
+
+    #[tokio::test]
+    async fn issue09_and_31_csrf_http2_authority_cookie_rejection_and_csp_headers() {
+        use axum::{Router, middleware, routing::post};
+
+        let app = Router::new()
+            .route("/mutate", post(|| async { "ok" }))
+            .layer(middleware::from_fn(crate::auth::csrf_origin_guard))
+            .layer(middleware::from_fn(crate::security_headers));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let origin = format!("http://{addr}");
+        let cookie = format!("{}=test-jwt", crate::auth::SESSION_COOKIE);
+
+        // 1. Cookie-authenticated mutation WITHOUT Origin/Referer must be rejected 403!
+        let h1 = reqwest::Client::new();
+        let resp_no_origin = h1
+            .post(format!("http://{addr}/mutate"))
+            .header("Cookie", &cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_no_origin.status(), reqwest::StatusCode::FORBIDDEN);
+        assert_eq!(
+            resp_no_origin
+                .headers()
+                .get("content-security-policy")
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            crate::PANEL_CSP
+        );
+
+        // 2. Cookie-authenticated mutation over HTTP/2 (`h2c`, :authority without Host header) WITH same-origin Origin succeeds!
+        let h2 = reqwest::Client::builder()
+            .http2_prior_knowledge()
+            .build()
+            .unwrap();
+        let resp_h2_ok = h2
+            .post(format!("http://{addr}/mutate"))
+            .header("Cookie", &cookie)
+            .header("Origin", &origin)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_h2_ok.status(), reqwest::StatusCode::OK);
+        assert_eq!(resp_h2_ok.version(), reqwest::Version::HTTP_2);
+
+        // 3. Cross-origin over HTTP/2 is rejected 403!
+        let resp_h2_evil = h2
+            .post(format!("http://{addr}/mutate"))
+            .header("Cookie", &cookie)
+            .header("Origin", "https://evil.example.com")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp_h2_evil.status(), reqwest::StatusCode::FORBIDDEN);
+
+        srv.abort();
+    }
+
+    #[tokio::test]
+    async fn issue19_agent_bounded_response_cap_and_client_cert_rotation() {
+        use axum::{Router, routing::get};
+
+        use crate::agent_client::read_bounded_bytes;
+
+        let pki = PanelPki::generate().unwrap();
+        let s1 = pki.status_summary();
+        assert!(s1.ok);
+        let rotated = pki.with_rotated_client_cert().unwrap();
+        let s2 = rotated.status_summary();
+        assert!(s2.ok);
+        assert_eq!(s1.ca_sha256, s2.ca_sha256);
+        assert_ne!(s1.client_sha256, s2.client_sha256);
+        assert!(AgentClient::from_pki(&rotated).is_ok());
+
+        let app = Router::new()
+            .route("/small", get(|| async { "hello" }))
+            .route("/oversized", get(|| async { vec![b'x'; 16 * 1024] }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let http = reqwest::Client::new();
+        let ok_resp = http
+            .get(format!("http://{addr}/small"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(read_bounded_bytes(ok_resp, 1024).await.unwrap(), b"hello");
+
+        let big_resp = http
+            .get(format!("http://{addr}/oversized"))
+            .send()
+            .await
+            .unwrap();
+        assert!(read_bounded_bytes(big_resp, 1024).await.is_err());
+
+        srv.abort();
+    }
+
+    #[test]
+    fn issue18_and_30_line_diff_bundle_hash_and_systemd_snippet() {
+        use crate::{
+            agent_client::AgentManagedFile,
+            api::{build_agent_env_snippet, build_systemd_snippet, compute_payload_files_sha256},
+            template::compute_line_diff,
+        };
+
+        let diff = compute_line_diff(
+            ":80 {\n  respond \"v1\" 200\n}\n",
+            ":80 {\n  respond \"v2\" 200\n}\n",
+        );
+        assert!(diff.has_changes);
+        assert_eq!(diff.added_count, 1);
+        assert_eq!(diff.removed_count, 1);
+
+        let h1 = compute_payload_files_sha256(&[
+            AgentManagedFile {
+                rel_path: "b.txt".into(),
+                content: "2".into(),
+                is_secret: false,
+            },
+            AgentManagedFile {
+                rel_path: "a.txt".into(),
+                content: "1".into(),
+                is_secret: true,
+            },
+        ]);
+        let h2 = compute_payload_files_sha256(&[
+            AgentManagedFile {
+                rel_path: "a.txt".into(),
+                content: "1".into(),
+                is_secret: true,
+            },
+            AgentManagedFile {
+                rel_path: "b.txt".into(),
+                content: "2".into(),
+                is_secret: false,
+            },
+        ]);
+        assert_eq!(h1, h2);
+
+        let env_snip = build_agent_env_snippet(8481, "CERT==", "caddyfile");
+        assert!(!env_snip.contains("\nRADDY_METRICS_URL="));
+        let sys_snip = build_systemd_snippet(8481, "CERT==", "json");
+        assert!(sys_snip.contains("User=raddy"));
+        assert!(sys_snip.contains("RADDY_CONFIG_PATH=/etc/raddy/raddy.json"));
+        assert!(sys_snip.contains("systemctl enable --now raddy-agent.service"));
     }
 }

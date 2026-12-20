@@ -1,7 +1,9 @@
 /target
 /web/node_modules
 /web/dist
+/web/dist-demo
 /web/tsconfig.tsbuildinfo
 /.env
+/deploy/.env
 *.log
 .DS_Store

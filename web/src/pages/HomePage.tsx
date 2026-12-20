@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Plus } from 'lucide-react';
+import { ArrowRight, Plus, RefreshCw } from 'lucide-react';
 import {
   api,
   formatSpeed,
@@ -16,10 +16,12 @@ import {
   CpuRamBars,
   PageHeader,
   StatusDot,
+  btnGhostCls,
   btnPrimaryCls,
   regionFlag,
   useLiquidPill,
   useOscilloscopeSeries,
+  type ConfirmOptions,
 } from '../components/ui';
 import { useI18n, type TranslationKey } from '../i18n';
 
@@ -54,6 +56,9 @@ export function HomePage({
   onNavigate,
   onOpenNode,
   onAddNode,
+  onRefresh,
+  onConfirm,
+  notify,
 }: {
   data: DashboardData;
   nodes: NodeRow[];
@@ -64,11 +69,15 @@ export function HomePage({
   onNavigate: (route: NavRoute) => void;
   onOpenNode: (nodeId: string) => void;
   onAddNode: () => void;
+  onRefresh?: () => Promise<void>;
+  onConfirm?: (opts: ConfirmOptions) => void;
+  notify?: (kind: 'ok' | 'err', text: string) => void;
 }) {
   const { t } = useI18n();
   const { fleet } = data;
   const [metric, setMetric] = useState<OverviewMetric>('throughput');
   const [buckets, setBuckets] = useState<SeriesBucket[]>([]);
+  const [syncingDrifted, setSyncingDrifted] = useState(false);
   const hydratedSigRef = useRef('');
   const lastLiveStampRef = useRef('');
 
@@ -199,15 +208,57 @@ export function HomePage({
     return peak;
   }, [buckets, activeStreams]);
 
+  const handleSyncDrifted = () => {
+    if (fleet.drifted <= 0) return;
+    const runSync = async () => {
+      setSyncingDrifted(true);
+      try {
+        const res = await api.syncDriftedNodes();
+        notify?.(
+          res.ok ? 'ok' : 'err',
+          t('nodes.syncDriftedDone', { synced: res.synced, total: res.total }),
+        );
+        await onRefresh?.();
+      } catch (e) {
+        notify?.('err', (e as Error).message);
+      } finally {
+        setSyncingDrifted(false);
+      }
+    };
+    if (onConfirm) {
+      onConfirm({
+        title: t('nodes.syncDriftedConfirmTitle', { count: fleet.drifted }),
+        description: t('nodes.syncDriftedConfirmDesc'),
+        confirmLabel: t('nodes.syncDrifted', { count: fleet.drifted }),
+        onConfirm: runSync,
+      });
+    } else {
+      void runSync();
+    }
+  };
+
   return (
     <div className="animate-page-enter space-y-5">
       <PageHeader
         title={t('home.title')}
         actions={
-          <button type="button" onClick={onAddNode} className={btnPrimaryCls}>
-            <Plus className="h-3.5 w-3.5" />
-            {t('home.addNode')}
-          </button>
+          <>
+            {fleet.drifted > 0 && (
+              <button
+                type="button"
+                disabled={syncingDrifted}
+                onClick={handleSyncDrifted}
+                className={`${btnGhostCls} border-amber-400/25 bg-amber-500/10 text-amber-200 hover:bg-amber-500/18`}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingDrifted ? 'animate-spin' : ''}`} />
+                {t('nodes.syncDrifted', { count: fleet.drifted })}
+              </button>
+            )}
+            <button type="button" onClick={onAddNode} className={btnPrimaryCls}>
+              <Plus className="h-3.5 w-3.5" />
+              {t('home.addNode')}
+            </button>
+          </>
         }
       />
 
@@ -221,8 +272,16 @@ export function HomePage({
           <div className="text-[11.5px] font-medium text-[#7e8599]">{t('home.nodesOnline')}</div>
           <div className="mt-2 flex items-center gap-2.5 text-2xl font-medium tracking-tight text-[#f4f5f8]">
             <StatusDot
-              status={fleet.online > 0 ? 'online' : 'unknown'}
-              glow={fleet.online > 0}
+              status={
+                fleet.online > 0
+                  ? 'online'
+                  : fleet.degraded > 0
+                    ? 'degraded'
+                    : fleet.offline > 0
+                      ? 'offline'
+                      : 'unknown'
+              }
+              glow={fleet.online > 0 || fleet.degraded > 0}
               pulseKey={liveTick}
             />
             <span>
@@ -232,14 +291,21 @@ export function HomePage({
           </div>
           <div
             className={`mt-1.5 text-[11.5px] ${
-              fleet.offline > 0 ? 'text-amber-300/85' : 'text-[#7e8599]'
+              fleet.offline > 0 || fleet.degraded > 0 ? 'text-amber-300/85' : 'text-[#7e8599]'
             }`}
           >
-            {fleet.offline > 0
-              ? t('home.offlineCount', { count: fleet.offline })
-              : fleet.total > 0
-                ? t('home.allOnline')
-                : t('home.noNodes')}
+            {fleet.offline > 0 && fleet.degraded > 0
+              ? t('home.offlineAndDegraded', {
+                  offline: fleet.offline,
+                  degraded: fleet.degraded,
+                })
+              : fleet.offline > 0
+                ? t('home.offlineCount', { count: fleet.offline })
+                : fleet.degraded > 0
+                  ? t('home.degradedCount', { count: fleet.degraded })
+                  : fleet.total > 0
+                    ? t('home.allOnline')
+                    : t('home.noNodes')}
           </div>
         </button>
 
@@ -397,6 +463,11 @@ export function HomePage({
                           {flag ? `${flag} ` : ''}
                           {n.name}
                         </span>
+                        {n.drifted && (
+                          <span className="shrink-0 rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            {t('nodes.driftedBadge')}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 pl-4 text-[11px] text-[#7e8599] tabular-nums">
                         <span>

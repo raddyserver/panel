@@ -7,10 +7,17 @@ import type {
   DashboardData,
   ManagedFileRow,
   MetricPointRow,
+  NodeDiffResponse,
   NodeRow,
+  PkiStatusSummary,
   RevisionRow,
   TemplateRow,
 } from './api';
+import {
+  computeSimpleLineDiff,
+  inferManagedFileKind,
+  renderTemplateForFormat,
+} from './templateFormat';
 
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const uid = () =>
@@ -27,45 +34,21 @@ function buildDemoComposeYaml(
   format: 'caddyfile' | 'json' = 'caddyfile',
 ): string {
   const isJson = format === 'json';
-  const configPath = isJson ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
-  const initWrite = isJson
-    ? `        if [ ! -f /etc/raddy/raddy.json ]; then
-          printf '{"metrics_addr":"unix:///etc/raddy/metrics.sock","sites":[{"hosts":["*"],"tls":false,"responses":[{"path":"/healthz","status":200,"body":"ok"}]}]}\\n' > /etc/raddy/raddy.json
-          chown 10001:10001 /etc/raddy/raddy.json
-        fi`
-    : `        if [ ! -f /etc/raddy/Raddyfile ]; then
-          printf '{\\n    metrics_addr unix:///etc/raddy/metrics.sock\\n}\\n\\n:80 {\\n    respond /healthz "ok" 200\\n}\\n' > /etc/raddy/Raddyfile
-          chown 10001:10001 /etc/raddy/Raddyfile
-        fi`;
   const raddyEntrypoint = isJson
     ? `\n    entrypoint: ["/usr/local/bin/raddy", "--config", "/etc/raddy/raddy.json"]\n    command: ["run"]`
     : '';
+  const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
-  init:
-    image: ghcr.io/raddyserver/agent:v0.1.0-rc.4
-    user: "0:0"
-    entrypoint: ["/bin/sh", "-ec"]
-    command:
-      - |
-        chown -R 10001:10001 /etc/raddy
-${initWrite}
-    volumes:
-      - raddy_etc:/etc/raddy
-    restart: "no"
-
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.12${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.13${raddyEntrypoint}
     restart: unless-stopped
-    depends_on:
-      init:
-        condition: service_completed_successfully
     network_mode: host
     volumes:
       - raddy_etc:/etc/raddy
       - raddy_data:/data
 
   agent:
-    image: ghcr.io/raddyserver/agent:v0.1.0-rc.4
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.5
     restart: unless-stopped
     depends_on:
       raddy:
@@ -74,16 +57,72 @@ ${initWrite}
     pid: "service:raddy"
     environment:
       AGENT_PORT: "${agentPort}"
-      NODE_CERT: "${nodeCert}"
-      RADDY_BIN: /usr/local/bin/raddy
-      RADDY_CONFIG_PATH: ${configPath}
-      RADDY_METRICS_URL: unix:///etc/raddy/metrics.sock
+      NODE_CERT: "${nodeCert}"${agentConfigEnv}
     volumes:
       - raddy_etc:/etc/raddy
 
 volumes:
   raddy_etc:
   raddy_data:
+`;
+}
+
+function buildDemoEnvSnippet(
+  agentPort: number,
+  nodeCert: string,
+  format: 'caddyfile' | 'json' = 'caddyfile',
+): string {
+  const cfgPath = format === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
+  return `AGENT_PORT=${agentPort}\nNODE_CERT=${nodeCert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=${cfgPath}\n# RADDY_METRICS_URL is optional; raddy-agent auto-discovers /etc/raddy/metrics.sock and /run/raddy/metrics.sock\n`;
+}
+
+function buildDemoSystemdSnippet(
+  agentPort: number,
+  nodeCert: string,
+  format: 'caddyfile' | 'json' = 'caddyfile',
+): string {
+  const cfgPath = format === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
+  return `# 1. Write /etc/raddy/agent.env (0600, owned by raddy:raddy)
+sudo install -d -m 0750 -o raddy -g raddy /etc/raddy /etc/raddy/managed
+sudo tee /etc/raddy/agent.env > /dev/null <<'EOF'
+AGENT_PORT=${agentPort}
+NODE_CERT=${nodeCert}
+RADDY_BIN=/usr/local/bin/raddy
+RADDY_CONFIG_PATH=${cfgPath}
+EOF
+sudo chown raddy:raddy /etc/raddy/agent.env
+sudo chmod 0600 /etc/raddy/agent.env
+
+# 2. Install & start raddy-agent.service (runs as User=raddy alongside raddy.service)
+sudo tee /etc/systemd/system/raddy-agent.service > /dev/null <<'EOF'
+[Unit]
+Description=Raddy Node Agent (mTLS configuration & telemetry daemon)
+After=network-online.target raddy.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=raddy
+Group=raddy
+UMask=0027
+EnvironmentFile=/etc/raddy/agent.env
+ExecStart=/usr/local/bin/raddy-agent
+Restart=on-failure
+RestartSec=3s
+KillMode=process
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+MemoryDenyWriteExecute=true
+ReadWritePaths=/etc/raddy -/run/raddy
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+sudo systemctl daemon-reload
+sudo systemctl enable --now raddy-agent.service
 `;
 }
 
@@ -133,7 +172,6 @@ export function createDemoApi(): ApiClient {
       format: 'caddyfile',
       body: `{
     profile nginx-1.28-openssl-3
-    metrics_addr unix:///etc/raddy/metrics.sock
     h2_keepalive_interval off
     tcp_keepalive 300s 30s 4
     tls_alpn_mode nginx
@@ -175,7 +213,6 @@ https://{{domain}} {
       format: 'caddyfile',
       body: `{
     profile nginx-1.28-openssl-3
-    metrics_addr unix:///etc/raddy/metrics.sock
     trusted_proxies_file managed/cloudflare-ips.txt
     real_ip_header CF-Connecting-IP
 }
@@ -209,7 +246,6 @@ https://{{domain}} {
       description: '',
       format: 'caddyfile',
       body: `{
-    metrics_addr unix:///etc/raddy/metrics.sock
     tcp_keepalive 180s 30s 4
 }
 
@@ -236,7 +272,6 @@ tcp://:443 {
       format: 'caddyfile',
       body: `{
     default_sni_catchall on
-    metrics_addr unix:///etc/raddy/metrics.sock
 }
 
 https://{{domain}} {
@@ -257,15 +292,12 @@ https://{{domain}} {
       description: '',
       format: 'json',
       body: `{
-  "global": {
-    "metrics_addr": "unix:///etc/raddy/metrics.sock",
-    "h2_profile": "nginx"
-  },
+  "h2_profile": "nginx",
   "sites": [
     {
-      "listen": ":443",
+      "listen": "0.0.0.0:443",
       "hosts": ["{{domain}}"],
-      "upstream": "{{upstream}}"
+      "upstreams": ["{{upstream}}"]
     }
   ]
 }
@@ -599,8 +631,8 @@ header {
       vars: { domain: 'fra1.example.com', upstream: 'h2c+unix///run/xray/xhttp.sock' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.8',
-      agent_version: '0.1.0',
+      raddy_version: 'raddy 0.6.0-rc.13',
+      agent_version: '0.1.0-rc.5',
       active_config_sha256: fakeSha('de-fra-1'),
       last_deployed_sha256: fakeSha('de-fra-1'),
       last_error: null,
@@ -625,8 +657,8 @@ header {
       vars: { domain: 'ams2.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.8',
-      agent_version: '0.1.0',
+      raddy_version: 'raddy 0.6.0-rc.13',
+      agent_version: '0.1.0-rc.5',
       active_config_sha256: fakeSha('nl-ams-2'),
       last_deployed_sha256: fakeSha('nl-ams-2'),
       last_error: null,
@@ -651,8 +683,8 @@ header {
       vars: { domain: 'cdn.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.8',
-      agent_version: '0.1.0',
+      raddy_version: 'raddy 0.6.0-rc.13',
+      agent_version: '0.1.0-rc.5',
       active_config_sha256: fakeSha('fi-hel-1'),
       last_deployed_sha256: fakeSha('fi-hel-1'),
       last_error: null,
@@ -677,8 +709,8 @@ header {
       vars: {},
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.8',
-      agent_version: '0.1.0',
+      raddy_version: 'raddy 0.6.0-rc.13',
+      agent_version: '0.1.0-rc.5',
       active_config_sha256: fakeSha('us-nyc-1'),
       last_deployed_sha256: fakeSha('us-nyc-1'),
       last_error: null,
@@ -820,16 +852,132 @@ header {
   });
 
   const audit: AuditRow[] = [];
-  const revisions: RevisionRow[] = nodes.map((n) => {
+  let demoClientCertSha = fakeSha('demo-panel-client-cert-initial');
+  let demoClientNotAfter = daysFromNowIso(730);
+
+  function renderDemoDesired(n: NodeRow): {
+    hasConfig: boolean;
+    format: 'caddyfile' | 'json';
+    rendered: string;
+    sha256: string | null;
+    unresolved: string[];
+    filesSha256: string;
+    attachedFilesMeta: Array<{ rel_path: string; is_secret: boolean; bytes: number; sha256: string }>;
+  } {
     const tpl = templates.find((t) => t.id === n.template_id);
-    const rendered = n.override_body || tpl?.body || '';
+    const hasCustom = Boolean(n.override_body?.trim());
+    const raw = hasCustom ? (n.override_body ?? '') : (tpl?.body ?? '');
+    const fmt: 'caddyfile' | 'json' = hasCustom ? n.format : (tpl?.format ?? n.format);
+    const hasConfig = Boolean(hasCustom || tpl);
+    const res = hasConfig
+      ? renderTemplateForFormat(fmt, raw, n.name, n.host, n.region, tpl?.default_vars, n.vars)
+      : { rendered: '', unresolved: [] };
+
+    const attachedFilesMeta: Array<{
+      rel_path: string;
+      is_secret: boolean;
+      bytes: number;
+      sha256: string;
+    }> = [];
+    for (const fid of n.file_ids ?? []) {
+      const f = files.find((x) => x.id === fid);
+      if (f) {
+        const plainLen = f.is_secret ? (secretContents.get(f.id)?.length ?? 64) : f.content.length;
+        attachedFilesMeta.push({
+          rel_path: f.rel_path,
+          is_secret: f.is_secret,
+          bytes: plainLen,
+          sha256: f.sha256,
+        });
+      }
+    }
+    for (const cid of n.cert_ids ?? []) {
+      const c = certificates.find((x) => x.id === cid && x.has_cert && x.sha256);
+      if (c && c.sha256) {
+        attachedFilesMeta.push({
+          rel_path: `certs/${c.name}.crt`,
+          is_secret: false,
+          bytes: 1280,
+          sha256: c.sha256,
+        });
+        attachedFilesMeta.push({
+          rel_path: `certs/${c.name}.key`,
+          is_secret: true,
+          bytes: 241,
+          sha256: fakeSha(`key:${c.sha256}`),
+        });
+      }
+    }
+    attachedFilesMeta.sort((a, b) => a.rel_path.localeCompare(b.rel_path));
+    const canonical = attachedFilesMeta
+      .map((e) => `${e.rel_path}\t${e.sha256}\t${e.is_secret ? '1' : '0'}\n`)
+      .join('');
+
+    return {
+      hasConfig,
+      format: fmt,
+      rendered: res.rendered,
+      sha256: hasConfig ? fakeSha(res.rendered) : null,
+      unresolved: res.unresolved,
+      filesSha256: fakeSha(canonical),
+      attachedFilesMeta,
+    };
+  }
+
+  function decorateDemoNode(n: NodeRow, includeLinks: boolean): NodeRow {
+    const d = renderDemoDesired(n);
+    const reasons: string[] = [];
+    if (
+      n.active_config_sha256 &&
+      n.last_deployed_sha256 &&
+      n.active_config_sha256 !== n.last_deployed_sha256
+    ) {
+      reasons.push('disk');
+    }
+    if (d.sha256) {
+      if (n.last_deployed_sha256) {
+        if (n.last_deployed_sha256 !== d.sha256) reasons.push('config');
+      } else if (
+        (n.status === 'online' || n.status === 'degraded') &&
+        n.active_config_sha256 !== d.sha256
+      ) {
+        reasons.push('config');
+      }
+    }
+    if (
+      n.last_deployed_sha256 &&
+      n.last_deployed_files_sha256 &&
+      n.last_deployed_files_sha256 !== d.filesSha256
+    ) {
+      reasons.push('files');
+    }
+    const base: NodeRow = {
+      ...n,
+      drifted: n.enabled && reasons.length > 0,
+      drift_reasons: n.enabled ? reasons : [],
+      desired_config_sha256: d.sha256,
+      desired_files_sha256: d.filesSha256,
+    };
+    if (!includeLinks) {
+      const { file_ids: _f, cert_ids: _c, ...rest } = base;
+      return rest;
+    }
+    return base;
+  }
+
+  // Align initial demo node hashes with rendered templates so initial demo state starts synced (0 drifted).
+  const revisions: RevisionRow[] = nodes.map((n) => {
+    const d = renderDemoDesired(n);
+    n.active_config_sha256 = d.sha256;
+    n.last_deployed_sha256 = d.sha256;
+    n.last_deployed_files_sha256 = d.filesSha256;
     return {
       id: uid(),
       node_id: n.id,
       revision_num: 1,
-      format: tpl?.format ?? n.format,
-      rendered_content: rendered,
-      sha256: n.active_config_sha256 ?? fakeSha(rendered),
+      format: d.format,
+      rendered_content: d.rendered,
+      sha256: d.sha256 ?? fakeSha(d.rendered),
       status: 'applied',
       error_output: null,
       created_by: 'demo',
@@ -844,7 +992,8 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-demo',
+      panel_version: '0.1.0-rc.5-demo',
+      git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
     completeSetup: async (username) => ({
@@ -886,13 +1035,14 @@ header {
         bytesIn += r?.stream?.bytes_in ?? 0;
         bytesOut += r?.stream?.bytes_out ?? 0;
       }
+      const driftedCount = nodes.filter((n) => decorateDemoNode(n, false).drifted).length;
       return {
         fleet: {
           total: nodes.length,
           online,
           degraded,
           offline,
-          drifted: 0,
+          drifted: driftedCount,
           active_connections: activeConnections,
           pool_active_streams: poolStreams,
           pool_waiters: 0,
@@ -907,12 +1057,11 @@ header {
     },
     audit: async () => audit,
 
-    listNodes: async () =>
-      nodes.map(({ file_ids: _f, cert_ids: _c, ...rest }) => ({ ...rest })),
+    listNodes: async () => nodes.map((n) => decorateDemoNode(n, false)),
     getNode: async (id) => {
       const found = nodes.find((n) => n.id === id);
       if (!found) throw new Error('Node not found');
-      return { ...found };
+      return decorateDemoNode(found, true);
     },
     createNode: async (payload) => {
       await wait(250);
@@ -922,6 +1071,7 @@ header {
       const port = Number(payload.agent_port ?? 8481);
       const region = String(payload.region ?? 'DE');
       const templateId = (payload.template_id as string | null) ?? null;
+      const fmt: 'caddyfile' | 'json' = payload.format === 'json' ? 'json' : 'caddyfile';
       const vars = (payload.vars as Record<string, unknown>) ?? {};
       const live: LiveState = {
         cpu: 8,
@@ -945,15 +1095,16 @@ header {
         tags: [],
         enabled: true,
         template_id: templateId,
-        format: 'caddyfile',
+        format: fmt,
         override_body: null,
         vars,
         status: 'unknown',
         raddy_healthy: true,
-        raddy_version: 'raddy 0.6.0-rc.8',
-        agent_version: '0.1.0',
+        raddy_version: 'raddy 0.6.0-rc.13',
+        agent_version: '0.1.0-rc.5',
         active_config_sha256: null,
         last_deployed_sha256: null,
+        last_deployed_files_sha256: null,
         last_error: null,
         last_seen_at: new Date().toISOString(),
         last_metrics: makeMetricsPayload(live),
@@ -964,32 +1115,34 @@ header {
       };
       nodes = [...nodes, node];
       historyMap.set(id, [{ recorded_at: new Date().toISOString(), payload: node.last_metrics }]);
-      // Simulate agent coming online after 3 seconds
       setTimeout(() => {
         const target = nodes.find((x) => x.id === id);
         if (target) target.status = 'online';
       }, 3000);
       const demoCert =
         'eyJjYV9jZXJ0X3BlbSI6IkRFTU9fQ0FfQ0VSVCIsInNlcnZlcl9jZXJ0X3BlbSI6IkRFTU9fU0VSVkVSX0NFUlQifQ==';
-      const cfgPath = node.format === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
       return {
-        node: { ...node },
+        node: decorateDemoNode(node, true),
         node_cert: demoCert,
-        agent_env_snippet: `AGENT_PORT=${port}\nNODE_CERT=${demoCert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=${cfgPath}\nRADDY_METRICS_URL=unix:///etc/raddy/metrics.sock\n`,
+        agent_env_snippet: buildDemoEnvSnippet(port, demoCert, node.format),
         agent_compose_yaml: buildDemoComposeYaml(port, demoCert, node.format),
+        agent_systemd_snippet: buildDemoSystemdSnippet(port, demoCert, node.format),
       };
     },
     updateNode: async (id, payload) => {
       await wait(160);
       const node = nodes.find((n) => n.id === id);
       if (!node) throw new Error('Node not found');
+      const prevHost = node.host;
       if (payload.name !== undefined) node.name = String(payload.name);
       if (payload.host !== undefined) node.host = String(payload.host);
       if (payload.agent_port !== undefined) node.agent_port = Number(payload.agent_port);
       if (payload.region !== undefined) node.region = String(payload.region);
-      if (payload.template_id !== undefined) node.template_id = (payload.template_id as string | null);
+      if (payload.template_id !== undefined) node.template_id = payload.template_id as string | null;
       if (payload.format === 'caddyfile' || payload.format === 'json') node.format = payload.format;
-      if (payload.override_body !== undefined) node.override_body = (payload.override_body as string | null);
+      if (payload.override_body !== undefined) {
+        node.override_body = payload.override_body as string | null;
+      }
       if (payload.vars !== undefined) node.vars = payload.vars as Record<string, unknown>;
       if (payload.file_ids !== undefined) node.file_ids = payload.file_ids as string[];
       if (payload.cert_ids !== undefined) {
@@ -1013,7 +1166,20 @@ header {
         }
       }
       node.updated_at = new Date().toISOString();
-      return { ...node };
+      const hostChanged = prevHost.toLowerCase() !== node.host.toLowerCase();
+      const decorated = decorateDemoNode(node, true);
+      if (hostChanged) {
+        const reissuedCert = 'eyJyZWlzc3VlZCI6dHJ1ZSwiaG9zdCI6Im5ldy1zYW4ifQ==';
+        return {
+          ...decorated,
+          cert_reissued: true,
+          node_cert: reissuedCert,
+          agent_env_snippet: buildDemoEnvSnippet(node.agent_port, reissuedCert, node.format),
+          agent_compose_yaml: buildDemoComposeYaml(node.agent_port, reissuedCert, node.format),
+          agent_systemd_snippet: buildDemoSystemdSnippet(node.agent_port, reissuedCert, node.format),
+        };
+      }
+      return { ...decorated, cert_reissued: false };
     },
     deleteNode: async (id) => {
       await wait(150);
@@ -1029,42 +1195,135 @@ header {
       const node = nodes.find((n) => n.id === id);
       const port = node?.agent_port ?? 8481;
       const fmt = node?.format ?? 'caddyfile';
-      const cfgPath = fmt === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
       const demoCert = 'eyJyb3RhdGVkIjp0cnVlLCJkZW1vIjoiMjAyNiJ9';
       return {
         node_cert: demoCert,
-        agent_env_snippet: `AGENT_PORT=${port}\nNODE_CERT=${demoCert}\nRADDY_BIN=/usr/local/bin/raddy\nRADDY_CONFIG_PATH=${cfgPath}\nRADDY_METRICS_URL=unix:///etc/raddy/metrics.sock\n`,
+        cert_sha256: fakeSha(demoCert),
+        agent_env_snippet: buildDemoEnvSnippet(port, demoCert, fmt),
         agent_compose_yaml: buildDemoComposeYaml(port, demoCert, fmt),
+        agent_systemd_snippet: buildDemoSystemdSnippet(port, demoCert, fmt),
       };
     },
     pollNode: async (id) => {
       await wait(120);
       const node = nodes.find((n) => n.id === id);
       if (!node) throw new Error('Node not found');
-      return { ...node };
+      return decorateDemoNode(node, false);
     },
     nodeMetrics: async (id, _minutes = 60, _signal?: AbortSignal) => [...(historyMap.get(id) ?? [])],
     renderNode: async (id) => {
       const node = nodes.find((n) => n.id === id);
-      const tpl = templates.find((t) => t.id === node?.template_id);
-      const rendered = node?.override_body || tpl?.body || '';
+      if (!node) throw new Error('Node not found');
+      const d = renderDemoDesired(node);
       return {
-        format: tpl?.format ?? 'caddyfile',
-        rendered,
-        sha256: fakeSha(rendered),
-        unresolved_vars: [],
-        files: [],
+        format: d.format,
+        rendered: d.rendered,
+        sha256: d.sha256 ?? fakeSha(''),
+        unresolved_vars: d.unresolved,
+        files: d.attachedFilesMeta.map(({ rel_path, is_secret, bytes }) => ({
+          rel_path,
+          is_secret,
+          bytes,
+        })),
+      };
+    },
+    nodeDiff: async (id): Promise<NodeDiffResponse> => {
+      await wait(120);
+      const node = nodes.find((n) => n.id === id);
+      if (!node) throw new Error('Node not found');
+      const d = renderDemoDesired(node);
+      const decorated = decorateDemoNode(node, true);
+      const lastRev = revisions.find((r) => r.node_id === id && r.status === 'applied');
+      const currentText = lastRev?.rendered_content ?? '';
+      return {
+        has_config: d.hasConfig,
+        format: d.format,
+        baseline_source: lastRev ? 'live_agent' : 'none',
+        current_sha256: lastRev?.sha256 ?? null,
+        desired_sha256: d.sha256,
+        unresolved_vars: d.unresolved,
+        drifted: Boolean(decorated.drifted),
+        drift_reasons: decorated.drift_reasons ?? [],
+        files_changed: (decorated.drift_reasons ?? []).includes('files'),
+        files: d.attachedFilesMeta,
+        diff: computeSimpleLineDiff(currentText, d.rendered),
+      };
+    },
+    syncDriftedNodes: async () => {
+      await wait(380);
+      const driftedList = nodes.filter((n) => decorateDemoNode(n, false).drifted);
+      const now = new Date().toISOString();
+      const results: Array<{ node_id: string; node_name: string; ok: boolean }> = [];
+      for (const node of driftedList) {
+        const d = renderDemoDesired(node);
+        const sha = d.sha256 ?? fakeSha(d.rendered);
+        const nextRevNum =
+          revisions
+            .filter((r) => r.node_id === node.id)
+            .reduce((max, r) => Math.max(max, r.revision_num), 0) + 1;
+        node.active_config_sha256 = sha;
+        node.last_deployed_sha256 = sha;
+        node.last_deployed_files_sha256 = d.filesSha256;
+        node.last_error = null;
+        revisions.unshift({
+          id: uid(),
+          node_id: node.id,
+          revision_num: nextRevNum,
+          format: d.format,
+          rendered_content: d.rendered,
+          sha256: sha,
+          status: 'applied',
+          error_output: null,
+          created_by: 'demo',
+          created_at: now,
+          applied_at: now,
+        });
+        results.push({ node_id: node.id, node_name: node.name, ok: true });
+      }
+      return {
+        ok: true,
+        total: driftedList.length,
+        synced: driftedList.length,
+        failed: 0,
+        results,
+      };
+    },
+    pkiStatus: async (): Promise<PkiStatusSummary> => ({
+      ok: true,
+      ca_sha256: fakeSha('demo-panel-root-ca'),
+      ca_not_after: daysFromNowIso(3650),
+      ca_remaining_secs: 3650 * 86400,
+      client_sha256: demoClientCertSha,
+      client_not_after: demoClientNotAfter,
+      client_remaining_secs: 730 * 86400,
+    }),
+    rotateClientCert: async () => {
+      await wait(180);
+      demoClientCertSha = fakeSha(`demo-panel-client-${Date.now()}`);
+      demoClientNotAfter = daysFromNowIso(730);
+      return {
+        ok: true,
+        pki: {
+          ok: true,
+          ca_sha256: fakeSha('demo-panel-root-ca'),
+          ca_not_after: daysFromNowIso(3650),
+          ca_remaining_secs: 3650 * 86400,
+          client_sha256: demoClientCertSha,
+          client_not_after: demoClientNotAfter,
+          client_remaining_secs: 730 * 86400,
+        },
       };
     },
     liveConfig: async (id) => {
+      const lastRev = revisions.find((r) => r.node_id === id && r.status === 'applied');
       const node = nodes.find((n) => n.id === id);
-      const tpl = templates.find((t) => t.id === node?.template_id);
-      const content = node?.override_body || tpl?.body || '';
+      const d = node ? renderDemoDesired(node) : null;
+      const content = lastRev?.rendered_content ?? d?.rendered ?? '';
       return {
-        path: '/etc/raddy/Raddyfile',
-        exists: true,
+        path: (node?.format ?? 'caddyfile') === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile',
+        exists: Boolean(lastRev),
         content,
-        sha256: fakeSha(content),
+        sha256: lastRev?.sha256 ?? (content ? fakeSha(content) : null),
       };
     },
     validateNode: async () => {
@@ -1087,15 +1346,16 @@ header {
     deployNode: async (id) => {
       await wait(420);
       const node = nodes.find((n) => n.id === id);
-      const tpl = templates.find((t) => t.id === node?.template_id);
-      const rendered = node?.override_body || tpl?.body || '';
-      const sha = fakeSha(`${id}:${Date.now()}`);
+      const d = node ? renderDemoDesired(node) : null;
+      const rendered = d?.rendered ?? '';
+      const sha = d?.sha256 ?? fakeSha(`${id}:${Date.now()}`);
       const nextRevNum =
         revisions.filter((r) => r.node_id === id).reduce((max, r) => Math.max(max, r.revision_num), 0) + 1;
       const now = new Date().toISOString();
-      if (node) {
+      if (node && d) {
         node.active_config_sha256 = sha;
         node.last_deployed_sha256 = sha;
+        node.last_deployed_files_sha256 = d.filesSha256;
         node.last_error = null;
         const st = liveMap.get(id);
         if (st) {
@@ -1106,7 +1366,7 @@ header {
           id: uid(),
           node_id: id,
           revision_num: nextRevNum,
-          format: tpl?.format ?? node.format,
+          format: d.format,
           rendered_content: rendered,
           sha256: sha,
           status: 'applied',
@@ -1236,27 +1496,37 @@ header {
       }
       return { ok: true };
     },
-    validateTemplate: async ({ format, body, default_vars }) => {
-      await wait(240);
-      const unresolved: string[] = [];
-      const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(body)) !== null) {
-        const k = m[1];
-        if (!k.startsWith('node.') && !(k in default_vars) && !unresolved.includes(k)) {
-          unresolved.push(k);
+    reorderTemplates: async (ids) => {
+      await wait(80);
+      const byId = new Map(templates.map((t) => [t.id, t]));
+      const next: TemplateRow[] = [];
+      for (const id of ids) {
+        const item = byId.get(id);
+        if (item) {
+          next.push(item);
+          byId.delete(id);
         }
       }
+      for (const rest of byId.values()) next.push(rest);
+      templates = next;
+      return { ok: true };
+    },
+    validateTemplate: async ({ format, body, default_vars }) => {
+      await wait(240);
+      const renderedSim = renderTemplateForFormat(
+        format,
+        body,
+        'demo-node',
+        '127.0.0.1',
+        'DE',
+        default_vars,
+        undefined,
+        format === 'json',
+      );
+      const unresolved = renderedSim.unresolved;
       if (format === 'json') {
-        const renderedJson = body.replace(/\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g, (_full, k: string) => {
-          if (k in default_vars) return String(default_vars[k]);
-          if (k === 'node.name') return 'demo-node';
-          if (k === 'node.host') return '127.0.0.1';
-          if (k === 'node.region') return 'DE';
-          return '0';
-        });
         try {
-          JSON.parse(renderedJson);
+          JSON.parse(renderedSim.rendered);
           return {
             ok: true,
             unresolved_vars: unresolved,
@@ -1292,7 +1562,16 @@ header {
     },
     deployTemplate: async (id) => {
       await wait(450);
-      const attached = nodes.filter((n) => n.template_id === id);
+      const attached = nodes.filter((n) => n.template_id === id && n.enabled);
+      const now = new Date().toISOString();
+      for (const n of attached) {
+        const d = renderDemoDesired(n);
+        const sha = d.sha256 ?? fakeSha(d.rendered);
+        n.active_config_sha256 = sha;
+        n.last_deployed_sha256 = sha;
+        n.last_deployed_files_sha256 = d.filesSha256;
+        n.updated_at = now;
+      }
       return {
         deployed: attached.length,
         results: attached.map((n) => ({
@@ -1306,14 +1585,17 @@ header {
     createFile: async (payload) => {
       await wait(160);
       const content = String(payload.content ?? '');
+      const relPath = String(payload.rel_path ?? 'file.txt');
       const id = uid();
       const isSecret = Boolean(payload.is_secret);
       if (isSecret) secretContents.set(id, content);
+      const reqKind = String(payload.kind ?? '').trim() as ManagedFileRow['kind'] | '';
+      const resolvedKind: ManagedFileRow['kind'] = reqKind || inferManagedFileKind(relPath, content);
       const f: ManagedFileRow = {
         id,
-        name: String(payload.name ?? 'file.txt'),
-        rel_path: String(payload.rel_path ?? 'file.txt'),
-        kind: (payload.kind as ManagedFileRow['kind']) ?? 'cidr_list',
+        name: String(payload.name ?? relPath),
+        rel_path: relPath,
+        kind: resolvedKind,
         content,
         is_secret: isSecret,
         sha256: fakeSha(content),
@@ -1329,21 +1611,30 @@ header {
       if (payload.content === SECRET_MASK) {
         throw new Error('Refusing to overwrite file with masked secret placeholder');
       }
+      const prevSecret = f.is_secret;
+      const nextSecret =
+        payload.is_secret !== undefined ? Boolean(payload.is_secret) : prevSecret;
+      const hasReplacement =
+        payload.content !== undefined &&
+        payload.content !== null &&
+        String(payload.content).length > 0;
+      if (prevSecret && !nextSecret && !hasReplacement) {
+        throw new Error(
+          'cannot disable write-only secret protection without providing new replacement content',
+        );
+      }
       if (payload.name !== undefined) f.name = String(payload.name);
       if (payload.rel_path !== undefined) f.rel_path = String(payload.rel_path);
-      if (payload.kind !== undefined) f.kind = payload.kind as ManagedFileRow['kind'];
-      const prevSecret = f.is_secret;
-      if (payload.is_secret !== undefined) f.is_secret = Boolean(payload.is_secret);
+      if (payload.kind !== undefined && String(payload.kind).trim()) {
+        f.kind = payload.kind as ManagedFileRow['kind'];
+      }
+      f.is_secret = nextSecret;
       if (payload.content !== undefined && payload.content !== null) {
         const nextContent = String(payload.content);
         f.content = nextContent;
         f.sha256 = fakeSha(nextContent);
         if (f.is_secret) secretContents.set(id, nextContent);
         else secretContents.delete(id);
-      } else if (prevSecret && !f.is_secret) {
-        const restored = secretContents.get(id);
-        if (restored !== undefined) f.content = restored;
-        secretContents.delete(id);
       } else if (!prevSecret && f.is_secret) {
         secretContents.set(id, f.content);
       }
@@ -1354,6 +1645,21 @@ header {
       await wait(140);
       files = files.filter((x) => x.id !== id);
       secretContents.delete(id);
+      return { ok: true };
+    },
+    reorderFiles: async (ids) => {
+      await wait(80);
+      const byId = new Map(files.map((f) => [f.id, f]));
+      const next: ManagedFileRow[] = [];
+      for (const id of ids) {
+        const item = byId.get(id);
+        if (item) {
+          next.push(item);
+          byId.delete(id);
+        }
+      }
+      for (const rest of byId.values()) next.push(rest);
+      files = next;
       return { ok: true };
     },
 

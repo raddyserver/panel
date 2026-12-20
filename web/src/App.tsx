@@ -206,6 +206,54 @@ export default function App() {
     }
   }, [auth?.authenticated, auth?.must_change_credentials, refreshAll, refreshLive]);
 
+  const reorderByIds = <T extends { id: string }>(list: T[], ids: string[]): T[] => {
+    const byId = new Map(list.map((item) => [item.id, item]));
+    const next: T[] = [];
+    for (const id of ids) {
+      const item = byId.get(id);
+      if (item) {
+        next.push(item);
+        byId.delete(id);
+      }
+    }
+    for (const rest of byId.values()) next.push(rest);
+    return next;
+  };
+
+  const reorderTemplates = useCallback(
+    async (ids: string[]) => {
+      let prev: TemplateRow[] = [];
+      setTemplates((curr) => {
+        prev = curr;
+        return reorderByIds(curr, ids);
+      });
+      try {
+        await api.reorderTemplates(ids);
+      } catch (e) {
+        setTemplates(prev);
+        notify('err', (e as Error).message);
+      }
+    },
+    [notify],
+  );
+
+  const reorderFiles = useCallback(
+    async (ids: string[]) => {
+      let prev: ManagedFileRow[] = [];
+      setFiles((curr) => {
+        prev = curr;
+        return reorderByIds(curr, ids);
+      });
+      try {
+        await api.reorderFiles(ids);
+      } catch (e) {
+        setFiles(prev);
+        notify('err', (e as Error).message);
+      }
+    },
+    [notify],
+  );
+
   const openNodeById = useCallback(
     (nodeId: string) => {
       navigate('nodes');
@@ -313,6 +361,9 @@ export default function App() {
               onNavigate={(r) => navigate(r)}
               onOpenNode={openNodeById}
               onAddNode={openAddNode}
+              onRefresh={() => refreshAll()}
+              onConfirm={setConfirmOpts}
+              notify={notify}
             />
           ) : (
             <div className="flex min-h-[260px] items-center justify-center text-xs text-[#7e8599]">
@@ -346,6 +397,7 @@ export default function App() {
             files={files}
             selectedProfileId={selectedProfileId}
             onSelectProfile={(id) => navigate('profiles', id)}
+            onReorderProfiles={reorderTemplates}
             onOpenNode={openNodeById}
             onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
@@ -358,6 +410,7 @@ export default function App() {
             files={files}
             externalOpenFileId={pendingOpenFileId}
             onClearExternalFile={() => setPendingOpenFileId(null)}
+            onReorderFiles={reorderFiles}
             onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}

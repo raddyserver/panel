@@ -110,6 +110,7 @@ export function NodesPage({
     null,
   );
   const [reloadingAll, setReloadingAll] = useState(false);
+  const [syncingDrifted, setSyncingDrifted] = useState(false);
 
   const closeRowMenu = useCallback(() => {
     setRowMenuState(null);
@@ -279,6 +280,33 @@ export function NodesPage({
     setEditingNodeId(id);
   };
 
+  const driftedCount = useMemo(
+    () => fleet?.drifted ?? nodes.filter((n) => n.drifted).length,
+    [fleet?.drifted, nodes],
+  );
+
+  const requestSyncDrifted = () => {
+    if (driftedCount <= 0) return;
+    onConfirm({
+      title: t('nodes.syncDriftedConfirmTitle', { count: driftedCount }),
+      description: t('nodes.syncDriftedConfirmDesc'),
+      confirmLabel: t('nodes.syncDrifted', { count: driftedCount }),
+      onConfirm: async () => {
+        setSyncingDrifted(true);
+        try {
+          const res = await api.syncDriftedNodes();
+          notify(
+            res.ok ? 'ok' : 'err',
+            t('nodes.syncDriftedDone', { synced: res.synced, total: res.total }),
+          );
+          await onRefresh();
+        } finally {
+          setSyncingDrifted(false);
+        }
+      },
+    });
+  };
+
   const requestReloadAll = () => {
     const online = nodes.filter((n) => n.status === 'online');
     if (online.length === 0) {
@@ -392,6 +420,17 @@ export function NodesPage({
         title={t('nodes.title')}
         actions={
           <>
+            {driftedCount > 0 && (
+              <button
+                type="button"
+                disabled={syncingDrifted}
+                onClick={requestSyncDrifted}
+                className={`${btnGhostCls} border-amber-400/25 bg-amber-500/10 text-amber-200 hover:bg-amber-500/18`}
+              >
+                <Upload className={`h-3.5 w-3.5 ${syncingDrifted ? 'animate-spin' : ''}`} />
+                {t('nodes.syncDrifted', { count: driftedCount })}
+              </button>
+            )}
             <button
               type="button"
               disabled={reloadingAll}
@@ -414,8 +453,16 @@ export function NodesPage({
         <div className="mx-auto flex w-fit max-w-full flex-wrap items-center justify-center gap-x-5 gap-y-1.5 rounded-2xl border border-white/[0.06] bg-[#161922]/85 px-5 py-2.5 text-xs text-[#98a0b4] tabular-nums">
           <span className="flex items-center gap-2 font-medium text-[#f3f4f6]">
             <StatusDot
-              status={fleet.online > 0 ? 'online' : 'unknown'}
-              glow={fleet.online > 0}
+              status={
+                fleet.online > 0
+                  ? 'online'
+                  : fleet.degraded > 0
+                    ? 'degraded'
+                    : fleet.offline > 0
+                      ? 'offline'
+                      : 'unknown'
+              }
+              glow={fleet.online > 0 || fleet.degraded > 0}
               pulseKey={liveTick}
             />
             {t('nodes.summaryOnline', { online: fleet.online, total: fleet.total })}
@@ -499,6 +546,11 @@ export function NodesPage({
                     </span>
                   </div>
                   <div className="flex shrink-0 items-center gap-2">
+                    {node.drifted && (
+                      <span className="rounded-lg border border-amber-400/25 bg-amber-500/10 px-2 py-0.5 text-[11px] font-medium text-amber-300">
+                        {t('nodes.driftedBadge')}
+                      </span>
+                    )}
                     <span className="rounded-lg bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#9ca3b5]">
                       {m.profileName}
                     </span>
@@ -612,9 +664,16 @@ export function NodesPage({
                     <div className="flex min-w-0 items-center gap-3">
                       <StatusDot status={node.status} glow={node.status === 'online'} />
                       <div className="min-w-0">
-                        <div className="truncate text-[14.5px] font-medium tracking-tight text-[#f4f5f8]">
-                          {m.flag ? `${m.flag} ` : ''}
-                          {node.name}
+                        <div className="flex items-center gap-2 truncate text-[14.5px] font-medium tracking-tight text-[#f4f5f8]">
+                          <span className="truncate">
+                            {m.flag ? `${m.flag} ` : ''}
+                            {node.name}
+                          </span>
+                          {node.drifted && (
+                            <span className="shrink-0 rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                              {t('nodes.driftedBadge')}
+                            </span>
+                          )}
                         </div>
                         <div className="mt-1 flex items-center gap-1.5 truncate text-xs text-[#7e8599] tabular-nums">
                           <span className="truncate text-[#98a0b4]">{m.profileName}</span>
@@ -769,6 +828,11 @@ export function NodesPage({
                           {m.flag ? `${m.flag} ` : ''}
                           {node.name}
                         </span>
+                        {node.drifted && (
+                          <span className="rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
+                            {t('nodes.driftedBadge')}
+                          </span>
+                        )}
                       </div>
                     </td>
                     <td className="px-5 py-3.5">

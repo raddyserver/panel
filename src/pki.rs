@@ -30,9 +30,28 @@ pub struct NodeCertBundle {
     pub server_key_pem: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct PkiStatusSummary {
+    pub ok: bool,
+    pub ca_sha256: Option<String>,
+    pub ca_not_after: Option<chrono::DateTime<chrono::Utc>>,
+    pub ca_remaining_secs: Option<i64>,
+    pub client_sha256: Option<String>,
+    pub client_not_after: Option<chrono::DateTime<chrono::Utc>>,
+    pub client_remaining_secs: Option<i64>,
+}
+
+const CLIENT_CERT_AUTO_RENEW_SECS: i64 = 30 * 86_400;
+
 /// Computes the lowercase hex SHA-256 fingerprint of a DER-encoded X.509 certificate.
 pub fn cert_der_sha256(der: &[u8]) -> String {
     hex::encode(Sha256::digest(der))
+}
+
+/// Computes the lowercase hex SHA-256 fingerprint of a PEM-encoded X.509 certificate.
+pub fn pem_cert_sha256(cert_pem: &str) -> Option<String> {
+    let (_, pem) = parse_x509_pem(cert_pem.as_bytes()).ok()?;
+    Some(cert_der_sha256(&pem.contents))
 }
 
 /// Extracts public Subject Alternative Names (DNS names and IP addresses, with Subject CN fallback)
@@ -124,12 +143,24 @@ impl PanelPki {
         .await?;
 
         if let Some((ca_cert_pem, ca_key_pem, client_cert_pem, client_key_pem)) = existing {
-            return Ok(Self {
+            let pki = Self {
                 ca_cert_pem,
                 ca_key_pem,
                 client_cert_pem,
                 client_key_pem,
-            });
+            };
+            let summary = pki.status_summary();
+            if summary
+                .client_remaining_secs
+                .is_none_or(|rem| rem < CLIENT_CERT_AUTO_RENEW_SECS)
+            {
+                tracing::info!(
+                    remaining_secs = ?summary.client_remaining_secs,
+                    "panel mTLS client certificate expires in < 30 days (or is expired); rotating automatically"
+                );
+                return pki.rotate_client_cert(pool).await;
+            }
+            return Ok(pki);
         }
 
         let generated = Self::generate()?;
@@ -179,6 +210,18 @@ impl PanelPki {
         let ca_cert = ca_params.self_signed(&ca_key)?;
         let ca_cert_pem = ca_cert.pem();
         let ca_key_pem = ca_key.serialize_pem();
+        let (client_cert_pem, client_key_pem) = Self::issue_client_cert_with_ca_key(&ca_key_pem)?;
+
+        Ok(Self {
+            ca_cert_pem,
+            ca_key_pem,
+            client_cert_pem,
+            client_key_pem,
+        })
+    }
+
+    fn issue_client_cert_with_ca_key(ca_key_pem: &str) -> Result<(String, String)> {
+        let ca_key = KeyPair::from_pem(ca_key_pem).context("invalid stored CA key")?;
         let issuer = Issuer::new(Self::ca_params()?, ca_key);
 
         let now = OffsetDateTime::now_utc();
@@ -192,13 +235,65 @@ impl PanelPki {
 
         let client_key = KeyPair::generate()?;
         let client_cert = client_params.signed_by(&client_key, &issuer)?;
+        Ok((client_cert.pem(), client_key.serialize_pem()))
+    }
 
+    /// Signs a fresh 2-year mTLS client certificate + private key using the stored Panel Root CA.
+    pub fn issue_client_cert_pair(&self) -> Result<(String, String)> {
+        Self::issue_client_cert_with_ca_key(&self.ca_key_pem)
+    }
+
+    /// Returns a cloned `PanelPki` with a freshly rotated mTLS client certificate + private key.
+    pub fn with_rotated_client_cert(&self) -> Result<Self> {
+        let (client_cert_pem, client_key_pem) = self.issue_client_cert_pair()?;
         Ok(Self {
-            ca_cert_pem,
-            ca_key_pem,
-            client_cert_pem: client_cert.pem(),
-            client_key_pem: client_key.serialize_pem(),
+            ca_cert_pem: self.ca_cert_pem.clone(),
+            ca_key_pem: self.ca_key_pem.clone(),
+            client_cert_pem,
+            client_key_pem,
         })
+    }
+
+    /// Rotates the Panel mTLS client certificate in PostgreSQL (`panel_pki` row `id = 1`)
+    /// without altering the Panel Root CA or invalidating any deployed node `NODE_CERT`s.
+    pub async fn rotate_client_cert(&self, pool: &PgPool) -> Result<Self> {
+        let rotated = self.with_rotated_client_cert()?;
+        sqlx::query(
+            "UPDATE panel_pki
+             SET client_cert_pem = $1, client_key_pem = $2
+             WHERE id = 1",
+        )
+        .bind(&rotated.client_cert_pem)
+        .bind(&rotated.client_key_pem)
+        .execute(pool)
+        .await
+        .context("failed to persist rotated panel client certificate")?;
+        Ok(rotated)
+    }
+
+    /// Summarizes current Panel Root CA and mTLS client certificate fingerprints and expiry windows.
+    pub fn status_summary(&self) -> PkiStatusSummary {
+        let now = chrono::Utc::now();
+        let ca_meta = crate::acme::parse_cert_metadata(&self.ca_cert_pem).ok();
+        let ca_not_after = ca_meta.and_then(|m| m.not_after);
+        let ca_remaining_secs = ca_not_after.map(|exp| (exp - now).num_seconds());
+
+        let client_meta = crate::acme::parse_cert_metadata(&self.client_cert_pem).ok();
+        let client_not_after = client_meta.and_then(|m| m.not_after);
+        let client_remaining_secs = client_not_after.map(|exp| (exp - now).num_seconds());
+
+        let ok = ca_remaining_secs.is_some_and(|s| s > 0)
+            && client_remaining_secs.is_some_and(|s| s > 0);
+
+        PkiStatusSummary {
+            ok,
+            ca_sha256: pem_cert_sha256(&self.ca_cert_pem),
+            ca_not_after,
+            ca_remaining_secs,
+            client_sha256: pem_cert_sha256(&self.client_cert_pem),
+            client_not_after,
+            client_remaining_secs,
+        }
     }
 
     /// Signs a unique bounded-validity server certificate for a `raddy-agent` node and returns

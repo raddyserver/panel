@@ -5,6 +5,7 @@ import {
   Copy,
   ExternalLink,
   FileCode2,
+  GitCompare,
   History,
   KeyRound,
   Loader2,
@@ -27,12 +28,15 @@ import {
   type CertificateRow,
   type DeployResult,
   type ManagedFileRow,
+  type NodeDiffResponse,
   type NodeRow,
+  type NodeSetupSnippets,
   type RevisionRow,
   type TemplateRow,
 } from '../../api';
 import { CodeEditor } from '../CodeEditor';
 import { useI18n } from '../../i18n';
+import { computeSimpleLineDiff, renderTemplateForFormat } from '../../templateFormat';
 import {
   AnimatedNumber,
   CopyBox,
@@ -65,53 +69,6 @@ function padDrawerSeries(values: number[]): number[] {
   if (values.length >= DRAWER_SPARK_LEN) return values.slice(-DRAWER_SPARK_LEN);
   const first = values[0];
   return [...Array<number>(DRAWER_SPARK_LEN - values.length).fill(first), ...values];
-}
-
-function flattenVars(
-  obj: unknown,
-  prefix: string,
-  out: Map<string, string>,
-) {
-  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return;
-  for (const [k, v] of Object.entries(obj as Record<string, unknown>)) {
-    const key = prefix ? `${prefix}.${k}` : k;
-    if (v && typeof v === 'object' && !Array.isArray(v)) {
-      flattenVars(v, key, out);
-    } else if (v !== undefined && v !== null) {
-      out.set(key, typeof v === 'string' ? v : JSON.stringify(v));
-    }
-  }
-}
-
-function renderTemplateLive(
-  raw: string,
-  nodeName: string,
-  nodeHost: string,
-  nodeRegion: string,
-  defaultVars: Record<string, unknown> | undefined,
-  nodeVars: Array<{ key: string; value: string }>,
-): { rendered: string; unresolved: string[] } {
-  const vars = new Map<string, string>();
-  vars.set('node.name', nodeName);
-  vars.set('node.host', nodeHost);
-  vars.set('node.region', nodeRegion);
-  if (defaultVars) flattenVars(defaultVars, '', vars);
-  for (const row of nodeVars) {
-    const k = row.key.trim();
-    if (k) vars.set(k, row.value);
-  }
-
-  const unresolvedSet = new Set<string>();
-  const rendered = raw.replace(/\{\{([\s\S]*?)\}\}/g, (full, expr: string) => {
-    const key = expr.trim();
-    if (!key) return full;
-    const val = vars.get(key);
-    if (val !== undefined) return val;
-    unresolvedSet.add(key);
-    return full;
-  });
-
-  return { rendered, unresolved: Array.from(unresolvedSet).sort() };
 }
 
 export function EditNodeModal({
@@ -184,7 +141,14 @@ export function EditNodeModal({
   const [liveConfigExpanded, setLiveConfigExpanded] = useState(false);
 
   const [actionResult, setActionResult] = useState<DeployResult | null>(null);
-  const [rotatedCompose, setRotatedCompose] = useState<string | null>(null);
+  const [issuedSnippets, setIssuedSnippets] = useState<{
+    snippets: NodeSetupSnippets;
+    reason: 'rotate' | 'host_change';
+  } | null>(null);
+  const [snippetTab, setSnippetTab] = useState<'compose' | 'env' | 'systemd'>('compose');
+  const [diffOpen, setDiffOpen] = useState(false);
+  const [diffData, setDiffData] = useState<NodeDiffResponse | null>(null);
+  const [diffLoading, setDiffLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedAddr, setCopiedAddr] = useState(false);
 
@@ -384,7 +348,10 @@ export function EditNodeModal({
     }
     setTab(initialTab);
     setActionResult(null);
-    setRotatedCompose(null);
+    setIssuedSnippets(null);
+    setSnippetTab('compose');
+    setDiffOpen(false);
+    setDiffData(null);
     setRevisions([]);
     setExpandedRevId(null);
     setLiveConfig(null);
@@ -475,10 +442,26 @@ export function EditNodeModal({
           const updated = await api.updateNode(activeNode.id, buildPayload());
           updatedName = updated.name;
           setBaselineSig(currentSig);
+          if (updated.cert_reissued && updated.agent_compose_yaml) {
+            setIssuedSnippets({
+              snippets: {
+                node_cert: updated.node_cert ?? '',
+                agent_compose_yaml: updated.agent_compose_yaml,
+                agent_env_snippet: updated.agent_env_snippet ?? '',
+                agent_systemd_snippet: updated.agent_systemd_snippet,
+              },
+              reason: 'host_change',
+            });
+            setSnippetTab('compose');
+          }
         }
         if (alsoDeploy) {
           const res = await api.deployNode(activeNode.id);
           setActionResult(res.result);
+          if (res.ok && diffOpen) {
+            setDiffOpen(false);
+            setDiffData(null);
+          }
           notify(
             res.ok ? 'ok' : 'err',
             res.ok
@@ -505,6 +488,7 @@ export function EditNodeModal({
       activeNode,
       buildPayload,
       currentSig,
+      diffOpen,
       fetchHistoryData,
       fetchSecondaryData,
       formValid,
@@ -592,7 +576,16 @@ export function EditNodeModal({
       danger: true,
       onConfirm: async () => {
         const res = await api.rotateCert(activeNode.id);
-        setRotatedCompose(res.agent_compose_yaml || res.agent_env_snippet);
+        setIssuedSnippets({
+          snippets: {
+            node_cert: res.node_cert,
+            agent_compose_yaml: res.agent_compose_yaml,
+            agent_env_snippet: res.agent_env_snippet,
+            agent_systemd_snippet: res.agent_systemd_snippet,
+          },
+          reason: 'rotate',
+        });
+        setSnippetTab('compose');
         setTab('overview');
         notify('ok', t('editNode.rotateOkToast'));
       },
@@ -677,7 +670,8 @@ export function EditNodeModal({
   const livePreview = useMemo(
     () =>
       activeProfile
-        ? renderTemplateLive(
+        ? renderTemplateForFormat(
+            activeProfile.format,
             activeProfile.body,
             name,
             host,
@@ -688,6 +682,38 @@ export function EditNodeModal({
         : null,
     [activeProfile, name, host, region, varsList],
   );
+
+  const toggleDiffPreview = async () => {
+    if (!activeNode) return;
+    if (diffOpen) {
+      setDiffOpen(false);
+      return;
+    }
+    setDiffOpen(true);
+    setDiffLoading(true);
+    try {
+      const serverDiff = await api.nodeDiff(activeNode.id);
+      if (isDirty) {
+        const baselineText = serverDiff.diff.lines
+          .filter((l) => l.kind !== 'add')
+          .map((l) => l.text)
+          .join('\n');
+        const draftRendered = activeProfile ? (livePreview?.rendered ?? '') : overrideBody;
+        setDiffData({
+          ...serverDiff,
+          format: activeProfile ? activeProfile.format : customFormat,
+          diff: computeSimpleLineDiff(baselineText, draftRendered),
+        });
+      } else {
+        setDiffData(serverDiff);
+      }
+    } catch (e) {
+      notify('err', (e as Error).message);
+      setDiffOpen(false);
+    } finally {
+      setDiffLoading(false);
+    }
+  };
   const busy = busyAction !== null;
   const flag = regionFlag(activeNode?.region);
   const shortVersion = activeNode?.raddy_version?.replace(/^raddy\s+/i, 'v') ?? null;
@@ -904,13 +930,71 @@ export function EditNodeModal({
         </div>
       )}
 
-      {rotatedCompose && (
-        <div className="mb-4">
+      {issuedSnippets && (
+        <div className="mb-4 space-y-2.5 rounded-2xl border border-indigo-400/20 bg-[#11141c] p-3.5">
+          {issuedSnippets.reason === 'host_change' && (
+            <div className="rounded-xl border border-amber-400/25 bg-amber-500/[0.08] px-3 py-2 text-[11.5px] text-amber-200">
+              {t('editNode.hostChangedCertNotice')}
+            </div>
+          )}
+          <div className="flex items-center justify-between gap-2">
+            <div className="inline-flex rounded-xl border border-white/[0.06] bg-[#0e1118] p-0.5">
+              {(
+                [
+                  ['compose', t('createNode.tabCompose')],
+                  ['env', t('createNode.tabEnv')],
+                  ['systemd', t('createNode.tabSystemd')],
+                ] as const
+              ).map(([id, label]) => (
+                <button
+                  key={id}
+                  type="button"
+                  onClick={() => setSnippetTab(id)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    snippetTab === id
+                      ? 'bg-white/[0.11] text-white'
+                      : 'text-[#7e8599] hover:text-[#d8dce6]'
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              onClick={() => setIssuedSnippets(null)}
+              className="rounded-lg p-1 text-[#7e8599] transition-colors hover:bg-white/[0.06] hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
           <CopyBox
-            label={t('editNode.newComposeLabel')}
-            value={rotatedCompose}
-            maxHeightClass="max-h-80"
-            onCopy={() => notify('ok', t('editNode.newComposeCopied'))}
+            label={
+              snippetTab === 'compose'
+                ? t('editNode.newComposeLabel')
+                : snippetTab === 'env'
+                  ? t('createNode.envLabel')
+                  : t('createNode.systemdLabel')
+            }
+            value={
+              snippetTab === 'compose'
+                ? issuedSnippets.snippets.agent_compose_yaml
+                : snippetTab === 'env'
+                  ? issuedSnippets.snippets.agent_env_snippet
+                  : (issuedSnippets.snippets.agent_systemd_snippet ??
+                    issuedSnippets.snippets.agent_env_snippet)
+            }
+            maxHeightClass="max-h-72"
+            onCopy={() =>
+              notify(
+                'ok',
+                snippetTab === 'compose'
+                  ? t('editNode.newComposeCopied')
+                  : snippetTab === 'env'
+                    ? t('createNode.envCopied')
+                    : t('createNode.systemdCopied'),
+              )
+            }
           />
         </div>
       )}
@@ -1320,28 +1404,34 @@ export function EditNodeModal({
             </div>
           )}
 
-          {/* 3. Config Code Card (Read-only profile preview OR Editable custom config) */}
+          {/* 3. Config Code Card (Read-only profile preview OR Editable custom config) + Diff Preview */}
           <div className="overflow-hidden rounded-2xl border border-white/[0.06] bg-[#11141c]">
-            {activeProfile && livePreview ? (
-              <div>
-                {livePreview.unresolved.length > 0 && (
-                  <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 text-[11px] text-amber-200">
-                    {t('editNode.unresolvedVars', { vars: livePreview.unresolved.join(', ') })}
-                  </div>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] font-medium text-[#eceef2]">
+                  {diffOpen ? t('editNode.diffTitle') : t('home.config')}
+                </span>
+                {diffOpen && diffData && (
+                  <>
+                    <span className="rounded-md bg-white/[0.05] px-1.5 py-0.5 text-[10.5px] text-[#8b93a7]">
+                      {diffData.baseline_source === 'live_agent'
+                        ? t('editNode.diffSourceLive')
+                        : diffData.baseline_source === 'last_revision'
+                          ? t('editNode.diffSourceRev')
+                          : t('editNode.diffSourceNone')}
+                    </span>
+                    {(diffData.diff.added_count > 0 || diffData.diff.removed_count > 0) && (
+                      <span className="code-font flex items-center gap-1.5 text-[11px] tabular-nums">
+                        <span className="text-emerald-300">+{diffData.diff.added_count}</span>
+                        <span className="text-rose-300">-{diffData.diff.removed_count}</span>
+                      </span>
+                    )}
+                  </>
                 )}
-                <CodeEditor
-                  value={livePreview.rendered}
-                  format={activeProfile.format}
-                  readOnly
-                  height="300px"
-                />
               </div>
-            ) : (
-              <div>
-                <div className="flex items-center justify-between gap-2 border-b border-white/[0.06] px-4 py-2.5">
-                  <span className="text-[11px] font-medium text-[#8b93a7]">
-                    {t('editNode.customFormat')}
-                  </span>
+
+              <div className="flex items-center gap-2">
+                {!activeProfile && !diffOpen && (
                   <div className="inline-flex rounded-lg border border-white/[0.06] bg-[#0f1218] p-0.5">
                     {(['caddyfile', 'json'] as const).map((fmt) => (
                       <button
@@ -1358,14 +1448,94 @@ export function EditNodeModal({
                       </button>
                     ))}
                   </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => void toggleDiffPreview()}
+                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition-colors ${
+                    diffOpen
+                      ? 'border-indigo-400/35 bg-indigo-500/15 text-indigo-200'
+                      : 'border-white/[0.07] bg-white/[0.04] text-[#c8cdd8] hover:bg-white/[0.09] hover:text-white'
+                  }`}
+                >
+                  <GitCompare className="h-3 w-3" />
+                  <span>
+                    {diffOpen ? t('editNode.hideDiffBtn') : t('editNode.diffPreviewBtn')}
+                  </span>
+                </button>
+              </div>
+            </div>
+
+            {diffOpen ? (
+              diffLoading ? (
+                <div className="flex h-[260px] items-center justify-center text-xs text-[#7e8599]">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-indigo-300" />
+                  {t('common.loading')}
                 </div>
+              ) : diffData ? (
+                <div>
+                  {diffData.files_changed && (
+                    <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 text-[11px] text-amber-200">
+                      {t('editNode.diffFilesChanged', { count: diffData.files.length })}
+                    </div>
+                  )}
+                  {!diffData.diff.has_changes ? (
+                    <div className="px-4 py-8 text-center text-xs text-[#7e8599]">
+                      {t('editNode.diffNoChanges')}
+                    </div>
+                  ) : (
+                    <div className="code-font max-h-[320px] overflow-auto bg-[#0d1017] py-2 text-[11.5px] leading-relaxed">
+                      {diffData.diff.lines.map((line, idx) => {
+                        const rowCls =
+                          line.kind === 'add'
+                            ? 'bg-emerald-500/[0.11] text-emerald-200'
+                            : line.kind === 'remove'
+                              ? 'bg-rose-500/[0.12] text-rose-200'
+                              : 'text-[#8b93a7]';
+                        const prefix =
+                          line.kind === 'add' ? '+' : line.kind === 'remove' ? '-' : ' ';
+                        return (
+                          <div
+                            key={idx}
+                            className={`flex items-start px-3 py-0.5 whitespace-pre ${rowCls}`}
+                          >
+                            <span className="w-8 shrink-0 select-none pr-2 text-right text-[10px] opacity-55 tabular-nums">
+                              {line.old_line ?? ''}
+                            </span>
+                            <span className="w-8 shrink-0 select-none pr-2 text-right text-[10px] opacity-55 tabular-nums">
+                              {line.new_line ?? ''}
+                            </span>
+                            <span className="w-4 shrink-0 select-none font-semibold">{prefix}</span>
+                            <span className="min-w-0 flex-1">{line.text}</span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null
+            ) : activeProfile && livePreview ? (
+              <div>
+                {livePreview.unresolved.length > 0 && (
+                  <div className="border-b border-amber-400/20 bg-amber-500/[0.08] px-4 py-2 text-[11px] text-amber-200">
+                    {t('editNode.unresolvedVars', { vars: livePreview.unresolved.join(', ') })}
+                  </div>
+                )}
                 <CodeEditor
-                  value={overrideBody}
-                  onChange={setOverrideBody}
-                  format={customFormat}
+                  value={livePreview.rendered}
+                  format={activeProfile.format}
+                  readOnly
                   height="300px"
                 />
               </div>
+            ) : (
+              <CodeEditor
+                value={overrideBody}
+                onChange={setOverrideBody}
+                format={customFormat}
+                height="300px"
+              />
             )}
           </div>
         </div>

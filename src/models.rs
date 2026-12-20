@@ -13,6 +13,7 @@ pub struct TemplateRow {
     pub body: String,
     pub default_vars: Value,
     pub structured_spec: Option<Value>,
+    pub sort_order: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -26,6 +27,7 @@ pub struct ManagedFileRow {
     pub content: String,
     pub is_secret: bool,
     pub sha256: String,
+    pub sort_order: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -49,6 +51,7 @@ pub struct NodeRow {
     pub agent_version: Option<String>,
     pub active_config_sha256: Option<String>,
     pub last_deployed_sha256: Option<String>,
+    pub last_deployed_files_sha256: Option<String>,
     pub last_error: Option<String>,
     pub last_seen_at: Option<DateTime<Utc>>,
     pub last_metrics: Option<Value>,
@@ -137,6 +140,11 @@ pub struct UpdateNodeReq {
     pub vars: Option<Value>,
     pub file_ids: Option<Vec<Uuid>>,
     pub cert_ids: Option<Vec<Uuid>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ReorderReq {
+    pub ids: Vec<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -330,7 +338,7 @@ fn default_format() -> String {
 }
 
 fn default_file_kind() -> String {
-    "cidr_list".to_owned()
+    String::new()
 }
 
 fn default_acme_provider() -> String {

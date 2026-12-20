@@ -1,0 +1,11 @@
+target/
+**/target/
+web/node_modules/
+web/dist/
+web/dist-demo/
+web/tsconfig.tsbuildinfo
+.git/
+.github/
+.DS_Store
+**/.DS_Store
+*.log

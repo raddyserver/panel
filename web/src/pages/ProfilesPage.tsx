@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  GripVertical,
   Loader2,
   Maximize2,
   Minimize2,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { api, formatSpeed, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
 import { CodeEditor } from '../components/CodeEditor';
+import { useSortableList } from '../components/useSortableList';
 import {
   DirtyBadge,
   Drawer,
@@ -40,6 +42,7 @@ import {
   type ConfirmOptions,
 } from '../components/ui';
 import { useI18n } from '../i18n';
+import { renderTemplateForFormat } from '../templateFormat';
 
 type StudioTab = 'code' | 'vars' | 'nodes';
 
@@ -50,7 +53,6 @@ type DeployItemResult = {
 
 const STARTER_BODY = `{
   profile nginx-1.28-openssl-3
-  metrics_addr unix:///etc/raddy/metrics.sock
   h2_keepalive_interval off
   tcp_keepalive 300s 30s 4
 }
@@ -68,86 +70,16 @@ function substituteJsonVarsForValidation(
   body: string,
   defaultVars: Record<string, string>,
 ): string {
-  // Replace {{key}} placeholders before JSON.parse so templates with unquoted
-  // numeric/boolean placeholders like `"port": {{port}}` validate accurately.
-  const builtIns: Record<string, string> = {
-    'node.name': 'node-1',
-    'node.host': '127.0.0.1',
-    'node.region': 'DE',
-  };
-  let result = '';
-  let inString = false;
-  let escaped = false;
-  let i = 0;
-  while (i < body.length) {
-    const ch = body[i];
-    if (inString) {
-      if (escaped) {
-        escaped = false;
-        result += ch;
-        i += 1;
-        continue;
-      }
-      if (ch === '\\') {
-        escaped = true;
-        result += ch;
-        i += 1;
-        continue;
-      }
-      if (ch === '"') {
-        inString = false;
-        result += ch;
-        i += 1;
-        continue;
-      }
-      if (ch === '{' && body[i + 1] === '{') {
-        const end = body.indexOf('}}', i + 2);
-        if (end !== -1) {
-          const key = body.slice(i + 2, end).trim();
-          const val = defaultVars[key] ?? builtIns[key] ?? 'placeholder';
-          result += val.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
-          i = end + 2;
-          continue;
-        }
-      }
-      result += ch;
-      i += 1;
-    } else {
-      if (ch === '"') {
-        inString = true;
-        result += ch;
-        i += 1;
-        continue;
-      }
-      if (ch === '{' && body[i + 1] === '{') {
-        const end = body.indexOf('}}', i + 2);
-        if (end !== -1) {
-          const key = body.slice(i + 2, end).trim();
-          const raw = defaultVars[key] ?? builtIns[key];
-          if (raw !== undefined) {
-            const trimmed = raw.trim();
-            if (
-              trimmed === 'true' ||
-              trimmed === 'false' ||
-              trimmed === 'null' ||
-              /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed)
-            ) {
-              result += trimmed;
-            } else {
-              result += JSON.stringify(raw);
-            }
-          } else {
-            result += '0';
-          }
-          i = end + 2;
-          continue;
-        }
-      }
-      result += ch;
-      i += 1;
-    }
-  }
-  return result;
+  return renderTemplateForFormat(
+    'json',
+    body,
+    'node-1',
+    '127.0.0.1',
+    'DE',
+    defaultVars,
+    undefined,
+    true,
+  ).rendered;
 }
 
 export function ProfilesPage({
@@ -156,6 +88,7 @@ export function ProfilesPage({
   files: _files,
   selectedProfileId,
   onSelectProfile,
+  onReorderProfiles,
   onOpenNode,
   onRefresh,
   onConfirm,
@@ -166,6 +99,7 @@ export function ProfilesPage({
   files: ManagedFileRow[];
   selectedProfileId: string | null;
   onSelectProfile: (id: string | null) => void;
+  onReorderProfiles: (ids: string[]) => Promise<void>;
   onOpenNode: (nodeId: string) => void;
   onRefresh: () => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
@@ -548,6 +482,7 @@ export function ProfilesPage({
               activeProfileId={activeProfile?.id ?? null}
               isDirty={isDirty}
               onSelect={requestSwitchProfile}
+              onReorder={(ids) => void onReorderProfiles(ids)}
             />
           )}
 
@@ -1044,12 +979,14 @@ function ProfileListSidebar({
   activeProfileId,
   isDirty,
   onSelect,
+  onReorder,
 }: {
   templates: TemplateRow[];
   nodes: NodeRow[];
   activeProfileId: string | null;
   isDirty: boolean;
   onSelect: (id: string) => void;
+  onReorder: (ids: string[]) => void;
 }) {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -1057,11 +994,19 @@ function ProfileListSidebar({
   const [fadeTop, setFadeTop] = useState(false);
   const [fadeBottom, setFadeBottom] = useState(false);
 
+  const canReorder = query.trim().length === 0 && templates.length > 1;
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     if (!q) return templates;
     return templates.filter((tpl) => tpl.name.toLowerCase().includes(q));
   }, [templates, query]);
+
+  const { displayItems, draggingId, dragOffsetY, registerRow, getRowHandlers } = useSortableList({
+    items: filtered,
+    enabled: canReorder,
+    scrollRef,
+    onCommit: onReorder,
+  });
 
   const updateFades = useCallback(() => {
     const el = scrollRef.current;
@@ -1095,21 +1040,31 @@ function ProfileListSidebar({
         <div
           ref={scrollRef}
           onScroll={updateFades}
-          className="h-full space-y-1 overflow-y-auto overscroll-contain pr-1 pb-4"
+          className="relative h-full space-y-1 overflow-y-auto overscroll-contain pr-1 pb-4"
         >
-          {filtered.map((tpl) => {
+          {displayItems.map((tpl, index) => {
             const active = tpl.id === activeProfileId;
+            const isDragging = draggingId === tpl.id;
             const count = nodes.filter((n) => n.template_id === tpl.id).length;
+            const handlers = getRowHandlers(tpl.id, index, () => onSelect(tpl.id));
             return (
               <button
                 key={tpl.id}
+                ref={registerRow(tpl.id)}
                 type="button"
-                onClick={() => onSelect(tpl.id)}
-                className={`flex h-10 w-full items-center gap-2.5 rounded-xl border px-2.5 text-left transition-all ${
-                  active
-                    ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm'
-                    : 'border-transparent bg-transparent text-[#a8afbf] hover:bg-white/[0.035] hover:text-white'
-                }`}
+                {...handlers}
+                style={
+                  isDragging
+                    ? { transform: `translateY(${dragOffsetY}px)` }
+                    : undefined
+                }
+                className={`group flex h-10 w-full select-none items-center gap-2.5 rounded-xl border px-2.5 text-left ${
+                  isDragging
+                    ? 'relative z-20 cursor-grabbing border-indigo-400/50 bg-[#1c202b] text-white shadow-[0_10px_28px_rgba(0,0,0,0.5)]'
+                    : active
+                      ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm transition-colors'
+                      : 'border-transparent bg-transparent text-[#a8afbf] transition-colors hover:bg-white/[0.035] hover:text-white'
+                } ${canReorder ? 'touch-none' : ''}`}
               >
                 <ProfileIcon format={tpl.format} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
@@ -1122,6 +1077,16 @@ function ProfileListSidebar({
                   <span className="shrink-0 rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-300 tabular-nums">
                     {count}
                   </span>
+                )}
+                {canReorder && (
+                  <GripVertical
+                    aria-hidden="true"
+                    className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
+                      isDragging
+                        ? 'text-indigo-300 opacity-100'
+                        : 'text-[#52586a] opacity-0 group-hover:opacity-80'
+                    }`}
+                  />
                 )}
               </button>
             );

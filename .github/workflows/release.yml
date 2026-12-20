@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           ref: ${{ inputs.release_tag || github.ref }}
-      - name: Verify release tag matches Cargo.toml version
+      - name: Verify release tag matches Cargo.toml and CHANGELOG.md
         if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
         env:
           RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
@@ -38,13 +38,17 @@ jobs:
             echo "Tag $RELEASE_TAG expects Cargo.toml version $expected, found $actual" >&2
             exit 1
           fi
+          if ! grep -Eq "^## \\[${expected//./\\.}\\]" CHANGELOG.md; then
+            echo "CHANGELOG.md is missing section header for [$expected]" >&2
+            exit 1
+          fi
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - name: Build Web UI (demo + production)
         working-directory: web
         run: |
-          npm ci || npm install
+          npm ci
           npm run build:demo
           npm run build
       - uses: dtolnay/rust-toolchain@1.94.0
@@ -58,6 +62,7 @@ jobs:
     needs: check
     permissions:
       contents: read
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -74,12 +79,51 @@ jobs:
         with:
           platforms: arm64
       - uses: docker/setup-buildx-action@v3
+        with:
+          driver: docker
       - name: Build Docker image and binary archive (${{ matrix.arch }})
         env:
           ARCH: ${{ matrix.arch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
+          raddy_image=$(awk -F= '/^ARG RADDY_IMAGE=/ { print $2; exit }' Dockerfile)
+          raddy_tag="${raddy_image##*:}"
+          logged_in=0
+          cleanup_build() {
+            if [[ -n "${cid:-}" ]]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi
+            if [[ -n "${tmp:-}" ]]; then rm -rf "$tmp" || true; fi
+            if [[ -n "${raddy_dl:-}" ]]; then rm -rf "$raddy_dl" || true; fi
+            if [[ "${logged_in:-0}" -eq 1 ]]; then docker logout ghcr.io >/dev/null 2>&1 || true; fi
+          }
+          trap cleanup_build EXIT
+
+          # 1. Try anonymous GHCR pull first (public package), then GITHUB_TOKEN login,
+          #    then SHA-256-verified GitHub Release image archive fallback if cross-repo GHCR ACL is restricted.
+          if ! docker pull --platform "linux/$ARCH" "$raddy_image"; then
+            printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+            logged_in=1
+            if ! docker pull --platform "linux/$ARCH" "$raddy_image"; then
+              docker logout ghcr.io >/dev/null 2>&1 || true
+              logged_in=0
+              raddy_dl=$(mktemp -d)
+              base_url="${GITHUB_SERVER_URL}/raddyserver/raddy/releases/download/${raddy_tag}"
+              curl -fsSL "${base_url}/SHA256SUMS" -o "$raddy_dl/SHA256SUMS"
+              curl -fsSL "${base_url}/raddy-image-linux-${ARCH}.tar.gz" -o "$raddy_dl/raddy-image-linux-${ARCH}.tar.gz"
+              (
+                cd "$raddy_dl"
+                grep "  raddy-image-linux-${ARCH}\\.tar\\.gz$" SHA256SUMS | sha256sum -c -
+              )
+              docker load --input "$raddy_dl/raddy-image-linux-${ARCH}.tar.gz"
+              docker tag "raddy-build:${ARCH}" "$raddy_image"
+              rm -rf "$raddy_dl"
+              raddy_dl=""
+            fi
+          fi
+
           docker buildx build \
             --platform "linux/$ARCH" \
+            --build-arg "RADDY_IMAGE=$raddy_image" \
+            --build-arg "GIT_COMMIT=$(git rev-parse --short=9 HEAD)" \
             --load \
             --tag "raddy-panel-build:$ARCH" \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
@@ -89,11 +133,11 @@ jobs:
           docker run --rm --platform "linux/$ARCH" --entrypoint /usr/local/bin/raddy "raddy-panel-build:$ARCH" --version
           tmp=$(mktemp -d)
           cid=$(docker create --platform "linux/$ARCH" "raddy-panel-build:$ARCH")
-          trap 'docker rm -f "$cid" >/dev/null 2>&1 || true; rm -rf "$tmp"' EXIT
           docker cp "$cid:/usr/local/bin/raddy-panel" "$tmp/raddy-panel"
-          cp README.md deploy/docker-compose.yml deploy/.env.example "$tmp/"
+          cp README.md README.ru.md CHANGELOG.md SECURITY.md deploy/docker-compose.yml deploy/.env.example "$tmp/"
           mkdir -p dist
-          tar -C "$tmp" -czf "dist/raddy-panel-linux-$ARCH.tar.gz" raddy-panel docker-compose.yml .env.example README.md
+          tar -C "$tmp" -czf "dist/raddy-panel-linux-$ARCH.tar.gz" \
+            raddy-panel docker-compose.yml .env.example README.md README.ru.md CHANGELOG.md SECURITY.md
           docker save "raddy-panel-build:$ARCH" | gzip > "dist/raddy-panel-image-linux-$ARCH.tar.gz"
       - uses: actions/upload-artifact@v4
         with:
@@ -148,8 +192,19 @@ jobs:
             "$image:$version-amd64" "$image:$version-arm64"
           docker buildx imagetools inspect "$image:$version"
           (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          python3 - "$bare_version" "$image:$version" > release-notes.md <<'PY'
+          import re, sys
+          ver, img = sys.argv[1], sys.argv[2]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)", text, re.S | re.M)
+          section = m.group(1).strip() if m else ""
+          if section:
+              print(section)
+              print()
+          print("---")
+          print(f"**Artifacts:** Linux `amd64` and `arm64` binaries (`SHA256SUMS` included) and multi-arch Docker image (`{img}`).")
+          PY
           gh release create "$version" --repo "$GITHUB_REPOSITORY" --verify-tag \
             "${flags[@]}" --title "Raddy Panel $version" \
-            --generate-notes \
-            --notes "**Artifacts:** Linux \`amd64\` and \`arm64\` binaries (\`SHA256SUMS\` included) and multi-arch Docker image (\`$image:$version\`)." \
+            --notes-file release-notes.md \
             dist/*.tar.gz dist/SHA256SUMS
