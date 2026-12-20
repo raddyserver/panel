@@ -4,6 +4,14 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.8] - 2026-12-20
+
+### Changed
+
+- **Top navigation `Other` (`Другое`) dropdown menu (`web/src/components/TopNav.tsx`, `web/src/App.tsx`, `web/src/i18n.tsx`)**:
+  - Replaced the standalone right-bar **API & MCP** button with an extensible **`Other` (`Другое`)** dropdown trigger inside the Floating Capsule Nav (`Overview` | `Nodes` | `Profiles` | `Files` | `Certificates` | `Other ▾`), keeping the right utility bar focused on `Search (⌘K)`, panel version, and `Sign out`.
+  - Rendered the Mist Glass dropdown via a viewport-clamped `createPortal(..., document.body)` menu anchored to `getBoundingClientRect()` (updating on `resize` and captured `scroll`) so `<nav class="overflow-x-auto">` horizontal mobile scrolling never clips the menu across desktop or mobile viewports, with full keyboard/focus management (`aria-haspopup="menu"`, `aria-expanded`, `role="menu"` / `role="menuitem"`, `ArrowUp`/`ArrowDown`, `Escape` focus restoration, and outside-click dismissal).
+
 ## [0.1.0-rc.7] - 2026-12-20
 
 ### Added

@@ -1082,7 +1082,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.7-demo',
+      panel_version: '0.1.0-rc.8-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),

@@ -9,7 +9,7 @@ Raddy Panel (`raddy-panel`) is the centralized fleet control plane and embedded 
 - **Single-binary Rust control plane (`~20 MiB` RAM)**:
   - **Backend**: Rust (`axum` + `sqlx`) backed by **PostgreSQL 17** (`JSONB`), compiled for `linux/amd64` and `linux/arm64` with zero AVX requirements and gzip-compressed responses.
   - **Embedded Web UI**: React 19 + TypeScript + Vite + Tailwind CSS compiled directly into the `raddy-panel` binary (`rust-embed`) with English and Russian localization.
-  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.7`) bundles `raddy` (`v0.6.0-rc.14`) at `/usr/local/bin/raddy` so profile edits (including `tls internal` and `tls managed/...`) are validated locally before touching any production node.
+  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.8`) bundles `raddy` (`v0.6.0-rc.14`) at `/usr/local/bin/raddy` so profile edits (including `tls internal` and `tls managed/...`) are validated locally before touching any production node.
 - **Native Model Context Protocol (MCP) Server (Streamable HTTP + `stdio`) & Scoped `rpk_` Tokens**:
   - Built-in JSON-RPC 2.0 MCP server (`POST/GET/DELETE /api/v1/mcp` across `2025-06-18`, `2025-03-26`, and `2024-11-05`) plus a local `raddy-panel mcp` `stdio` CLI bridge for **Antigravity**, **Cursor**, **Claude Desktop**, and **Claude Code CLI**.
   - Authenticated with scoped `rpk_` bearer tokens (`read` vs `admin`, SHA-256 hashed at rest, optional expiry, instant 1-click revocation) that never expose stored secrets, TLS private keys, Cloudflare tokens, or `NODE_CERT` material and cannot manage tokens, admin accounts, or PKI rotation.
@@ -35,7 +35,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.7`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
+1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.8`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
 2. **First-deploy bootstrap onboarding**:
    - By default, `deploy/docker-compose.yml` binds `127.0.0.1:8480:8480`.
    - On first start (when `admins` is empty and `ADMIN_PASSWORD` is unset), the panel generates a one-time 24-character bootstrap password and prints it once in `docker compose logs panel`.
@@ -136,7 +136,7 @@ Raddy Panel includes a native **Model Context Protocol** server supporting both 
 
 ### 1. Create a Scoped `rpk_` Token
 
-Open **API & MCP** in the top navigation bar (or press `⌘K` / `Ctrl+K` → **API & MCP**):
+Open **Other → API & MCP** in the top navigation capsule (or press `⌘K` / `Ctrl+K` → **API & MCP**):
 
 - **`Read-only` (`read`)**: Grants read-only access to 14 observability and offline-validation tools (`dashboard_summary`, `list_nodes`, `get_node`, `get_node_metrics`, `get_node_live_config`, `get_node_diff`, `list_node_deployments`, `list_profiles`, `get_profile`, `validate_template`, `list_files`, `list_certificates`, `list_acme_providers`, `pki_status`), built-in resources (`raddy://fleet/summary`, `raddy://syntax/reference`, `raddy://nodes/{node_id}`, `raddy://profiles/{profile_id}`), and prompts (`diagnose-fleet`, `author-and-deploy-profile`). All mutating tools are strictly rejected.
 - **`Admin` (`admin`)**: Adds 17 fleet management tools (`poll_node`, `create_node`, `update_node`, `delete_node`, `create_profile`, `update_profile`, `delete_profile`, `upsert_file`, `delete_file`, `create_self_signed_certificate`, `create_acme_certificate`, `renew_certificate`, `delete_certificate`, `deploy_node`, `sync_drifted_nodes`, `reload_node`, `rollback_node_deployment`).
@@ -181,7 +181,7 @@ Open **API & MCP** in the top navigation bar (or press `⌘K` / `Ctrl+K` → **A
 
 ## Health, Readiness & PKI Operations
 
-- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.7", "git_commit": "..."}`.
+- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.8", "git_commit": "..."}`.
 - `GET /api/v1/readyz` — Unauthenticated readiness probe verifying PostgreSQL connectivity (`SELECT 1` with 3s timeout) and `panel_pki` CA/client certificate validity (`200 OK` or `503 Service Unavailable`).
 - `GET /api/v1/pki/status` — Authenticated summary of Root CA and mTLS client certificate fingerprints and remaining lifetimes.
 - `POST /api/v1/pki/rotate-client-cert` — Issues a fresh CA-signed mTLS client certificate and hot-swaps the active `AgentClient` with zero downtime.

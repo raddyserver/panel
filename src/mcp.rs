@@ -2293,7 +2293,7 @@ pub async fn run_stdio_bridge(args: McpStdioArgs) -> Result<()> {
     let token = args.token.trim().to_owned();
     if token.is_empty() {
         bail!(
-            "PANEL_API_TOKEN (or --token) is required for `raddy-panel mcp` (create an rpk_... token in Panel -> API & MCP)"
+            "PANEL_API_TOKEN (or --token) is required for `raddy-panel mcp` (create an rpk_... token in Panel -> Other -> API & MCP)"
         );
     }
     let endpoint = normalize_mcp_endpoint_url(&args.url);

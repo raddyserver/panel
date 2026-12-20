@@ -336,6 +336,7 @@ export default function App() {
         onSelect={(next) => navigate(next, null)}
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
+        apiMcpOpen={apiMcpOpen}
         onOpenSearch={() => setPaletteOpen(true)}
         onOpenApiMcp={() => setApiMcpOpen(true)}
         onLogout={async () => {
