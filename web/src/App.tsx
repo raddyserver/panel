@@ -13,6 +13,7 @@ import {
   type TemplateRow,
 } from './api';
 import { CommandPalette } from './components/CommandPalette';
+import { ApiMcpModal } from './components/modals/ApiMcpModal';
 import { TopNav, type NavRoute } from './components/TopNav';
 import { ConfirmDialog, btnPrimaryCls, type ConfirmOptions } from './components/ui';
 import { useI18n } from './i18n';
@@ -64,6 +65,7 @@ export default function App() {
   const [pendingOpenFileId, setPendingOpenFileId] = useState<string | null>(null);
   const [pendingOpenCertId, setPendingOpenCertId] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [apiMcpOpen, setApiMcpOpen] = useState(false);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
 
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
@@ -134,6 +136,7 @@ export default function App() {
 
   const handleSessionExpired = useCallback(() => {
     setPaletteOpen(false);
+    setApiMcpOpen(false);
     setConfirmOpts(null);
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
   }, []);
@@ -334,6 +337,7 @@ export default function App() {
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
         onOpenSearch={() => setPaletteOpen(true)}
+        onOpenApiMcp={() => setApiMcpOpen(true)}
         onLogout={async () => {
           if (IS_DEMO_MODE) {
             notify('ok', t('nav.demoNotice'));
@@ -443,6 +447,14 @@ export default function App() {
         onOpenProfile={(pid) => navigate('profiles', pid)}
         onOpenFile={openFileById}
         onOpenCert={openCertById}
+        onOpenApiMcp={() => setApiMcpOpen(true)}
+      />
+
+      <ApiMcpModal
+        open={apiMcpOpen}
+        onClose={() => setApiMcpOpen(false)}
+        onConfirm={setConfirmOpts}
+        notify={notify}
       />
 
       <ConfirmDialog

@@ -9,7 +9,10 @@ Raddy Panel (`raddy-panel`) is the centralized fleet control plane and embedded 
 - **Single-binary Rust control plane (`~20 MiB` RAM)**:
   - **Backend**: Rust (`axum` + `sqlx`) backed by **PostgreSQL 17** (`JSONB`), compiled for `linux/amd64` and `linux/arm64` with zero AVX requirements and gzip-compressed responses.
   - **Embedded Web UI**: React 19 + TypeScript + Vite + Tailwind CSS compiled directly into the `raddy-panel` binary (`rust-embed`) with English and Russian localization.
-  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.6`) bundles `raddy` (`v0.6.0-rc.14`) at `/usr/local/bin/raddy` so profile edits (including `tls internal` and `tls managed/...`) are validated locally before touching any production node.
+  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.7`) bundles `raddy` (`v0.6.0-rc.14`) at `/usr/local/bin/raddy` so profile edits (including `tls internal` and `tls managed/...`) are validated locally before touching any production node.
+- **Native Model Context Protocol (MCP) Server (Streamable HTTP + `stdio`) & Scoped `rpk_` Tokens**:
+  - Built-in JSON-RPC 2.0 MCP server (`POST/GET/DELETE /api/v1/mcp` across `2025-06-18`, `2025-03-26`, and `2024-11-05`) plus a local `raddy-panel mcp` `stdio` CLI bridge for **Antigravity**, **Cursor**, **Claude Desktop**, and **Claude Code CLI**.
+  - Authenticated with scoped `rpk_` bearer tokens (`read` vs `admin`, SHA-256 hashed at rest, optional expiry, instant 1-click revocation) that never expose stored secrets, TLS private keys, Cloudflare tokens, or `NODE_CERT` material and cannot manage tokens, admin accounts, or PKI rotation.
 - **Zero-trust `Panel -> Node` TLS 1.3 mTLS PKI (Address-Independent Pinning)**:
   - On first startup, the panel generates an internal **ECDSA P-256 Root CA** (10-year lifetime) and panel client identity (2-year lifetime) in PostgreSQL.
   - Nodes never initiate connections to the panel and never learn the panel's IP, domain, or CA private key.
@@ -32,7 +35,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.6`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
+1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.7`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
 2. **First-deploy bootstrap onboarding**:
    - By default, `deploy/docker-compose.yml` binds `127.0.0.1:8480:8480`.
    - On first start (when `admins` is empty and `ADMIN_PASSWORD` is unset), the panel generates a one-time 24-character bootstrap password and prints it once in `docker compose logs panel`.
@@ -127,9 +130,58 @@ Store shared configuration assets once under **Files** and attach them to any su
 - **Self-Signed Certificates (Zero Provider Required)**: Generate ECDSA P-256 end-entity TLS certificates (`BasicConstraints: CA:FALSE`, `DigitalSignature`, `ExtendedKeyUsage: ServerAuth`) instantaneously with zero external DNS/ACME accounts — supporting DNS names, `*.wildcard` SANs, internal single-label hostnames (`localhost`), IPv4/IPv6 addresses (`10.0.0.5`, `::1`), configurable validity (`30d` / `90d` / `365d` / `3650d` / custom), manual re-issuance, background auto-renewal, and automatic push to `managed/certs/<name>.{crt,key}` on attached nodes.
 - **ACME DNS-01 Certificates (Cloudflare)**: Configure encrypted Cloudflare API tokens (with live zone verification), issue and auto-renew production or staging wildcard/SAN certificates, and push `.crt` (`0644`) / `.key` (`0600`) bundles directly to `managed/certs/<name>.{crt,key}` on attached nodes.
 
+## Native Model Context Protocol (MCP) Server & Scoped API Tokens
+
+Raddy Panel includes a native **Model Context Protocol** server supporting both **Streamable HTTP** (`POST/GET/DELETE /api/v1/mcp`, alias `/mcp`, protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05`) and a local **`stdio` CLI bridge** (`raddy-panel mcp`).
+
+### 1. Create a Scoped `rpk_` Token
+
+Open **API & MCP** in the top navigation bar (or press `⌘K` / `Ctrl+K` → **API & MCP**):
+
+- **`Read-only` (`read`)**: Grants read-only access to 14 observability and offline-validation tools (`dashboard_summary`, `list_nodes`, `get_node`, `get_node_metrics`, `get_node_live_config`, `get_node_diff`, `list_node_deployments`, `list_profiles`, `get_profile`, `validate_template`, `list_files`, `list_certificates`, `list_acme_providers`, `pki_status`), built-in resources (`raddy://fleet/summary`, `raddy://syntax/reference`, `raddy://nodes/{node_id}`, `raddy://profiles/{profile_id}`), and prompts (`diagnose-fleet`, `author-and-deploy-profile`). All mutating tools are strictly rejected.
+- **`Admin` (`admin`)**: Adds 17 fleet management tools (`poll_node`, `create_node`, `update_node`, `delete_node`, `create_profile`, `update_profile`, `delete_profile`, `upsert_file`, `delete_file`, `create_self_signed_certificate`, `create_acme_certificate`, `renew_certificate`, `delete_certificate`, `deploy_node`, `sync_drifted_nodes`, `reload_node`, `rollback_node_deployment`).
+- **Least-privilege isolation**: Only the SHA-256 hash (`token_sha256`) is stored in PostgreSQL; the plaintext `rpk_<64-hex>` token is shown once on creation. Neither `read` nor `admin` tokens can access `/api/v1/tokens`, change admin passwords, rotate PKI/node certificates, read `/api/v1/nodes/{id}/setup`, or decrypt `is_secret` files, TLS private keys, Cloudflare tokens, or `NODE_CERT` keys.
+
+### 2. Connect AI Clients
+
+- **Antigravity (`mcp_config.json` — Streamable HTTP)**:
+  ```json
+  {
+    "mcpServers": {
+      "raddy-panel": {
+        "serverUrl": "https://panel.example.com/api/v1/mcp",
+        "headers": {
+          "Authorization": "Bearer rpk_<your_token>"
+        }
+      }
+    }
+  }
+  ```
+- **Cursor / Claude Desktop (`stdio` bridge via `raddy-panel mcp`)**:
+  ```json
+  {
+    "mcpServers": {
+      "raddy-panel": {
+        "command": "raddy-panel",
+        "args": ["mcp"],
+        "env": {
+          "PANEL_URL": "https://panel.example.com",
+          "PANEL_API_TOKEN": "rpk_<your_token>"
+        }
+      }
+    }
+  }
+  ```
+  *(Pass `--ca-cert /path/to/ca.crt` or `PANEL_CA_CERT` when connecting to a panel served with a private/internal CA, or `--insecure` for local development.)*
+- **Claude Code CLI**:
+  ```sh
+  claude mcp add --transport http raddy-panel https://panel.example.com/api/v1/mcp \
+    --header "Authorization: Bearer rpk_<your_token>"
+  ```
+
 ## Health, Readiness & PKI Operations
 
-- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.6", "git_commit": "..."}`.
+- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.7", "git_commit": "..."}`.
 - `GET /api/v1/readyz` — Unauthenticated readiness probe verifying PostgreSQL connectivity (`SELECT 1` with 3s timeout) and `panel_pki` CA/client certificate validity (`200 OK` or `503 Service Unavailable`).
 - `GET /api/v1/pki/status` — Authenticated summary of Root CA and mTLS client certificate fingerprints and remaining lifetimes.
 - `POST /api/v1/pki/rotate-client-cert` — Issues a fresh CA-signed mTLS client certificate and hot-swaps the active `AgentClient` with zero downtime.

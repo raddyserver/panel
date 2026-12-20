@@ -4,6 +4,7 @@ pub mod api;
 pub mod auth;
 pub mod config;
 pub mod crypto;
+pub mod mcp;
 pub mod models;
 pub mod pki;
 pub mod poller;
@@ -956,5 +957,79 @@ https://{{domain}} {
                 "missing SAN {expected} in {extracted:?}"
             );
         }
+    }
+
+    #[test]
+    fn mcp_api_token_generation_and_tool_catalog_invariants() {
+        use crate::{
+            auth::{API_TOKEN_PREFIX_TAG, generate_api_token},
+            mcp::{ToolScope, classify_tool, normalize_mcp_endpoint_url, tool_definitions},
+            template::sha256_str,
+        };
+
+        let (tok1, pre1, sha1) = generate_api_token();
+        let (tok2, pre2, sha2) = generate_api_token();
+        assert!(tok1.starts_with(API_TOKEN_PREFIX_TAG));
+        assert_eq!(tok1.len(), 68);
+        assert_eq!(pre1, &tok1[..12]);
+        assert_eq!(sha1, sha256_str(&tok1));
+        assert_ne!(tok1, tok2);
+        assert_ne!(pre1, pre2);
+        assert_ne!(sha1, sha2);
+
+        assert_eq!(
+            normalize_mcp_endpoint_url("https://panel.example.com/"),
+            "https://panel.example.com/api/v1/mcp"
+        );
+        assert_eq!(
+            normalize_mcp_endpoint_url("http://127.0.0.1:8480/api/v1/mcp"),
+            "http://127.0.0.1:8480/api/v1/mcp"
+        );
+        assert_eq!(
+            normalize_mcp_endpoint_url("http://127.0.0.1:8480/mcp/"),
+            "http://127.0.0.1:8480/mcp"
+        );
+
+        let defs = tool_definitions();
+        assert_eq!(defs.len(), 31);
+        let mut read_count = 0usize;
+        let mut admin_count = 0usize;
+        let mut seen_names = std::collections::HashSet::new();
+
+        for def in &defs {
+            let name = def["name"].as_str().expect("tool name");
+            assert!(seen_names.insert(name), "duplicate MCP tool name: {name}");
+            assert!(
+                !def["description"].as_str().unwrap_or("").is_empty(),
+                "missing description on {name}"
+            );
+            let schema = &def["inputSchema"];
+            assert_eq!(schema["type"], "object", "schema type on {name}");
+            assert!(
+                schema["properties"].is_object(),
+                "properties object on {name}"
+            );
+            assert_eq!(
+                schema["additionalProperties"], false,
+                "additionalProperties:false on {name}"
+            );
+
+            let ann = &def["annotations"];
+            let ro = ann["readOnlyHint"].as_bool().expect("readOnlyHint");
+            let scope = classify_tool(name).expect("classified tool");
+            match scope {
+                ToolScope::Read => {
+                    assert!(ro, "Read-scoped tool {name} must have readOnlyHint=true");
+                    read_count += 1;
+                }
+                ToolScope::Admin => {
+                    assert!(!ro, "Admin-scoped tool {name} must have readOnlyHint=false");
+                    admin_count += 1;
+                }
+            }
+        }
+        assert_eq!(read_count, 14);
+        assert_eq!(admin_count, 17);
+        assert_eq!(classify_tool("nonexistent_tool"), None);
     }
 }

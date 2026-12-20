@@ -1,6 +1,6 @@
-use std::net::SocketAddr;
+use std::{net::SocketAddr, path::PathBuf};
 
-use clap::Parser;
+use clap::{Args, Parser, Subcommand};
 
 #[derive(Parser, Debug, Clone)]
 #[command(
@@ -65,4 +65,32 @@ pub struct PanelConfig {
     /// Run a one-shot HTTP readiness probe against `/api/v1/readyz` and exit 0 if healthy.
     #[arg(long, default_value_t = false)]
     pub healthcheck: bool,
+
+    #[command(subcommand)]
+    pub command: Option<PanelSubcommand>,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum PanelSubcommand {
+    /// Run a local MCP stdio bridge forwarding JSON-RPC 2.0 over HTTP/HTTPS to `/api/v1/mcp`.
+    Mcp(McpStdioArgs),
+}
+
+#[derive(Args, Debug, Clone)]
+pub struct McpStdioArgs {
+    /// Base URL of the Raddy Panel (or full `/api/v1/mcp` endpoint URL).
+    #[arg(long, env = "PANEL_URL", default_value = "http://127.0.0.1:8480")]
+    pub url: String,
+
+    /// Scoped Raddy Panel API token (`rpk_...`).
+    #[arg(long, env = "PANEL_API_TOKEN", default_value = "")]
+    pub token: String,
+
+    /// Optional PEM CA certificate file to trust when connecting to an HTTPS panel.
+    #[arg(long, env = "PANEL_CA_CERT")]
+    pub ca_cert: Option<PathBuf>,
+
+    /// Skip TLS certificate verification when connecting to a local self-signed HTTPS panel.
+    #[arg(long, env = "PANEL_INSECURE", default_value_t = false)]
+    pub insecure: bool,
 }

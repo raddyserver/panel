@@ -1,4 +1,13 @@
-import { FileCode2, FolderOpen, Home, LogOut, Search, Server, ShieldCheck } from 'lucide-react';
+import {
+  FileCode2,
+  FolderOpen,
+  Home,
+  KeyRound,
+  LogOut,
+  Search,
+  Server,
+  ShieldCheck,
+} from 'lucide-react';
 import { useI18n, type TranslationKey } from '../i18n';
 import { RaddyLogo } from './RaddyLogo';
 import { IconBtn, useLiquidPill } from './ui';
@@ -19,6 +28,7 @@ export function TopNav({
   version,
   username,
   onOpenSearch,
+  onOpenApiMcp,
   onLogout,
 }: {
   route: NavRoute;
@@ -26,6 +36,7 @@ export function TopNav({
   version: string;
   username: string;
   onOpenSearch: () => void;
+  onOpenApiMcp: () => void;
   onLogout: () => void;
 }) {
   const { t } = useI18n();
@@ -83,6 +94,17 @@ export function TopNav({
 
       {/* Right utilities */}
       <div className="flex items-center gap-2">
+        <button
+          type="button"
+          onClick={onOpenApiMcp}
+          title={t('nav.apiMcp')}
+          aria-label={t('nav.apiMcp')}
+          className="inline-flex h-8 items-center gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.03] px-2.5 text-xs text-[#98a0b4] transition-colors hover:border-indigo-400/35 hover:bg-indigo-500/10 hover:text-white"
+        >
+          <KeyRound className="h-3.5 w-3.5 text-indigo-300" />
+          <span className="hidden sm:inline">{t('nav.apiMcp')}</span>
+        </button>
+
         <button
           type="button"
           onClick={onOpenSearch}

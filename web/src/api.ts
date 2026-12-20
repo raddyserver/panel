@@ -611,7 +611,38 @@ const realApi = {
       ok: boolean;
       results: Array<{ node_id: string; node_name: string; ok: boolean; error: string | null }>;
     }>(`/api/v1/certificates/${id}/push`, { method: 'POST' }),
+
+  listTokens: () =>
+    request<{ tokens: ApiTokenRow[] }>('/api/v1/tokens').then((r) => r.tokens),
+  createToken: (payload: {
+    name: string;
+    scope: ApiTokenScope;
+    expires_in_days: number | null;
+  }) =>
+    request<CreatedApiTokenResponse>('/api/v1/tokens', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  deleteToken: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/tokens/${id}`, { method: 'DELETE' }),
 };
+
+export type ApiTokenScope = 'read' | 'admin';
+
+export interface ApiTokenRow {
+  id: string;
+  name: string;
+  token_prefix: string;
+  scope: ApiTokenScope;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string | null;
+}
+
+export interface CreatedApiTokenResponse {
+  token: string;
+  record: ApiTokenRow;
+}
 
 export type ApiClient = typeof realApi;
 

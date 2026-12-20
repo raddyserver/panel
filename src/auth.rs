@@ -36,6 +36,32 @@ use crate::AppState;
 
 pub const SESSION_COOKIE: &str = "raddy_panel_session";
 pub const SETUP_ADVISORY_LOCK_KEY: i64 = 0x5241_4444_595F_4144;
+pub const API_TOKEN_PREFIX_TAG: &str = "rpk_";
+
+/// Generates a 256-bit cryptographically random scoped API/MCP bearer token (`rpk_<64-hex>`),
+/// returning `(plaintext_token, display_prefix, sha256_hex)`.
+pub fn generate_api_token() -> (String, String, String) {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    let token = format!("{API_TOKEN_PREFIX_TAG}{}", hex::encode(bytes));
+    let prefix = token[..12].to_owned();
+    let sha = crate::template::sha256_str(&token);
+    (token, prefix, sha)
+}
+
+#[derive(Debug, Clone)]
+pub struct ApiTokenPrincipal {
+    pub id: Uuid,
+    pub name: String,
+    pub token_prefix: String,
+    pub scope: String,
+}
+
+impl ApiTokenPrincipal {
+    pub fn is_admin(&self) -> bool {
+        self.scope == "admin"
+    }
+}
 
 /// Generates a 24-character cryptographically random bootstrap password (~140 bits of entropy)
 /// using an unambiguous alphanumeric alphabet safe to double-click copy from terminal logs.
@@ -677,7 +703,10 @@ pub async fn csrf_origin_guard(req: Request<Body>, next: Next) -> Response {
             .headers()
             .get(AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
-            .is_some_and(|s| s.starts_with("Bearer "));
+            .is_some_and(|s| {
+                let t = s.trim_start();
+                t.len() > 7 && t[..7].eq_ignore_ascii_case("bearer ")
+            });
 
         if !has_bearer {
             let host_hdr = req
@@ -769,11 +798,17 @@ impl FromRequestParts<Arc<AppState>> for AnyAuthUser {
         parts: &mut Parts,
         state: &Arc<AppState>,
     ) -> std::result::Result<Self, Self::Rejection> {
-        // 1. Check Authorization: Bearer <token>
+        // 1. Check Authorization: Bearer <jwt> (scoped `rpk_` API/MCP tokens are never accepted
+        //    as interactive admin JWT sessions).
         if let Some(auth_hdr) = parts.headers.get(AUTHORIZATION)
             && let Ok(text) = auth_hdr.to_str()
-            && let Some(token) = text.strip_prefix("Bearer ")
-            && let Ok(user) = decode_jwt(&state.jwt_secret, token.trim())
+            && let Some(raw_token) = text
+                .trim_start()
+                .get(..7)
+                .filter(|p| p.eq_ignore_ascii_case("bearer "))
+                .and_then(|_| text.trim_start().get(7..))
+            && !raw_token.trim().starts_with(API_TOKEN_PREFIX_TAG)
+            && let Ok(user) = decode_jwt(&state.jwt_secret, raw_token.trim())
             && let Some(valid) = verify_admin_session(state, user).await
         {
             return Ok(Self(valid));

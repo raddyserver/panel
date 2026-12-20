@@ -1,6 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ArrowRight, FileCode2, FolderOpen, Home, Search, Server, ShieldCheck } from 'lucide-react';
+import {
+  ArrowRight,
+  FileCode2,
+  FolderOpen,
+  Home,
+  KeyRound,
+  Search,
+  Server,
+  ShieldCheck,
+} from 'lucide-react';
 import type { CertificateRow, ManagedFileRow, NodeRow, TemplateRow } from '../api';
 import { useI18n } from '../i18n';
 import type { NavRoute } from './TopNav';
@@ -27,6 +36,7 @@ export function CommandPalette({
   onOpenProfile,
   onOpenFile,
   onOpenCert,
+  onOpenApiMcp,
 }: {
   open: boolean;
   onClose: () => void;
@@ -39,6 +49,7 @@ export function CommandPalette({
   onOpenProfile: (profileId: string) => void;
   onOpenFile: (fileId: string) => void;
   onOpenCert: (certId: string) => void;
+  onOpenApiMcp: () => void;
 }) {
   const { t } = useI18n();
   const [query, setQuery] = useState('');
@@ -88,6 +99,14 @@ export function CommandPalette({
         sub: t('palette.certsSub', { count: certificates.length }),
         icon: <ShieldCheck className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('certs'),
+      },
+      {
+        id: 'action-api-mcp',
+        group: t('palette.groupPages'),
+        label: t('nav.apiMcp'),
+        sub: t('palette.apiMcpSub'),
+        icon: <KeyRound className="h-3.5 w-3.5 text-indigo-300" />,
+        run: () => onOpenApiMcp(),
       },
     ];
 
@@ -150,6 +169,7 @@ export function CommandPalette({
     onOpenProfile,
     onOpenFile,
     onOpenCert,
+    onOpenApiMcp,
     t,
   ]);
 

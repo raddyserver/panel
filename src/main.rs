@@ -5,12 +5,22 @@ use std::{
 };
 
 use clap::Parser;
-use raddy_panel::config::PanelConfig;
+use raddy_panel::config::{PanelConfig, PanelSubcommand};
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() -> ExitCode {
     let config = PanelConfig::parse();
+    if let Some(PanelSubcommand::Mcp(args)) = config.command {
+        let _ = raddy_panel::agent_client::ring_provider().install_default();
+        return match raddy_panel::mcp::run_stdio_bridge(args).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(err) => {
+                eprintln!("raddy-panel mcp error: {err:#}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if config.healthcheck {
         return run_healthcheck(config.listen).await;
     }

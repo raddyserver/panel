@@ -582,6 +582,51 @@ const ru = {
   'certs.selfSignedHint':
     'Выпускается мгновенно без внешних DNS/ACME-провайдеров (ECDSA P-256, CA:FALSE, ServerAuth). Поддерживает DNS, *.wildcard, IPv4 и IPv6.',
   'certs.issuedInstantToast': 'Выпущен самоподписанный сертификат «{name}»',
+
+  // API & MCP Modal
+  'nav.apiMcp': 'API & MCP',
+  'palette.apiMcpSub': 'Токены доступа и настройка MCP-клиентов',
+  'mcp.title': 'API и сервер MCP',
+  'mcp.subtitle': 'Токены доступа rpk_ и подключение AI-ассистентов (Streamable HTTP + stdio)',
+  'mcp.createCardTitle': 'Новый токен доступа',
+  'mcp.nameLabel': 'Название токена *',
+  'mcp.namePlaceholder': 'antigravity-laptop',
+  'mcp.scopeLabel': 'Права доступа',
+  'mcp.scopeRead': 'Только чтение',
+  'mcp.scopeAdmin': 'Администратор',
+  'mcp.scopeReadHint':
+    'Безопасный аудит: телеметрия, конфиги, diff, локальный raddy validate — без изменений на нодах.',
+  'mcp.scopeAdminHint':
+    'Управление профилями, файлами, сертификатами, деплоем и откатами (секреты и ключи PKI никогда не раскрываются).',
+  'mcp.expiryLabel': 'Срок действия',
+  'mcp.expiry30d': '30 дн.',
+  'mcp.expiry90d': '90 дн.',
+  'mcp.expiry1y': '1 год',
+  'mcp.expiryNever': 'Бессрочно',
+  'mcp.createBtn': 'Создать токен',
+  'mcp.createdToast': 'Создан токен «{name}»',
+  'mcp.oneTimeTitle': 'Скопируйте токен сейчас — он больше не будет показан',
+  'mcp.oneTimeDesc':
+    'В базе хранится только хеш SHA-256. Токен автоматически подставлен в сниппеты клиентов ниже.',
+  'mcp.tokenCopied': 'Токен скопирован в буфер обмена',
+  'mcp.activeTokensTitle': 'Активные токены',
+  'mcp.emptyTokens': 'Токенов пока нет — выпустите первый rpk_-ключ для подключения MCP-клиента.',
+  'mcp.lastUsed': 'исп. {time}',
+  'mcp.neverUsed': 'не использовался',
+  'mcp.expiresOn': 'до {date}',
+  'mcp.noExpiry': 'бессрочный',
+  'mcp.expiredBadge': 'истёк',
+  'mcp.revokeBtn': 'Отозвать',
+  'mcp.revokeTitle': 'Отозвать токен «{name}»?',
+  'mcp.revokeDesc': 'Любые MCP-клиенты, использующие {prefix}…, мгновенно потеряют доступ (401).',
+  'mcp.revokedToast': 'Токен «{name}» отозван',
+  'mcp.clientsTitle': 'Подключение MCP-клиентов',
+  'mcp.clientsDesc':
+    'Встроенный сервер Model Context Protocol доступен по Streamable HTTP (/api/v1/mcp) и через локальный мост raddy-panel mcp (stdio).',
+  'mcp.tabAntigravity': 'Antigravity',
+  'mcp.tabCursorClaude': 'Cursor / Claude Desktop',
+  'mcp.tabClaudeCode': 'Claude Code CLI',
+  'mcp.snippetCopied': 'Конфиг MCP скопирован',
 } as const;
 
 export type TranslationKey = keyof typeof ru;
@@ -1164,6 +1209,51 @@ const en: Record<TranslationKey, string> = {
   'certs.selfSignedHint':
     'Minted instantly on the panel with zero DNS/ACME providers required (ECDSA P-256, CA:FALSE, ServerAuth). Supports DNS names, *.wildcards, IPv4, and IPv6.',
   'certs.issuedInstantToast': 'Issued self-signed certificate "{name}"',
+
+  // API & MCP Modal
+  'nav.apiMcp': 'API & MCP',
+  'palette.apiMcpSub': 'Scoped bearer tokens & MCP client setup',
+  'mcp.title': 'API & MCP Server',
+  'mcp.subtitle': 'Scoped rpk_ tokens & native Model Context Protocol (Streamable HTTP + stdio)',
+  'mcp.createCardTitle': 'Create API / MCP Token',
+  'mcp.nameLabel': 'Token name *',
+  'mcp.namePlaceholder': 'antigravity-laptop',
+  'mcp.scopeLabel': 'Scope',
+  'mcp.scopeRead': 'Read-only',
+  'mcp.scopeAdmin': 'Admin',
+  'mcp.scopeReadHint':
+    'Read-only observability: metrics, live configs, diffs, and offline raddy validate — zero mutations.',
+  'mcp.scopeAdminHint':
+    'Manage profiles, files, self-signed/ACME certs, deploys, and rollbacks (stored secrets and PKI keys are never exposed).',
+  'mcp.expiryLabel': 'Expiration',
+  'mcp.expiry30d': '30d',
+  'mcp.expiry90d': '90d',
+  'mcp.expiry1y': '1y',
+  'mcp.expiryNever': 'Never',
+  'mcp.createBtn': 'Create token',
+  'mcp.createdToast': 'Created API token "{name}"',
+  'mcp.oneTimeTitle': 'Copy this token now — it will not be shown again',
+  'mcp.oneTimeDesc':
+    'Only the SHA-256 hash is stored in PostgreSQL. This token has been pre-filled in the client snippets below.',
+  'mcp.tokenCopied': 'API token copied to clipboard',
+  'mcp.activeTokensTitle': 'Active Tokens',
+  'mcp.emptyTokens': 'No API tokens yet — create your first rpk_ token to connect an MCP client.',
+  'mcp.lastUsed': 'used {time}',
+  'mcp.neverUsed': 'never used',
+  'mcp.expiresOn': 'expires {date}',
+  'mcp.noExpiry': 'never expires',
+  'mcp.expiredBadge': 'expired',
+  'mcp.revokeBtn': 'Revoke',
+  'mcp.revokeTitle': 'Revoke token "{name}"?',
+  'mcp.revokeDesc': 'Any MCP client authenticating with {prefix}… will immediately receive 401 Unauthorized.',
+  'mcp.revokedToast': 'Revoked token "{name}"',
+  'mcp.clientsTitle': 'Connect MCP Clients',
+  'mcp.clientsDesc':
+    'Raddy Panel serves native Model Context Protocol over Streamable HTTP (/api/v1/mcp) and via the local raddy-panel mcp stdio bridge.',
+  'mcp.tabAntigravity': 'Antigravity',
+  'mcp.tabCursorClaude': 'Cursor / Claude Desktop',
+  'mcp.tabClaudeCode': 'Claude Code CLI',
+  'mcp.snippetCopied': 'MCP client config copied',
 };
 
 const DICTS: Record<Locale, Record<TranslationKey, string>> = { ru, en };

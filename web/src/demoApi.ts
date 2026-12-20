@@ -1,10 +1,13 @@
 import type {
   AcmeProviderRow,
   ApiClient,
+  ApiTokenRow,
+  ApiTokenScope,
   AuditRow,
   CertificateIssueStep,
   CertificateMode,
   CertificateRow,
+  CreatedApiTokenResponse,
   DashboardData,
   ManagedFileRow,
   MetricPointRow,
@@ -912,6 +915,26 @@ header {
   });
 
   const audit: AuditRow[] = [];
+  let apiTokens: ApiTokenRow[] = [
+    {
+      id: '66666666-6666-4666-8666-666666666601',
+      name: 'antigravity-ops',
+      token_prefix: 'rpk_9a4f12e8',
+      scope: 'admin',
+      created_at: agoIso(2880),
+      last_used_at: agoIso(4),
+      expires_at: daysFromNowIso(88),
+    },
+    {
+      id: '66666666-6666-4666-8666-666666666602',
+      name: 'readonly-audit',
+      token_prefix: 'rpk_3c71b0d4',
+      scope: 'read',
+      created_at: agoIso(10_080),
+      last_used_at: agoIso(42),
+      expires_at: null,
+    },
+  ];
   let demoClientCertSha = fakeSha('demo-panel-client-cert-initial');
   let demoClientNotAfter = daysFromNowIso(730);
   const nodeCertsMap = new Map<string, string>(
@@ -1059,7 +1082,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.6-demo',
+      panel_version: '0.1.0-rc.7-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1987,6 +2010,40 @@ header {
           error: null,
         })),
       };
+    },
+
+    listTokens: async () => apiTokens.map((t) => ({ ...t })),
+    createToken: async ({
+      name,
+      scope,
+      expires_in_days,
+    }: {
+      name: string;
+      scope: ApiTokenScope;
+      expires_in_days: number | null;
+    }): Promise<CreatedApiTokenResponse> => {
+      await wait(160);
+      const trimmed = name.trim();
+      if (!trimmed) throw new Error('Token name is required');
+      const id = uid();
+      const hex = fakeSha(`${trimmed}:${id}:${Date.now()}`);
+      const fullToken = `rpk_${hex}`;
+      const record: ApiTokenRow = {
+        id,
+        name: trimmed,
+        token_prefix: fullToken.slice(0, 12),
+        scope: scope === 'admin' ? 'admin' : 'read',
+        created_at: new Date().toISOString(),
+        last_used_at: null,
+        expires_at: expires_in_days ? daysFromNowIso(expires_in_days) : null,
+      };
+      apiTokens = [record, ...apiTokens];
+      return { token: fullToken, record };
+    },
+    deleteToken: async (id: string) => {
+      await wait(120);
+      apiTokens = apiTokens.filter((t) => t.id !== id);
+      return { ok: true };
     },
   };
 }

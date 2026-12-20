@@ -94,6 +94,25 @@ pub struct AuditRow {
     pub created_at: DateTime<Utc>,
 }
 
+#[derive(Debug, Clone, Serialize, FromRow)]
+pub struct ApiTokenRow {
+    pub id: Uuid,
+    pub name: String,
+    pub token_prefix: String,
+    pub scope: String,
+    pub created_at: DateTime<Utc>,
+    pub last_used_at: Option<DateTime<Utc>>,
+    pub expires_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateApiTokenReq {
+    pub name: String,
+    #[serde(default = "default_token_scope")]
+    pub scope: String,
+    pub expires_in_days: Option<i64>,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct CredentialsReq {
     pub username: String,
@@ -379,4 +398,8 @@ fn default_renew_days() -> i32 {
 
 fn default_empty_obj() -> Value {
     Value::Object(Default::default())
+}
+
+fn default_token_scope() -> String {
+    "read".to_owned()
 }

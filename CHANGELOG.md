@@ -4,6 +4,25 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.7] - 2026-12-20
+
+### Added
+
+- **Native Model Context Protocol (MCP) server — Streamable HTTP & `stdio` CLI bridge (`src/mcp.rs`, `src/config.rs`, `src/main.rs`)**:
+  - Added native Streamable HTTP MCP endpoints (`POST`, `GET`, and `DELETE` on `/api/v1/mcp` and `/mcp`) compatible with MCP protocol versions `2025-06-18`, `2025-03-26`, and `2024-11-05` (`202 Accepted` empty-body notification handling, stateless `Mcp-Session-Id` echo, `405` on `GET`, `204` on `DELETE`, bounded `2 MiB` payloads, and JSON-RPC batching up to `32` messages).
+  - Added 31 MCP tools with full JSON Schema validation and MCP tool annotations (`14` `read`+`admin` tools: `dashboard_summary`, `list_nodes`, `get_node`, `get_node_metrics`, `get_node_live_config`, `get_node_diff`, `list_node_deployments`, `list_profiles`, `get_profile`, `validate_template`, `list_files`, `list_certificates`, `list_acme_providers`, `pki_status`; and `17` `admin`-only tools: `poll_node`, `create_node`, `update_node`, `delete_node`, `create_profile`, `update_profile`, `delete_profile`, `upsert_file`, `delete_file`, `create_self_signed_certificate`, `create_acme_certificate`, `renew_certificate`, `delete_certificate`, `deploy_node`, `sync_drifted_nodes`, `reload_node`, `rollback_node_deployment`).
+  - Added built-in MCP resources (`raddy://fleet/summary`, `raddy://syntax/reference`, and URI templates `raddy://nodes/{node_id}` & `raddy://profiles/{profile_id}`) and operational workflow prompts (`diagnose-fleet`, `author-and-deploy-profile`).
+  - Added `raddy-panel mcp` local `stdio` CLI subcommand (`PANEL_URL`, `PANEL_API_TOKEN`, `--url`, `--token`, `--ca-cert`, `--insecure`) forwarding newline-delimited JSON-RPC 2.0 over HTTP/HTTPS with zero `stdout` log pollution.
+- **Scoped `rpk_` API / MCP tokens & `API & MCP` Web UI drawer (`migrations/0010_api_tokens.sql`, `src/auth.rs`, `src/api.rs`, `web/src/components/modals/ApiMcpModal.tsx`, `web/src/components/TopNav.tsx`, `web/src/components/CommandPalette.tsx`, `web/src/demoApi.ts`)**:
+  - Added `api_tokens` table storing SHA-256 token hashes (`token_sha256`), display prefixes (`rpk_xxxxxxxx`), scopes (`read` | `admin`), `last_used_at`, and optional `expires_at`, managed exclusively by interactive admin sessions via `GET /api/v1/tokens`, `POST /api/v1/tokens`, and `DELETE /api/v1/tokens/{id}`.
+  - Added the **API & MCP** drawer (accessible from the top navigation bar and `⌘K` Command Palette) with one-time `rpk_...` token reveal, active token management, ready-to-copy client snippets for **Antigravity**, **Cursor / Claude Desktop**, and **Claude Code CLI**, English/Russian translations, and full Demo Mode parity.
+
+### Security
+
+- **Least-privilege MCP token isolation & secret non-exfiltration (`src/auth.rs`, `src/mcp.rs`, `src/api.rs`)**:
+  - Restricted `rpk_` bearer tokens strictly to `/api/v1/mcp` (`/mcp`) with failed-attempt rate limiting; `rpk_` tokens are rejected (`401 Unauthorized`) on `/api/v1/tokens`, `/api/v1/auth/*`, `/api/v1/pki/*`, `/api/v1/nodes/{id}/rotate-cert`, and `/api/v1/nodes/{id}/setup`.
+  - Enforced strict scope gating (`read` tokens rejected with JSON-RPC `-32003` before any mutating tool executes) and stripped `NODE_CERT` private keys from `create_node` MCP output while preserving `is_secret` write-only redaction and downgrade protection.
+
 ## [0.1.0-rc.6] - 2026-12-20
 
 ### Added

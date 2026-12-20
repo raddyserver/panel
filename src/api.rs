@@ -11,7 +11,7 @@ use axum::{
     extract::{ConnectInfo, FromRequestParts, Path, Query, State},
     http::{StatusCode, header, request::Parts},
     response::{IntoResponse, Response},
-    routing::{get, patch, post, put},
+    routing::{delete, get, patch, post, put},
 };
 use axum_extra::extract::cookie::CookieJar;
 use serde::{Deserialize, Serialize};
@@ -24,15 +24,17 @@ use crate::{
     agent_client::{AgentDeployRequest, AgentManagedFile},
     auth::{
         AnyAuthUser, AuthUser, SETUP_ADVISORY_LOCK_KEY, clear_session_cookie, dummy_password_hash,
-        extract_client_ip, hash_password_async, issue_jwt, session_cookie, verify_password_async,
+        extract_client_ip, generate_api_token, hash_password_async, issue_jwt, session_cookie,
+        verify_password_async,
     },
     crypto::{SecretCipher, mask_token},
     models::{
-        AcmeProviderRow, AuditRow, CertificateRow, CertificateSummaryRow, CompleteSetupReq,
-        CreateAcmeProviderReq, CreateCertificateReq, CreateNodeReq, CredentialsReq, ManagedFileRow,
-        MetricPointRow, NodeCertificateRow, NodeRow, ReorderReq, RevisionRow, TemplateRow,
-        UpdateAcmeProviderReq, UpdateCertificateReq, UpdateFileReq, UpdateNodeReq, UpsertFileReq,
-        UpsertTemplateReq, ValidateTemplateReq, VerifyCloudflareTokenReq,
+        AcmeProviderRow, ApiTokenRow, AuditRow, CertificateRow, CertificateSummaryRow,
+        CompleteSetupReq, CreateAcmeProviderReq, CreateApiTokenReq, CreateCertificateReq,
+        CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeCertificateRow, NodeRow,
+        ReorderReq, RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq,
+        UpdateFileReq, UpdateNodeReq, UpsertFileReq, UpsertTemplateReq, ValidateTemplateReq,
+        VerifyCloudflareTokenReq,
     },
     pki::{extract_cert_sans, generate_ephemeral_dummy_cert},
     poller::poll_one_node,
@@ -44,7 +46,7 @@ use crate::{
 const SECRET_MASK_PLACEHOLDER: &str = "•••••••• (secret — write-only)";
 pub const VALID_FILE_KINDS: &[&str] = &["snippet", "cidr_list", "waf_rules", "tls_cert", "tls_key"];
 
-struct ClientIp(IpAddr);
+pub(crate) struct ClientIp(pub(crate) IpAddr);
 
 impl FromRequestParts<Arc<AppState>> for ClientIp {
     type Rejection = std::convert::Infallible;
@@ -201,10 +203,29 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/certificates/{id}/issue", post(issue_certificate))
         .route("/api/v1/certificates/{id}/push", post(push_certificate))
+        // Scoped API / MCP tokens (interactive admin JWT session only)
+        .route(
+            "/api/v1/tokens",
+            get(list_api_tokens).post(create_api_token),
+        )
+        .route("/api/v1/tokens/{id}", delete(delete_api_token))
+        // Native Model Context Protocol (Streamable HTTP JSON-RPC 2.0)
+        .route(
+            "/api/v1/mcp",
+            post(crate::mcp::handle_mcp_post)
+                .get(crate::mcp::handle_mcp_get)
+                .delete(crate::mcp::handle_mcp_delete),
+        )
+        .route(
+            "/mcp",
+            post(crate::mcp::handle_mcp_post)
+                .get(crate::mcp::handle_mcp_get)
+                .delete(crate::mcp::handle_mcp_delete),
+        )
         .with_state(state)
 }
 
-async fn record_audit(
+pub(crate) async fn record_audit(
     state: &AppState,
     actor: &str,
     action: &str,
@@ -267,7 +288,10 @@ async fn readyz(State(state): State<Arc<AppState>>) -> Response {
         .into_response()
 }
 
-async fn pki_status(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
+pub(crate) async fn pki_status(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
     let summary = state.pki_snapshot().status_summary();
     Ok(Json(serde_json::to_value(summary).unwrap_or_default()))
 }
@@ -609,7 +633,7 @@ struct NodeDriftState {
 }
 
 #[derive(Debug, Clone, Serialize)]
-struct NodeView {
+pub(crate) struct NodeView {
     #[serde(flatten)]
     node: NodeRow,
     has_stored_cert: bool,
@@ -829,7 +853,10 @@ impl FleetDriftContext {
 // Dashboard & Audit
 // ---------------------------------------------------------------------------
 
-async fn dashboard(State(state): State<Arc<AppState>>, _user: AuthUser) -> ApiResult<Json<Value>> {
+pub(crate) async fn dashboard(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
     let (nodes, recent_audit, drift_ctx): (Vec<NodeRow>, Vec<AuditRow>, FleetDriftContext) = tokio::try_join!(
         sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
         sqlx::query_as("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 20")
@@ -945,7 +972,7 @@ async fn list_audit(
 // Nodes
 // ---------------------------------------------------------------------------
 
-async fn list_nodes(
+pub(crate) async fn list_nodes(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Vec<NodeView>>> {
@@ -963,7 +990,7 @@ async fn list_nodes(
     Ok(Json(out))
 }
 
-async fn get_node(
+pub(crate) async fn get_node(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -1134,7 +1161,7 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
 }
 
 const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.14";
-const DEFAULT_AGENT_IMAGE: &str = concat!("ghcr.io/raddyserver/agent:v", env!("CARGO_PKG_VERSION"));
+const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.6";
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
     let raddy_image = std::env::var("RADDY_IMAGE")
@@ -1278,7 +1305,7 @@ fn decrypt_node_cert(cipher: &SecretCipher, id: Uuid, enc: &str) -> Result<Strin
     })
 }
 
-async fn create_node(
+pub(crate) async fn create_node(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Json(req): Json<CreateNodeReq>,
@@ -1355,7 +1382,7 @@ async fn create_node(
     ))
 }
 
-async fn update_node(
+pub(crate) async fn update_node(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -1490,7 +1517,7 @@ async fn update_node(
     Ok(Json(out))
 }
 
-async fn delete_node(
+pub(crate) async fn delete_node(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -1601,7 +1628,7 @@ async fn rotate_node_cert(
     })))
 }
 
-async fn poll_node_now(
+pub(crate) async fn poll_node_now(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -1630,11 +1657,11 @@ async fn poll_node_now(
 }
 
 #[derive(Deserialize)]
-struct MetricsQuery {
-    minutes: Option<i64>,
+pub(crate) struct MetricsQuery {
+    pub(crate) minutes: Option<i64>,
 }
 
-async fn node_metrics(
+pub(crate) async fn node_metrics(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -1835,7 +1862,7 @@ async fn render_node_config(
     })))
 }
 
-async fn diff_node_config(
+pub(crate) async fn diff_node_config(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -1936,7 +1963,7 @@ async fn diff_node_config(
     })))
 }
 
-async fn sync_drifted_nodes(
+pub(crate) async fn sync_drifted_nodes(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
 ) -> ApiResult<Json<Value>> {
@@ -2025,7 +2052,7 @@ async fn sync_drifted_nodes(
     })))
 }
 
-async fn fetch_live_config(
+pub(crate) async fn fetch_live_config(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2230,7 +2257,7 @@ async fn execute_node_deploy(
     }
 }
 
-async fn deploy_node_config(
+pub(crate) async fn deploy_node_config(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2262,7 +2289,7 @@ async fn deploy_node_config(
     Ok(Json(out))
 }
 
-async fn reload_node(
+pub(crate) async fn reload_node(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2288,7 +2315,7 @@ async fn reload_node(
     Ok(Json(serde_json::to_value(res).unwrap_or_default()))
 }
 
-async fn list_revisions(
+pub(crate) async fn list_revisions(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2302,7 +2329,7 @@ async fn list_revisions(
     Ok(Json(rows))
 }
 
-async fn rollback_revision(
+pub(crate) async fn rollback_revision(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path((node_id, rev_id)): Path<(Uuid, Uuid)>,
@@ -2343,7 +2370,7 @@ pub(crate) fn dedup_uuids(ids: &[Uuid]) -> Vec<Uuid> {
     ids.iter().copied().filter(|id| seen.insert(*id)).collect()
 }
 
-async fn list_templates(
+pub(crate) async fn list_templates(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Vec<TemplateRow>>> {
@@ -2407,7 +2434,7 @@ async fn reorder_templates(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn get_template(
+pub(crate) async fn get_template(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2423,7 +2450,7 @@ pub(crate) const DEFAULT_STARTER_CADDYFILE: &str =
     ":80 {\n    respond \"Hello world from Raddy!\"\n}\n";
 pub(crate) const DEFAULT_STARTER_JSON: &str = "{\n  \"sites\": [\n    {\n      \"hosts\": [\"*\"],\n      \"tls\": false,\n      \"responses\": [\n        {\n          \"body\": \"Hello world from Raddy!\"\n        }\n      ]\n    }\n  ]\n}\n";
 
-async fn create_template(
+pub(crate) async fn create_template(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Json(req): Json<UpsertTemplateReq>,
@@ -2464,7 +2491,7 @@ async fn create_template(
     Ok((StatusCode::CREATED, Json(row)))
 }
 
-async fn update_template(
+pub(crate) async fn update_template(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2497,7 +2524,7 @@ async fn update_template(
     Ok(Json(row))
 }
 
-async fn delete_template(
+pub(crate) async fn delete_template(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -2576,7 +2603,7 @@ async fn write_file_mode(path: &std::path::Path, bytes: &[u8], mode: u32) -> std
 /// Validates a profile draft locally on the panel using the local `raddy validate` binary,
 /// staging non-secret managed files and ephemeral dummy TLS certs/placeholders into a `0o700`
 /// temporary directory with a clean environment so no panel secrets can leak.
-async fn validate_template_local(
+pub(crate) async fn validate_template_local(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
     Json(req): Json<ValidateTemplateReq>,
@@ -2897,7 +2924,7 @@ pub(crate) fn resolve_file_kind(
     ))
 }
 
-async fn list_files(
+pub(crate) async fn list_files(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Vec<ManagedFileRow>>> {
@@ -2973,7 +3000,7 @@ async fn get_file(
     Ok(Json(mask_secret_file(row)))
 }
 
-async fn create_file(
+pub(crate) async fn create_file(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Json(req): Json<UpsertFileReq>,
@@ -3031,7 +3058,7 @@ async fn create_file(
     Ok((StatusCode::CREATED, Json(mask_secret_file(row))))
 }
 
-async fn update_file(
+pub(crate) async fn update_file(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -3150,7 +3177,7 @@ async fn update_file(
     Ok(Json(mask_secret_file(row)))
 }
 
-async fn delete_file(
+pub(crate) async fn delete_file(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -3288,7 +3315,7 @@ pub(crate) fn normalize_and_validate_cert_sans(
     Ok(out)
 }
 
-async fn list_acme_providers(
+pub(crate) async fn list_acme_providers(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Value>> {
@@ -3665,7 +3692,7 @@ fn serialize_cert_summary_with_nodes(
     })
 }
 
-async fn list_certificates(
+pub(crate) async fn list_certificates(
     State(state): State<Arc<AppState>>,
     _user: AuthUser,
 ) -> ApiResult<Json<Value>> {
@@ -3738,7 +3765,7 @@ async fn get_certificate(
     )))
 }
 
-async fn create_certificate(
+pub(crate) async fn create_certificate(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Json(req): Json<CreateCertificateReq>,
@@ -4096,7 +4123,7 @@ async fn update_certificate(
     )))
 }
 
-async fn delete_certificate(
+pub(crate) async fn delete_certificate(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -4123,7 +4150,7 @@ async fn delete_certificate(
     Ok(Json(json!({ "ok": true })))
 }
 
-async fn issue_certificate(
+pub(crate) async fn issue_certificate(
     State(state): State<Arc<AppState>>,
     user: AuthUser,
     Path(id): Path<Uuid>,
@@ -4411,4 +4438,132 @@ async fn push_certificate(
     )
     .await;
     Ok(Json(json!({ "ok": true, "results": results })))
+}
+
+// ---------------------------------------------------------------------------
+// Scoped API / MCP Bearer Tokens (interactive admin JWT session only)
+// ---------------------------------------------------------------------------
+
+async fn list_api_tokens(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let rows: Vec<ApiTokenRow> = sqlx::query_as(
+        "SELECT id, name, token_prefix, scope, created_at, last_used_at, expires_at
+         FROM api_tokens
+         ORDER BY created_at DESC",
+    )
+    .fetch_all(&state.db)
+    .await?;
+    Ok(Json(json!({ "tokens": rows })))
+}
+
+async fn create_api_token(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<CreateApiTokenReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let name = req.name.trim();
+    if name.is_empty() || name.len() > 64 || name.chars().any(char::is_control) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "token name must be 1–64 printable characters".into(),
+        ));
+    }
+    let scope = match req.scope.trim() {
+        "read" => "read",
+        "admin" => "admin",
+        _ => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "token scope must be 'read' or 'admin'".into(),
+            ));
+        }
+    };
+    let expires_at = match req.expires_in_days {
+        None => None,
+        Some(days) if (1..=3650).contains(&days) => {
+            Some(chrono::Utc::now() + chrono::Duration::days(days))
+        }
+        Some(_) => {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "expires_in_days must be between 1 and 3650 (or null for no expiration)".into(),
+            ));
+        }
+    };
+
+    let id = Uuid::new_v4();
+    let (plaintext_token, token_prefix, token_sha256) = generate_api_token();
+
+    let row: ApiTokenRow = sqlx::query_as(
+        "INSERT INTO api_tokens (id, name, token_prefix, token_sha256, scope, expires_at)
+         VALUES ($1, $2, $3, $4, $5, $6)
+         RETURNING id, name, token_prefix, scope, created_at, last_used_at, expires_at",
+    )
+    .bind(id)
+    .bind(name)
+    .bind(&token_prefix)
+    .bind(&token_sha256)
+    .bind(scope)
+    .bind(expires_at)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "token.create",
+        "api_token",
+        &id.to_string(),
+        json!({
+            "name": row.name,
+            "token_prefix": row.token_prefix,
+            "scope": row.scope,
+            "expires_at": row.expires_at,
+        }),
+    )
+    .await;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(json!({
+            "token": plaintext_token,
+            "record": row,
+        })),
+    ))
+}
+
+async fn delete_api_token(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let deleted: Option<(String, String, String)> =
+        sqlx::query_as("DELETE FROM api_tokens WHERE id = $1 RETURNING name, token_prefix, scope")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((name, token_prefix, scope)) = deleted else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "API token not found".into(),
+        ));
+    };
+
+    record_audit(
+        &state,
+        &user.username,
+        "token.revoke",
+        "api_token",
+        &id.to_string(),
+        json!({
+            "name": name,
+            "token_prefix": token_prefix,
+            "scope": scope,
+        }),
+    )
+    .await;
+
+    Ok(Json(json!({ "ok": true })))
 }

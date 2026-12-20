@@ -1,6 +1,6 @@
 [package]
 name = "raddy-panel"
-version = "0.1.0-rc.6"
+version = "0.1.0-rc.7"
 edition = "2024"
 rust-version = "1.94"
 description = "Centralized control plane and Web UI for managing Raddy reverse proxy clusters"
@@ -31,7 +31,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
 sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-webpki", "postgres", "macros", "uuid", "chrono", "json", "migrate"] }
-tokio = { version = "1.44", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.44", features = ["fs", "io-std", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 time = "0.3"
 tower-http = { version = "0.6", features = ["compression-gzip", "cors", "limit", "trace"] }
 tracing = "0.1"
