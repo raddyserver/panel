@@ -4,6 +4,22 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.10] - 2026-12-22
+
+### Added
+
+- **Native Layer 4 `tls_terminate` ACME Support & MCP Syntax Reference (`Dockerfile`, `src/mcp.rs`, `web/src/components/CodeEditor.tsx`, `web/src/demoApi.ts`)**:
+  - Bundled `raddy v0.6.0-rc.16` into `ghcr.io/raddyserver/panel:v0.1.0-rc.10` so `POST /api/v1/templates/validate` (`Profiles → Validate` and MCP `validate_template`) natively validates Layer 4 `tls_terminate` ACME directives offline (`tls acme`, `tls <email@domain>`, `tls force_automate`, `tls { dns cloudflare|hostup [token]; email <addr>; ca <url>; protocols tls1.2 tls1.3 }`, `tls_alpn`, `{ layer4 { ... } }`, and JSON `"type": "tls_terminate"` with `"tls_acme": true` & `"dns_provider"`) with zero network calls or secret leakage when combined with secret Global / Node Group variables (`{{cf_token}}`).
+  - Expanded the built-in MCP `raddy://syntax/reference` resource with complete Layer 4 `tls_terminate` ACME HTTP-01, Cloudflare/HostUp DNS-01 wildcard, `layer4` block, shared `:443` muxing, JSON `"tls_acme"`, and 4-layer `{{var}}` cascade examples.
+  - Updated the `Raddyfile` CodeMirror syntax highlighter (`CodeEditor.tsx`) for `tls://` / `tcp://` listener blocks and L4 ACME keywords (`layer4`, `tls_alpn`, `acme`, `dns`, `cloudflare`, `hostup`, `acme_dns`, `issuer`, `ca`, `email`, `protocols`, `force_automate`, `on_demand`), and updated Demo Mode `validateTemplate` to count `tls://` listeners as L4 streams.
+
+### Changed
+
+- **Ecosystem image defaults (`Dockerfile`, `src/api.rs`, `deploy/docker-compose.yml`, `deploy/.env.example`, `web/src/demoApi.ts`, `README.md`, `README.ru.md`)**:
+  - Updated bundled validator and default generated node images to `ghcr.io/raddyserver/raddy:v0.6.0-rc.16` and `ghcr.io/raddyserver/agent:v0.1.0-rc.8`.
+
+**Full Changelog**: https://github.com/raddyserver/panel/compare/v0.1.0-rc.9...v0.1.0-rc.10
+
 ## [0.1.0-rc.9] - 2026-12-21
 
 ### Added
@@ -151,6 +167,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Internal ECDSA P-256 mTLS PKI with SHA-256 node certificate pinning, HKDF-SHA256 + AES-256-GCM encryption at rest (`PANEL_MASTER_KEY`), Argon2id password hashing, and revocable session JWTs.
 - Shared `Raddyfile` & `raddy.json` config profiles with `{{var}}` templating, offline `raddy validate` checking, managed files, Cloudflare DNS-01 ACME certificate issuance & auto-renewal, revision history with 1-click rollback, live telemetry charts, audit log, English/Russian localization, and standalone interactive Demo Mode (`VITE_DEMO_MODE=true`).
 
+[0.1.0-rc.10]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.9...v0.1.0-rc.10
 [0.1.0-rc.9]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.8...v0.1.0-rc.9
 [0.1.0-rc.8]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.7...v0.1.0-rc.8
 [0.1.0-rc.7]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.6...v0.1.0-rc.7

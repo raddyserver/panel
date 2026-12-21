@@ -58,7 +58,7 @@ function buildDemoComposeYaml(
   const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.15${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.16${raddyEntrypoint}
     restart: unless-stopped
     network_mode: host
     volumes:
@@ -66,7 +66,7 @@ function buildDemoComposeYaml(
       - raddy_data:/data
 
   agent:
-    image: ghcr.io/raddyserver/agent:v0.1.0-rc.7
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.8
     restart: unless-stopped
     depends_on:
       raddy:
@@ -768,8 +768,8 @@ header {
       vars: { domain: 'fra1.example.com', upstream: 'h2c+unix///run/xray/xhttp.sock' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.15',
-      agent_version: '0.1.0-rc.7',
+      raddy_version: 'raddy 0.6.0-rc.16',
+      agent_version: '0.1.0-rc.8',
       active_config_sha256: fakeSha('de-fra-1'),
       last_deployed_sha256: fakeSha('de-fra-1'),
       last_error: null,
@@ -795,8 +795,8 @@ header {
       vars: { domain: 'ams2.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.15',
-      agent_version: '0.1.0-rc.7',
+      raddy_version: 'raddy 0.6.0-rc.16',
+      agent_version: '0.1.0-rc.8',
       active_config_sha256: fakeSha('nl-ams-2'),
       last_deployed_sha256: fakeSha('nl-ams-2'),
       last_error: null,
@@ -822,8 +822,8 @@ header {
       vars: { domain: 'cdn.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.15',
-      agent_version: '0.1.0-rc.7',
+      raddy_version: 'raddy 0.6.0-rc.16',
+      agent_version: '0.1.0-rc.8',
       active_config_sha256: fakeSha('fi-hel-1'),
       last_deployed_sha256: fakeSha('fi-hel-1'),
       last_error: null,
@@ -849,8 +849,8 @@ header {
       vars: {},
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.15',
-      agent_version: '0.1.0-rc.7',
+      raddy_version: 'raddy 0.6.0-rc.16',
+      agent_version: '0.1.0-rc.8',
       active_config_sha256: fakeSha('us-nyc-1'),
       last_deployed_sha256: fakeSha('us-nyc-1'),
       last_error: null,
@@ -1218,7 +1218,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.9-demo',
+      panel_version: '0.1.0-rc.10-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1328,8 +1328,8 @@ header {
         vars,
         status: 'unknown',
         raddy_healthy: true,
-        raddy_version: 'raddy 0.6.0-rc.15',
-        agent_version: '0.1.0-rc.7',
+        raddy_version: 'raddy 0.6.0-rc.16',
+        agent_version: '0.1.0-rc.8',
         active_config_sha256: null,
         last_deployed_sha256: null,
         last_deployed_files_sha256: null,
@@ -1871,9 +1871,9 @@ header {
         const msg = 'unexpected EOF: unbalanced braces { } in Raddyfile';
         return { ok: false, unresolved_vars: unresolved, stdout: '', stderr: msg, error: msg };
       }
-      const streams = (body.match(/^\s*tcp:\/\//gm) ?? []).length;
+      const streams = (body.match(/^\s*(?:tcp|tls):\/\//gm) ?? []).length;
       const topBlocks = (
-        body.match(/^(?!\s*(?:\{|tcp:\/\/|#))\s*[a-zA-Z0-9*:._-][^{\n]*\{/gm) ?? []
+        body.match(/^(?!\s*(?:\{|(?:tcp|tls):\/\/|#))\s*[a-zA-Z0-9*:._-][^{\n]*\{/gm) ?? []
       ).length;
       const sites = Math.max(topBlocks, (body.match(/^\s*https?:\/\//gm) ?? []).length);
       return {

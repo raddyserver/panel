@@ -81,9 +81,9 @@ const RADDY_SYNTAX_REFERENCE_MD: &str = r#"# Raddy Configuration & Directive Ref
 
 ## 2. Panel Variables (`{{var}}`) vs Runtime Placeholders (`{placeholder}`)
 
-- **Panel template variables** use double braces and are expanded by `raddy-panel` before validation/deployment:
-  - Custom profile/node variables: `{{domain}}`, `{{upstream}}`, `{{xhttp_path}}`
-  - Built-in node variables: `{{node.name}}`, `{{node.host}}`, `{{node.region}}`
+- **Panel template variables** use double braces and are expanded by `raddy-panel` across a deterministic 4-layer cascade (`Global -> Profile -> Node Group -> Node -> Built-ins`) before validation/deployment:
+  - Custom global, profile, node-group, or per-node variables: `{{domain}}`, `{{upstream}}`, `{{xhttp_path}}`, `{{cf_token}}` (including AES-256-GCM encrypted write-only secrets)
+  - Built-in node variables: `{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`
 - **Raddy runtime placeholders** use single braces and are evaluated per request by `raddy`:
   - `{client_ip}`, `{request_id}`, `{host}`, `{path}`, `{scheme}`
 
@@ -158,7 +158,7 @@ https://{{domain}} {
 ```
 Supported upstream schemes include `http://127.0.0.1:8080`, `https://origin.example.org`, `h2c://127.0.0.1:10443`, `unix///run/app.sock`, and `h2c+unix///run/xray/xhttp.sock`.
 
-## 6. Layer 4 TCP / TLS Routing (`tcp://`, `tls://`, `tls_terminate`)
+## 6. Layer 4 TCP / TLS Routing & Native Layer 4 ACME (`tcp://`, `tls://`, `layer4`, `tls_terminate`)
 
 ```caddyfile
 tcp://:443 {
@@ -171,7 +171,59 @@ tcp://:443 {
     proxy {{fallback_addr}}
 }
 ```
-Layer 4 TLS termination with `tls internal` or managed certificates:
+
+### Layer 4 TLS Passthrough (`tls://` without `tls` directive)
+Without a `tls` directive inside the block, `tls://` inspects ClientHello SNI and forwards raw encrypted TLS bytes end-to-end (e.g. Xray REALITY `xtls-rprx-vision` or mTLS backends):
+```caddyfile
+tls://reality.example.com:443 {
+    proxy 127.0.0.1:10443
+}
+```
+
+### Native Layer 4 `tls_terminate` ACME — HTTP-01, DNS-01 & Hot Auto-Renewal (Raddy `v0.6.0-rc.16+`)
+Inside `tls://host:port` or `{ layer4 { :port { ... } } }` blocks, add `tls acme`, `tls <email@domain>`, `tls force_automate`, or `tls { dns cloudflare|hostup [token]; email <addr>; ca <url>; protocols tls1.2 tls1.3 }` (plus optional `tls_alpn`) to terminate TLS at Layer 4 with automatic ACME issuance and zero-drop hot certificate renewal (forwarding decrypted TCP bytes to VLESS/Trojan/TCP/Unix upstreams):
+```caddyfile
+# 1. Automatic ACME HTTP-01 at Layer 4 (auto-starts HTTP-01 listener on :80 even when no HTTP sites exist;
+#    or uses global DNS-01 automatically if `cloudflare` / `hostup` / `acme_dns` is configured globally):
+tls://{{vless_domain}}:443 {
+    tls acme
+    tls_alpn h2 http/1.1
+    proxy 127.0.0.1:10001 {
+        proxy_protocol v2
+    }
+}
+
+# 2. Explicit Cloudflare or HostUp DNS-01 wildcard at Layer 4 (does NOT bind port 80 when `sites` is empty;
+#    pass a secret Global/Group variable `{{cf_token}}` or inherit global `cloudflare { api_token ... }`):
+tls://*.{{edge_domain}}:443 {
+    tls {
+        dns cloudflare {{cf_token}}
+    }
+    proxy 127.0.0.1:10002
+}
+```
+Or inside the global options `{ ... }` block (which must appear first in a `Raddyfile`):
+```caddyfile
+{
+    layer4 {
+        :8443 {
+            tls {
+                dns hostup {{hostup_token}}
+            }
+            tls_alpn h2
+            @vless {
+                tls sni vless.example.com
+            }
+            route @vless {
+                proxy 127.0.0.1:10003
+            }
+        }
+    }
+}
+```
+JSON equivalent: `"type": "tls_terminate"` with `"tls_acme": true` (alias `"acme": true`) and optional `"dns_provider": "cloudflare" | "hostup"` on the stream entry or on individual `"routes"` entries (requiring an explicit domain SNI; `*.example.com` wildcards require DNS-01). ACME `tls_terminate`, `tls internal`, static PEM `tls <cert> <key>`, `tls://` passthrough, and `https://` sites can all coexist on port `:443`.
+
+### Layer 4 TLS Termination with `tls internal` or Panel-Managed Certificates
 ```caddyfile
 tls://edge.internal:8443 {
     tls internal

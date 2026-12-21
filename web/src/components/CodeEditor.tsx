@@ -29,19 +29,24 @@ const caddyfileLanguage = StreamLanguage.define({
     if (stream.match(/\{\{[^}]+\}\}/)) return 'variableName';
     if (stream.match(/\{[a-zA-Z0-9_.-]+\}/)) return 'variableName';
     if (stream.match(/[{}]/)) return 'brace';
-    if (stream.match(/^https?:\/\/\S+/)) return 'string';
+    if (stream.match(/^(?:https?|tls|tcp):\/\/\S+/)) return 'string';
     if (stream.match(/^h2c(\+unix)?\/\/\S+/) || stream.match(/^unix\/\S+/)) return 'string';
     if (stream.match(/^\/[a-zA-Z0-9_./-]+/)) return 'string';
     if (stream.match(/^\d+(\.\d+)?(ms|s|m|h|d|KiB|MiB|GiB|k|M|G)?\b/)) return 'number';
     if (stream.match(/^@[a-zA-Z0-9_-]+/)) return 'variableName';
     if (
       stream.match(
-        /^(profile|reverse_proxy|handle|handle_path|handle_errors|respond|redir|header|header_up|header_down|tls|tls_server_name|tls_insecure_skip_verify|tls_alpn_mode|tls_ciphers|tls_prefer_server_ciphers|tls_session_tickets|default_sni_catchall|blocking_telemetry|h2_profile|http1_profile|h2_keepalive_interval|h2_max_frame_size|tcp_keepalive|max_streams_per_conn|trusted_proxies|real_ip_header|remote_ip|remote_ip_file|proxy_protocol|health_check|lb_policy|encode|file_server|rate_limit|waf|hostup|proxy|route|l4|log|access_log|log_level|metrics_addr|http_port|https_port|auto_https)\b/,
+        /^(profile|reverse_proxy|handle|handle_path|handle_errors|respond|redir|header|header_up|header_down|tls|tls_alpn|tls_server_name|tls_insecure_skip_verify|tls_alpn_mode|tls_ciphers|tls_prefer_server_ciphers|tls_session_tickets|default_sni_catchall|blocking_telemetry|h2_profile|http1_profile|h2_keepalive_interval|h2_max_frame_size|tcp_keepalive|max_streams_per_conn|trusted_proxies|trusted_proxies_file|real_ip_header|remote_ip|remote_ip_file|proxy_protocol|health_check|lb_policy|encode|file_server|rate_limit|waf|acme_dns|cloudflare|hostup|api_token|dns|issuer|ca|email|protocols|force_automate|on_demand|xhttp_resumption|bridge_probe|proxy|route|layer4|l4|log|access_log|log_level|metrics_addr|http_port|https_port|auto_https)\b/,
       )
     ) {
       return 'keyword';
     }
-    if (stream.match(/^(on|off|true|false|nginx|strict|standard|latency|tls|tcp|http)\b/)) return 'bool';
+    if (
+      stream.match(
+        /^(on|off|true|false|acme|internal|nginx|strict|standard|latency|tls|tcp|http)\b/,
+      )
+    )
+      return 'bool';
     stream.next();
     return null;
   },
