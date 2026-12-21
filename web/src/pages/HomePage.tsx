@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, Plus, RefreshCw } from 'lucide-react';
+import { ArrowRight, BarChart3, Plus, RefreshCw } from 'lucide-react';
 import {
   api,
   formatSpeed,
@@ -81,8 +81,8 @@ export function HomePage({
   const hydratedSigRef = useRef('');
   const lastLiveStampRef = useRef('');
 
-  const bpsIn = fleet.stream_bps_in ?? 0;
-  const bpsOut = fleet.stream_bps_out ?? 0;
+  const bpsIn = (fleet.stream_bps_in ?? 0) + (fleet.http_bps_in ?? 0);
+  const bpsOut = (fleet.stream_bps_out ?? 0) + (fleet.http_bps_out ?? 0);
   const totalBps = bpsIn + bpsOut;
   const activeStreams = fleet.pool_active_streams || fleet.active_connections;
 
@@ -133,9 +133,11 @@ export function HomePage({
           const pt = pts[idx];
           const p = pt?.payload;
           const st = p?.raddy?.stream;
+          const rt = (p as { rates?: { http_rx_bps?: number; http_tx_bps?: number } } | undefined)
+            ?.rates;
 
-          let ptIn = st?.bytes_in_per_sec ?? 0;
-          let ptOut = st?.bytes_out_per_sec ?? 0;
+          let ptIn = (st?.bytes_in_per_sec ?? 0) + (rt?.http_rx_bps ?? 0);
+          let ptOut = (st?.bytes_out_per_sec ?? 0) + (rt?.http_tx_bps ?? 0);
           // Fallback delta calculation for older history rows without stored bytes_*_per_sec
           if (ptIn === 0 && ptOut === 0 && idx > 0 && st) {
             const prevPt = pts[idx - 1];
@@ -254,6 +256,14 @@ export function HomePage({
                 {t('nodes.syncDrifted', { count: fleet.drifted })}
               </button>
             )}
+            <button
+              type="button"
+              onClick={() => onNavigate('stats')}
+              className={btnGhostCls}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-indigo-300" />
+              {t('home.viewFullStats')}
+            </button>
             <button type="button" onClick={onAddNode} className={btnPrimaryCls}>
               <Plus className="h-3.5 w-3.5" />
               {t('home.addNode')}
@@ -311,7 +321,7 @@ export function HomePage({
 
         <button
           type="button"
-          onClick={() => onNavigate('nodes')}
+          onClick={() => onNavigate('stats')}
           className="px-5 py-4.5 text-left transition-colors hover:bg-white/[0.02]"
         >
           <div className="text-[11.5px] font-medium text-[#7e8599]">{t('home.throughput')}</div>
@@ -445,8 +455,15 @@ export function HomePage({
                   (r?.active_connections?.stream ?? 0) +
                   (r?.active_connections?.websocket ?? 0);
                 const nodeStreams = (r?.pool?.active_streams ?? 0) || conns;
-                const nodeBpsIn = n.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0;
-                const nodeBpsOut = n.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0;
+                const rt = n.last_metrics?.rates;
+                const nodeBpsIn =
+                  n.status === 'online'
+                    ? (r?.stream?.bytes_in_per_sec ?? 0) + (rt?.http_rx_bps ?? 0)
+                    : 0;
+                const nodeBpsOut =
+                  n.status === 'online'
+                    ? (r?.stream?.bytes_out_per_sec ?? 0) + (rt?.http_tx_bps ?? 0)
+                    : 0;
                 const flag = regionFlag(n.region);
 
                 return (

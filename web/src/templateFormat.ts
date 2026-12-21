@@ -27,9 +27,30 @@ function escapeJsonStringInner(val: string): string {
   return quoted.slice(1, -1);
 }
 
+export interface LayeredRenderExtras {
+  globalVars?: Record<string, unknown> | Map<string, string>;
+  groupVars?: Record<string, unknown> | Map<string, string>;
+  nodeGroup?: string;
+}
+
+function applyVarLayer(
+  source: Record<string, unknown> | Map<string, string> | undefined,
+  vars: Map<string, string>,
+): void {
+  if (!source) return;
+  if (source instanceof Map) {
+    for (const [k, v] of source.entries()) {
+      if (k.trim()) vars.set(k.trim(), v);
+    }
+  } else {
+    flattenTemplateVars(source, '', vars);
+  }
+}
+
 /**
  * Format-aware `{{key}}` template renderer shared across ProfilesPage, EditNodeModal, and Demo Mode,
- * matching `src/template.rs::render_config_for_format` & `render_json_for_validation_preview`.
+ * matching `src/template.rs::resolve_layered_vars` & `render_config_with_vars`
+ * (`Global` -> `Profile default_vars` -> `Node Group` -> `Node vars` -> Built-ins).
  */
 export function renderTemplateForFormat(
   format: 'caddyfile' | 'json',
@@ -40,12 +61,12 @@ export function renderTemplateForFormat(
   defaultVars?: Record<string, unknown>,
   nodeVars?: Array<{ key: string; value: string }> | Record<string, unknown>,
   fillUnresolvedJsonDummy = false,
+  extras?: LayeredRenderExtras,
 ): { rendered: string; unresolved: string[] } {
   const vars = new Map<string, string>();
-  vars.set('node.name', nodeName);
-  vars.set('node.host', nodeHost);
-  vars.set('node.region', nodeRegion);
+  applyVarLayer(extras?.globalVars, vars);
   if (defaultVars) flattenTemplateVars(defaultVars, '', vars);
+  applyVarLayer(extras?.groupVars, vars);
   if (Array.isArray(nodeVars)) {
     for (const row of nodeVars) {
       const k = row.key.trim();
@@ -54,6 +75,10 @@ export function renderTemplateForFormat(
   } else if (nodeVars) {
     flattenTemplateVars(nodeVars, '', vars);
   }
+  vars.set('node.name', nodeName);
+  vars.set('node.host', nodeHost);
+  vars.set('node.region', nodeRegion);
+  vars.set('node.group', extras?.nodeGroup ?? '');
 
   const unresolvedSet = new Set<string>();
 

@@ -9,9 +9,15 @@ Raddy Panel (`raddy-panel`) is the centralized fleet control plane and embedded 
 - **Single-binary Rust control plane (`~20 MiB` RAM)**:
   - **Backend**: Rust (`axum` + `sqlx`) backed by **PostgreSQL 17** (`JSONB`), compiled for `linux/amd64` and `linux/arm64` with zero AVX requirements and gzip-compressed responses.
   - **Embedded Web UI**: React 19 + TypeScript + Vite + Tailwind CSS compiled directly into the `raddy-panel` binary (`rust-embed`) with English and Russian localization.
-  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.8`) bundles `raddy` (`v0.6.0-rc.14`) at `/usr/local/bin/raddy` so profile edits (including `tls internal` and `tls managed/...`) are validated locally before touching any production node.
-- **Native Model Context Protocol (MCP) Server (Streamable HTTP + `stdio`) & Scoped `rpk_` Tokens**:
-  - Built-in JSON-RPC 2.0 MCP server (`POST/GET/DELETE /api/v1/mcp` across `2025-06-18`, `2025-03-26`, and `2024-11-05`) plus a local `raddy-panel mcp` `stdio` CLI bridge for **Antigravity**, **Cursor**, **Claude Desktop**, and **Claude Code CLI**.
+  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.9`) bundles `raddy` (`v0.6.0-rc.15`) at `/usr/local/bin/raddy` so profile edits (including `tls internal` and `tls managed/...`) are validated locally before touching any production node.
+- **Global Variables, Node Groups & 4-Layer `{{var}}` Cascade**:
+  - Organize nodes by tier or region (**Other → Node Groups**) and define cluster-wide defaults (**Other → Global Variables**) resolved in deterministic order: `Global -> Profile -> Node Group -> Node -> Built-ins` (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`).
+  - Both Global and Node Group variables support **AES-256-GCM encrypted write-only secrets** (`is_secret`), masked (`••••••••`) across all API responses, MCP tools, diffs, and stored revision history, with automatic fleet drift detection and 1-click **Deploy group**.
+- **Historical Statistics & Per-Site / L4 Analytics**:
+  - Persistent PostgreSQL 1-minute (`14d`) and 1-hour (`90d`) rollup buckets (`stats_node_buckets`, `stats_site_buckets`) with restart-safe counter deltas across **Overview**, **Nodes & Groups**, **Sites** (with interactive **Site Detail Drawer**), and **Layer 4 & Security** (WAF, 429 rate limits, H2C/TCP upstream pool hit rate, static cache, and L4 EWMA backend health).
+  - Includes Mist Glass searchable **Node** / **Group** selectors and a Grafana-style **Time Range Picker** (`5m..90d` presets, custom `<N>m|h|d` durations, calendar shortcuts, custom date/time windows, `‹`/`›` time-shift arrows, and auto-paused Historical mode).
+- **Native 43-Tool Model Context Protocol (MCP) Server (Streamable HTTP + `stdio`) & Scoped `rpk_` Tokens**:
+  - Built-in JSON-RPC 2.0 MCP server (`POST/GET/DELETE /api/v1/mcp` across `2025-06-18`, `2025-03-26`, and `2024-11-05`) exposing **43 tools** (`20` read-only + `23` admin) plus a local `raddy-panel mcp` `stdio` CLI bridge for **Antigravity**, **Cursor**, **Claude Desktop**, and **Claude Code CLI**.
   - Authenticated with scoped `rpk_` bearer tokens (`read` vs `admin`, SHA-256 hashed at rest, optional expiry, instant 1-click revocation) that never expose stored secrets, TLS private keys, Cloudflare tokens, or `NODE_CERT` material and cannot manage tokens, admin accounts, or PKI rotation.
 - **Zero-trust `Panel -> Node` TLS 1.3 mTLS PKI (Address-Independent Pinning)**:
   - On first startup, the panel generates an internal **ECDSA P-256 Root CA** (10-year lifetime) and panel client identity (2-year lifetime) in PostgreSQL.
@@ -19,7 +25,7 @@ Raddy Panel (`raddy-panel`) is the centralized fleet control plane and embedded 
   - Adding a node issues a CA-signed, SHA-256-fingerprint-pinned server certificate (`NODE_CERT`) decoupled from the node's IP, domain, and name (`CN = raddy-node`, `SAN = raddy-agent.internal`). Changing a node's `host`, `name`, `agent_port`, or `region` (`PATCH /api/v1/nodes/{id}`) requires **zero** certificate rotation on the node, and you can reopen a node's **Setup** (`compose.yaml` / `agent.env` / `systemd`) snippets anytime (`GET /api/v1/nodes/{id}/setup`).
   - The panel client certificate automatically renews on startup when `< 30 days` remain and can be rotated live with zero downtime via `POST /api/v1/pki/rotate-client-cert`.
 - **Write-only secret storage at rest (`PANEL_MASTER_KEY`)**:
-  - Cloudflare API tokens, ACME/self-signed private keys, encrypted `NODE_CERT` setup bundles, and `is_secret` managed files are encrypted in PostgreSQL with **HKDF-SHA256 + row-bound AES-256-GCM** (`v2:` envelope).
+  - Cloudflare API tokens, ACME/self-signed private keys, encrypted `NODE_CERT` setup bundles, `is_secret` managed files, and secret Global / Node Group variables are encrypted in PostgreSQL with **HKDF-SHA256 + row-bound AES-256-GCM** (`v2:` envelope).
   - Secret managed files (`0600` on nodes) are strictly write-only: API reads redact content, and downgrading `is_secret: true -> false` without supplying new replacement content is rejected (`400 Bad Request`).
 - **Continuous Fleet Drift, Live Config Diff Preview & 1-Click Sync**:
   - Tracks desired rendered config SHA-256, attached managed-file + issued-certificate bundle SHA-256, and live on-disk node config SHA-256 (`drift_reasons`: `disk`, `config`, `files`).
@@ -35,7 +41,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.8`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
+1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.9`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
 2. **First-deploy bootstrap onboarding**:
    - By default, `deploy/docker-compose.yml` binds `127.0.0.1:8480:8480`.
    - On first start (when `admins` is empty and `ADMIN_PASSWORD` is unset), the panel generates a one-time 24-character bootstrap password and prints it once in `docker compose logs panel`.
@@ -78,10 +84,10 @@ All settings can be passed as environment variables or CLI flags (`raddy-panel -
 | `ADMIN_USERNAME` | `--admin-username` | `admin` | Username created on initial bootstrap when no administrator exists |
 | `ADMIN_PASSWORD` | `--admin-password` | *(random 24-char)* | Optional initial one-time password; logged once on first boot if omitted |
 | `RADDY_BIN` | `--raddy-bin` | `raddy` | Local `raddy` binary path for offline profile validation (`/usr/local/bin/raddy` in Docker) |
-| `RADDY_IMAGE` | *(env only)* | `ghcr.io/raddyserver/raddy:v0.6.0-rc.14` | Raddy image tag written into generated node `compose.yaml` snippets |
-| `AGENT_IMAGE` | *(env only)* | `ghcr.io/raddyserver/agent:v0.1.0-rc.6` | Agent image tag written into generated node `compose.yaml` snippets |
+| `RADDY_IMAGE` | *(env only)* | `ghcr.io/raddyserver/raddy:v0.6.0-rc.15` | Raddy image tag written into generated node `compose.yaml` snippets |
+| `AGENT_IMAGE` | *(env only)* | `ghcr.io/raddyserver/agent:v0.1.0-rc.7` | Agent image tag written into generated node `compose.yaml` snippets |
 | `POLL_INTERVAL_SECS` | `--poll-interval-secs` | `10` | Background node telemetry and health polling interval in seconds |
-| `METRICS_RETENTION_DAYS` | `--metrics-retention-days` | `14` | Historical `node_metrics` retention window in days |
+| `METRICS_RETENTION_DAYS` | `--metrics-retention-days` | `14` | Historical `node_metrics` and 1-minute rollup retention window in days (`90d` minimum for hourly stats rollups) |
 | *(CLI only)* | `--healthcheck` | `false` | Runs a one-shot HTTP probe against local `/api/v1/readyz` and exits `0` when healthy |
 
 ## Onboarding Nodes (3 Deployment Modes)
@@ -89,7 +95,7 @@ All settings can be passed as environment variables or CLI flags (`raddy-panel -
 When you add a node in the Web UI (**Nodes → Add node**), the panel issues a pinned `NODE_CERT` and generates ready-to-run setup snippets across three tabs:
 
 1. **Docker Compose (`compose.yaml`)**:
-   - Runs `raddy` (`v0.6.0-rc.14`) and `raddy-agent` (`v0.1.0-rc.6`) with `network_mode: host`, `pid: "service:raddy"` (for zero-root `SIGUSR1` reloads), and shared named volumes (`raddy_etc:/etc/raddy`, `raddy_data:/data`) communicating telemetry over a private Unix domain socket (`/etc/raddy/metrics.sock`).
+   - Runs `raddy` (`v0.6.0-rc.15`) and `raddy-agent` (`v0.1.0-rc.7`) with `network_mode: host`, `pid: "service:raddy"` (for zero-root `SIGUSR1` reloads), and shared named volumes (`raddy_etc:/etc/raddy`, `raddy_data:/data`) communicating telemetry over a private Unix domain socket (`/etc/raddy/metrics.sock`).
 2. **`agent.env`**:
    - Standalone environment file (`AGENT_PORT`, `NODE_CERT`, `RADDY_BIN`, `RADDY_CONFIG_PATH`) compatible with [`raddyserver/agent`'s `deploy/docker-compose.yml`](https://github.com/raddyserver/agent) (including `raddy-init` empty-volume bootstrap).
 3. **`systemd (Linux)`**:
@@ -103,14 +109,25 @@ When you add a node in the Web UI (**Nodes → Add node**), the panel issues a p
 - `NODE_CERT` is cryptographically bound to the Panel Root CA and the node's exact SHA-256 fingerprint rather than its IP or hostname, so migrating a node to a new IP/DNS address or renaming it keeps mTLS online with zero agent changes.
 - Open **Node → Setup** (or click the quick **Setup / Config** icon on any node card/row) at any time to copy `compose.yaml`, `agent.env`, or `systemd` rendered with the node's current `agent_port` and `format`, or intentionally rotate `NODE_CERT` via **Rotate certificate** (`POST /api/v1/nodes/{id}/rotate-cert`).
 
-## Profiles, `tls internal` & Format-Aware `{{var}}` Templating
+## Profiles, `tls internal`, Global Variables & Node Groups (4-Layer Cascade)
 
 Profiles support both **`Raddyfile`** and **`raddy.json`** formats and start with a minimal, immediately runnable template (`:80 { respond "Hello world from Raddy!" }`):
 
-- **Native `tls internal` support**: Profiles can use Raddy's built-in Caddy-style `tls internal` directive (`raddy v0.6.0-rc.14`) for zero-config local/internal CA certificates alongside panel-managed self-signed and ACME certificates.
-- **Double-brace variables**: Define profile defaults (`{{domain}}`, `{{upstream}}`, `{{xhttp_path}}`) and override them per node, while preserving Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`).
-- **Built-in node variables**: `{{node.name}}`, `{{node.host}}`, and `{{node.region}}` expand automatically (`node.name` and `node.region` enforce strict identifier validation to prevent directive injection).
+- **Native `tls internal` support**: Profiles can use Raddy's built-in Caddy-style `tls internal` directive (`raddy v0.6.0-rc.14+`) for zero-config local/internal CA certificates alongside panel-managed self-signed and ACME certificates.
+- **4-layer `{{var}}` cascade**: Template variables resolve deterministically in precedence order **`Global → Profile → Node Group → Node → Built-in`**, while preserving Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`).
+  - **Global Variables (`Other → Global Variables`)**: Cluster-wide `{{key}}` defaults and encrypted write-only secrets (`is_secret`), automatically flagging dependent nodes as drifted when updated.
+  - **Node Groups (`Other → Node Groups`)**: Color-coded environment/tier groups (e.g. `EU Edge`, `Relay Tier`) with shared plaintext and encrypted secret group variables, group filter pills on **Nodes**, and 1-click **Deploy group** (`POST /api/v1/node-groups/{id}/deploy`).
+  - **Effective Variables & Placeholder Coverage**: Inspect resolved provenance and overridden layers per node (**Node → Configuration → Effective Variables** / `GET /api/v1/nodes/{id}/effective-vars`), and preview detected `{{var}}` placeholders against any Node Group directly inside the **Profiles** studio.
+- **Built-in node variables**: `{{node.name}}`, `{{node.host}}`, `{{node.region}}`, and `{{node.group}}` expand automatically (`node.name` and `node.region` enforce strict identifier validation to prevent directive injection).
 - **Format-aware rendering**: In `Raddyfile` mode, variables substitute directly; in `raddy.json` mode, values inside `"..."` are JSON-escaped while standalone `"{{port}}"` / `{{port}}` tokens render valid JSON primitives or quoted strings consistently across the Rust backend, Web UI preview, and offline validator.
+- **Unified Search (`⌘K` Command Palette)**: Press `⌘K` / `Ctrl+K` from anywhere to jump to sections, Node Groups, Nodes (searchable by group name and description), Profiles, Global Variables, Files, or Certificates with bilingual English/Russian keyword matching and direct jump-to-edit.
+
+## Statistics & Historical Analytics
+
+Open **Statistics** in the top navigation capsule (or click **Open in Statistics** from any node drawer) for real-time (`Live 5s`) and historical analytics powered by `raddy v0.6.0-rc.15` per-site/L4 telemetry and persistent PostgreSQL rollups:
+
+- **4 analytics views**: **Overview** (fleet RPS by `2xx`/`3xx`/`4xx`/`5xx`, inbound/outbound bandwidth, `p50`/`p95`/`p99` latency, CPU/RAM utilization, top sites & nodes), **Nodes & Groups** (group rollup cards and sortable per-node performance table), **Sites** (searchable per-domain leaderboard with TLS certificate expiry badges and interactive **Site Detail Drawer** showing per-node traffic split), and **Layer 4 & Security** (WAF blocks/detections, 429 rate limits, H2C/TCP upstream connection pool hit rate, static cache hit rate, L4 SNI stream routes, and EWMA backend health).
+- **Flexible Time Range Picker & Searchable Selectors**: Filter by searchable **Node Group** or **Node** dropdowns across 13 quick presets (`5m`..`90d`), custom `<N>m|h|d` durations (`1m`..`90d`), calendar shortcuts (`Today`, `Yesterday`, `This week`, `This month`), custom absolute date/time windows (`from` / `to`), and `‹` / `›` time-shift controls with automatic `'1m'` (`14d` retention) / `'1h'` (`90d` retention) bucket granularity.
 
 ## Managed Files & Offline TLS Validation
 
@@ -138,9 +155,9 @@ Raddy Panel includes a native **Model Context Protocol** server supporting both 
 
 Open **Other → API & MCP** in the top navigation capsule (or press `⌘K` / `Ctrl+K` → **API & MCP**):
 
-- **`Read-only` (`read`)**: Grants read-only access to 14 observability and offline-validation tools (`dashboard_summary`, `list_nodes`, `get_node`, `get_node_metrics`, `get_node_live_config`, `get_node_diff`, `list_node_deployments`, `list_profiles`, `get_profile`, `validate_template`, `list_files`, `list_certificates`, `list_acme_providers`, `pki_status`), built-in resources (`raddy://fleet/summary`, `raddy://syntax/reference`, `raddy://nodes/{node_id}`, `raddy://profiles/{profile_id}`), and prompts (`diagnose-fleet`, `author-and-deploy-profile`). All mutating tools are strictly rejected.
-- **`Admin` (`admin`)**: Adds 17 fleet management tools (`poll_node`, `create_node`, `update_node`, `delete_node`, `create_profile`, `update_profile`, `delete_profile`, `upsert_file`, `delete_file`, `create_self_signed_certificate`, `create_acme_certificate`, `renew_certificate`, `delete_certificate`, `deploy_node`, `sync_drifted_nodes`, `reload_node`, `rollback_node_deployment`).
-- **Least-privilege isolation**: Only the SHA-256 hash (`token_sha256`) is stored in PostgreSQL; the plaintext `rpk_<64-hex>` token is shown once on creation. Neither `read` nor `admin` tokens can access `/api/v1/tokens`, change admin passwords, rotate PKI/node certificates, read `/api/v1/nodes/{id}/setup`, or decrypt `is_secret` files, TLS private keys, Cloudflare tokens, or `NODE_CERT` keys.
+- **`Read-only` (`read`)**: Grants read-only access to **20** observability, cascade-inspection, and offline-validation tools (`dashboard_summary`, `get_stats_overview`, `get_node_stats`, `get_site_stats`, `list_nodes`, `get_node`, `get_node_metrics`, `get_node_live_config`, `get_node_diff`, `get_node_effective_vars`, `list_node_deployments`, `list_profiles`, `get_profile`, `validate_template`, `list_files`, `list_certificates`, `list_acme_providers`, `list_global_vars`, `list_node_groups`, `pki_status`), built-in resources (`raddy://fleet/summary`, `raddy://syntax/reference`, `raddy://nodes/{node_id}`, `raddy://profiles/{profile_id}`), and prompts (`diagnose-fleet`, `author-and-deploy-profile`). All mutating tools are strictly rejected.
+- **`Admin` (`admin`)**: Adds **23** fleet, cascade, and certificate management tools (`poll_node`, `create_node`, `update_node`, `delete_node`, `create_profile`, `update_profile`, `delete_profile`, `upsert_file`, `delete_file`, `create_self_signed_certificate`, `create_acme_certificate`, `renew_certificate`, `delete_certificate`, `deploy_node`, `sync_drifted_nodes`, `reload_node`, `rollback_node_deployment`, `set_global_var`, `delete_global_var`, `create_node_group`, `update_node_group`, `delete_node_group`, `deploy_node_group`) — **43 tools** in total.
+- **Least-privilege isolation**: Only the SHA-256 hash (`token_sha256`) is stored in PostgreSQL; the plaintext `rpk_<64-hex>` token is shown once on creation. Neither `read` nor `admin` tokens can access `/api/v1/tokens`, change admin passwords, rotate PKI/node certificates, read `/api/v1/nodes/{id}/setup`, or decrypt `is_secret` files, secret Global / Node Group variables, TLS private keys, Cloudflare tokens, or `NODE_CERT` keys.
 
 ### 2. Connect AI Clients
 
@@ -181,7 +198,7 @@ Open **Other → API & MCP** in the top navigation capsule (or press `⌘K` / `C
 
 ## Health, Readiness & PKI Operations
 
-- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.8", "git_commit": "..."}`.
+- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.9", "git_commit": "..."}`.
 - `GET /api/v1/readyz` — Unauthenticated readiness probe verifying PostgreSQL connectivity (`SELECT 1` with 3s timeout) and `panel_pki` CA/client certificate validity (`200 OK` or `503 Service Unavailable`).
 - `GET /api/v1/pki/status` — Authenticated summary of Root CA and mTLS client certificate fingerprints and remaining lifetimes.
 - `POST /api/v1/pki/rotate-client-cert` — Issues a fresh CA-signed mTLS client certificate and hot-swaps the active `AgentClient` with zero downtime.

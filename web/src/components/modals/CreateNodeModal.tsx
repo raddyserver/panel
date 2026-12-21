@@ -1,48 +1,53 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
   FileCode2,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
   Server,
   Terminal,
 } from 'lucide-react';
-import { api, type NodeRow, type NodeSetupSnippets, type TemplateRow } from '../../api';
+import {
+  api,
+  type GlobalVarRow,
+  type NodeGroupRow,
+  type NodeRow,
+  type NodeSetupSnippets,
+  type TemplateRow,
+} from '../../api';
+import { computeClientEffectiveVars, extractTemplatePlaceholders } from '../../cascade';
 import { useI18n } from '../../i18n';
+import { EffectiveVarsInspector, NodeGroupDropdown } from '../CascadeUi';
 import {
   CopyBox,
   Drawer,
   RegionSelect,
   VarsEditor,
-  applySavedVarsOrder,
   btnGhostCls,
   btnPrimaryCls,
   inputCls,
 } from '../ui';
 
-function varsFromTemplate(tpl?: TemplateRow): Array<{ key: string; value: string }> {
+function uncoveredPlaceholdersForNode(
+  tpl: TemplateRow | undefined,
+  globalVars: GlobalVarRow[],
+  group: NodeGroupRow | null,
+): Array<{ key: string; value: string }> {
   if (!tpl) return [];
-  const entries = applySavedVarsOrder(
-    Object.entries(tpl.default_vars ?? {}).map(([key, v]) => ({
-      key,
-      value: typeof v === 'string' ? v : JSON.stringify(v),
-    })),
-    `profile:${tpl.id}`,
-  );
-  const seen = new Set(entries.map((row) => row.key));
-  const re = /\{\{\s*([a-zA-Z0-9_.-]+)\s*\}\}/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(tpl.body ?? '')) !== null) {
-    const key = m[1];
-    if (!key.startsWith('node.') && !seen.has(key)) {
-      seen.add(key);
-      entries.push({ key, value: '' });
-    }
+  const covered = new Set<string>();
+  for (const gv of globalVars) covered.add(gv.key);
+  for (const k of Object.keys(tpl.default_vars ?? {})) covered.add(k);
+  if (group) {
+    for (const k of Object.keys(group.vars ?? {})) covered.add(k);
+    for (const sk of group.secret_var_keys ?? []) covered.add(sk);
   }
-  return entries;
+  return extractTemplatePlaceholders(tpl.body ?? '')
+    .filter((key) => !key.startsWith('node.') && !covered.has(key))
+    .map((key) => ({ key, value: '' }));
 }
 import { ProfileDropdown } from './EditNodeModal';
 
@@ -50,12 +55,18 @@ export function CreateNodeModal({
   open,
   onClose,
   templates,
+  globalVars,
+  nodeGroups,
+  defaultGroupId = '',
   onCreated,
   notify,
 }: {
   open: boolean;
   onClose: () => void;
   templates: TemplateRow[];
+  globalVars: GlobalVarRow[];
+  nodeGroups: NodeGroupRow[];
+  defaultGroupId?: string;
   onCreated: () => Promise<void>;
   notify: (kind: 'ok' | 'err', text: string) => void;
 }) {
@@ -65,6 +76,7 @@ export function CreateNodeModal({
   const [region, setRegion] = useState('');
   const [host, setHost] = useState('');
   const [portInput, setPortInput] = useState('8481');
+  const [groupId, setGroupId] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [varsList, setVarsList] = useState<Array<{ key: string; value: string }>>([]);
   const [busy, setBusy] = useState(false);
@@ -91,9 +103,11 @@ export function CreateNodeModal({
     setRegion('');
     setHost('');
     setPortInput('8481');
+    const initGroup = nodeGroups.find((g) => g.id === defaultGroupId) ?? null;
+    setGroupId(initGroup?.id ?? '');
     const firstTpl = templates[0];
     setTemplateId(firstTpl?.id ?? '');
-    setVarsList(varsFromTemplate(firstTpl));
+    setVarsList(uncoveredPlaceholdersForNode(firstTpl, globalVars, initGroup));
     setCreatedNode(null);
     setIssuedSnippets(null);
     setSnippetTab('compose');
@@ -133,11 +147,55 @@ export function CreateNodeModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, step, createdNode?.id, createdNode?.status]);
 
+  const selectedGroup = useMemo(
+    () => nodeGroups.find((g) => g.id === groupId) ?? null,
+    [nodeGroups, groupId],
+  );
+  const selectedTemplate = useMemo(
+    () => templates.find((item) => item.id === templateId),
+    [templates, templateId],
+  );
+
   const handleSelectProfile = (nextId: string) => {
     setTemplateId(nextId);
     const tpl = templates.find((item) => item.id === nextId);
-    setVarsList(varsFromTemplate(tpl));
+    setVarsList((prev) => {
+      const nonEmpty = prev.filter((r) => r.key.trim() && r.value !== '');
+      const existingKeys = new Set(nonEmpty.map((r) => r.key.trim()));
+      const uncovered = uncoveredPlaceholdersForNode(tpl, globalVars, selectedGroup).filter(
+        (r) => !existingKeys.has(r.key),
+      );
+      return [...nonEmpty, ...uncovered];
+    });
   };
+
+  const handleSelectGroup = (nextGroupId: string) => {
+    setGroupId(nextGroupId);
+    const grp = nodeGroups.find((g) => g.id === nextGroupId) ?? null;
+    setVarsList((prev) => {
+      const nonEmpty = prev.filter((r) => r.key.trim() && r.value !== '');
+      const existingKeys = new Set(nonEmpty.map((r) => r.key.trim()));
+      const uncovered = uncoveredPlaceholdersForNode(selectedTemplate, globalVars, grp).filter(
+        (r) => !existingKeys.has(r.key),
+      );
+      return [...nonEmpty, ...uncovered];
+    });
+  };
+
+  const effectivePreview = useMemo(
+    () =>
+      computeClientEffectiveVars({
+        templateBody: selectedTemplate?.body ?? '',
+        globalVars,
+        profileDefaults: selectedTemplate?.default_vars ?? null,
+        group: selectedGroup,
+        nodeVarsList: varsList,
+        nodeName: name,
+        nodeHost: host,
+        nodeRegion: region,
+      }),
+    [selectedTemplate, globalVars, selectedGroup, varsList, name, host, region],
+  );
 
   const parsedPort = Number(portInput.trim());
   const portValid =
@@ -152,16 +210,18 @@ export function CreateNodeModal({
     try {
       const vars: Record<string, string> = {};
       for (const row of varsList) {
-        if (row.key.trim()) vars[row.key.trim()] = row.value;
+        if (row.key.trim() && row.value !== '') {
+          vars[row.key.trim()] = row.value;
+        }
       }
-      const selectedTpl = templates.find((item) => item.id === templateId);
       const res = await api.createNode({
         name: name.trim(),
         host: host.trim(),
         agent_port: parsedPort,
         region: region.trim(),
+        group_id: groupId || null,
         template_id: templateId || null,
-        format: selectedTpl?.format ?? 'caddyfile',
+        format: selectedTemplate?.format ?? 'caddyfile',
         vars,
       });
       setCreatedNode(res.node);
@@ -306,9 +366,21 @@ export function CreateNodeModal({
             </div>
           </div>
 
-          {/* 2. Profile & Variables Card */}
+          {/* 2. Group, Profile & Variables Card */}
           <div className="space-y-4 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
             <div className="space-y-2.5">
+              <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+                <Layers className="h-3.5 w-3.5 text-emerald-300" />
+                <span>{t('cascade.groupLabel')}</span>
+              </div>
+              <NodeGroupDropdown
+                groups={nodeGroups}
+                value={groupId}
+                onChange={handleSelectGroup}
+              />
+            </div>
+
+            <div className="space-y-2.5 border-t border-white/[0.06] pt-3.5">
               <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
                 <FileCode2 className="h-3.5 w-3.5 text-indigo-300" />
                 <span>{t('createNode.profileLabel')}</span>
@@ -337,6 +409,9 @@ export function CreateNodeModal({
               {varsList.length > 0 && <VarsEditor rows={varsList} onChange={setVarsList} />}
             </div>
           </div>
+
+          {/* 3. Effective 4-Layer Variable Cascade Inspector */}
+          <EffectiveVarsInspector preview={effectivePreview} />
         </div>
       ) : (
         createdNode && (

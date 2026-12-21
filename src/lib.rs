@@ -8,6 +8,7 @@ pub mod mcp;
 pub mod models;
 pub mod pki;
 pub mod poller;
+pub mod stats;
 pub mod template;
 pub mod ui;
 
@@ -57,6 +58,7 @@ pub struct AppState {
     pub login_limiter: LoginRateLimiter,
     pub trusted_proxies: Vec<IpCidr>,
     deploy_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
+    poll_locks: Mutex<HashMap<Uuid, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl AppState {
@@ -82,6 +84,18 @@ impl AppState {
 
     pub fn remove_node_deploy_lock(&self, node_id: Uuid) {
         let mut map = self.deploy_locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.remove(&node_id);
+    }
+
+    pub fn node_poll_lock(&self, node_id: Uuid) -> Arc<tokio::sync::Mutex<()>> {
+        let mut map = self.poll_locks.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(node_id)
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
+    }
+
+    pub fn remove_node_poll_lock(&self, node_id: Uuid) {
+        let mut map = self.poll_locks.lock().unwrap_or_else(|e| e.into_inner());
         map.remove(&node_id);
     }
 }
@@ -175,6 +189,7 @@ pub async fn run(config: PanelConfig) -> Result<()> {
     let login_limiter = LoginRateLimiter::new(config.login_rate_limit_per_min);
 
     let listen = config.listen;
+    let retention_days = config.metrics_retention_days;
     let state = Arc::new(AppState {
         config,
         db,
@@ -185,7 +200,16 @@ pub async fn run(config: PanelConfig) -> Result<()> {
         login_limiter,
         trusted_proxies,
         deploy_locks: Mutex::new(HashMap::new()),
+        poll_locks: Mutex::new(HashMap::new()),
     });
+
+    {
+        let bg_db = state.db.clone();
+        tokio::spawn(async move {
+            stats::backfill_from_node_metrics_once(&bg_db, retention_days).await;
+            stats::prune_old_stats_buckets(&bg_db, retention_days).await;
+        });
+    }
 
     poller::spawn_poller(state.clone());
     acme::spawn_renewer(state.clone());
@@ -991,7 +1015,7 @@ https://{{domain}} {
         );
 
         let defs = tool_definitions();
-        assert_eq!(defs.len(), 31);
+        assert_eq!(defs.len(), 43);
         let mut read_count = 0usize;
         let mut admin_count = 0usize;
         let mut seen_names = std::collections::HashSet::new();
@@ -1028,8 +1052,401 @@ https://{{domain}} {
                 }
             }
         }
-        assert_eq!(read_count, 14);
-        assert_eq!(admin_count, 17);
+        assert_eq!(read_count, 20);
+        assert_eq!(admin_count, 23);
         assert_eq!(classify_tool("nonexistent_tool"), None);
+    }
+
+    #[test]
+    fn phase8_restart_safe_deltas_percentiles_and_site_rates() {
+        use crate::stats::{
+            StatsRange, estimate_histogram_quantile_ms, normalize_latency_buckets,
+            process_polled_metrics, safe_counter_delta,
+        };
+        use chrono::{TimeZone, Utc};
+        use serde_json::json;
+
+        // 1. Restart-safe counter delta: never spikes when uptime drops or counter resets
+        assert_eq!(safe_counter_delta(150, 100, Some(60), Some(50)), 50);
+        assert_eq!(safe_counter_delta(12, 999_999, Some(5), Some(3600)), 0);
+        // Even if new process counter already surpassed previous counter, uptime drop catches restart!
+        assert_eq!(safe_counter_delta(500, 100, Some(10), Some(3600)), 0);
+
+        // 2. Histogram normalization & percentile interpolation
+        let interval_b = [30, 10, 8, 2, 0, 0, 0];
+        assert_eq!(normalize_latency_buckets(interval_b, 50), interval_b);
+        let p50 = estimate_histogram_quantile_ms(interval_b, 0.50);
+        let p95 = estimate_histogram_quantile_ms(interval_b, 0.95);
+        assert!((0.8..=0.9).contains(&p50), "unexpected p50: {p50}");
+        assert!((18.0..=25.0).contains(&p95), "unexpected p95: {p95}");
+
+        // Cumulative le_* representation also normalizes cleanly
+        let cumulative_b = [30, 40, 48, 50, 50, 50, 0];
+        assert_eq!(normalize_latency_buckets(cumulative_b, 50), interval_b);
+
+        // 3. Full poller delta + live rate injection (with per-site & L4 stream telemetry)
+        let t0 = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 0).unwrap();
+        let t1 = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 10).unwrap();
+        let t2 = Utc.with_ymd_and_hms(2026, 12, 21, 12, 0, 20).unwrap();
+
+        let mut p0 = json!({
+            "host": { "cpu_usage_percent": 12.5, "memory_used_bytes": 1000, "memory_total_bytes": 4000, "host_uptime_secs": 1000 },
+            "raddy": {
+                "uptime_seconds": 500,
+                "http_requests": { "2xx": 100, "3xx": 0, "4xx": 5, "5xx": 1 },
+                "http_bytes_in_total": 10_000,
+                "http_bytes_out_total": 50_000,
+                "stream": { "connections": 10, "bytes_in": 20_000, "bytes_out": 40_000 },
+                "sites": [{
+                    "site": "edge.example.com",
+                    "tls": true,
+                    "active_requests": 2,
+                    "requests": { "2xx": 100, "3xx": 0, "4xx": 5, "5xx": 1 },
+                    "bytes_in": 10_000,
+                    "bytes_out": 50_000,
+                    "upstream_errors": 0,
+                    "rate_limited": 0,
+                    "waf_blocked": 0,
+                    "duration_micros_sum": 100_000,
+                    "duration_count": 100,
+                    "latency_buckets_ms": { "le_1": 80, "le_5": 15, "le_25": 5, "le_100": 0, "le_500": 0, "le_2000": 0, "gt_2000": 0 }
+                }],
+                "streams": [{
+                    "listener": "0.0.0.0:9443",
+                    "sni": "vpn.example.com",
+                    "mode": "tls_passthrough",
+                    "active_conns": 3,
+                    "total_conns": 10,
+                    "bytes_in": 20_000,
+                    "bytes_out": 40_000,
+                    "dial_errors": 0
+                }]
+            }
+        });
+        let b0 = process_polled_metrics(&mut p0, None, t0);
+        assert_eq!(b0.node.req_2xx, 0, "baseline poll must not spike counters");
+
+        let mut p1 = json!({
+            "host": { "cpu_usage_percent": 18.0, "memory_used_bytes": 1200, "memory_total_bytes": 4000, "host_uptime_secs": 1010 },
+            "raddy": {
+                "uptime_seconds": 510,
+                "http_requests": { "2xx": 200, "3xx": 0, "4xx": 15, "5xx": 6 },
+                "http_bytes_in_total": 30_000,
+                "http_bytes_out_total": 150_000,
+                "stream": { "connections": 15, "bytes_in": 70_000, "bytes_out": 140_000 },
+                "sites": [{
+                    "site": "edge.example.com",
+                    "tls": true,
+                    "active_requests": 4,
+                    "requests": { "2xx": 200, "3xx": 0, "4xx": 15, "5xx": 6 },
+                    "bytes_in": 30_000,
+                    "bytes_out": 150_000,
+                    "upstream_errors": 1,
+                    "rate_limited": 2,
+                    "waf_blocked": 1,
+                    "duration_micros_sum": 330_000,
+                    "duration_count": 215,
+                    "latency_buckets_ms": { "le_1": 160, "le_5": 45, "le_25": 10, "le_100": 0, "le_500": 0, "le_2000": 0, "gt_2000": 0 }
+                }],
+                "streams": [{
+                    "listener": "0.0.0.0:9443",
+                    "sni": "vpn.example.com",
+                    "mode": "tls_passthrough",
+                    "active_conns": 4,
+                    "total_conns": 15,
+                    "bytes_in": 70_000,
+                    "bytes_out": 140_000,
+                    "dial_errors": 1
+                }]
+            }
+        });
+        let b1 = process_polled_metrics(&mut p1, Some((Some(t0), Some(p0))), t1);
+        assert_eq!(b1.node.req_2xx, 100);
+        assert_eq!(b1.node.req_4xx, 10);
+        assert_eq!(b1.node.req_5xx, 5);
+        assert_eq!(b1.node.http_bytes_in, 20_000);
+        assert_eq!(b1.node.http_bytes_out, 100_000);
+        assert_eq!(p1["rates"]["http_rps"], 11.5);
+        assert_eq!(p1["rates"]["http_rx_bps"], 2_000);
+        assert_eq!(p1["rates"]["http_tx_bps"], 10_000);
+        assert_eq!(p1["raddy"]["sites"][0]["rps"], 11.5);
+        assert_eq!(p1["raddy"]["sites"][0]["avg_ms"], 2.0);
+
+        // Simulate Raddy restart at t2 (`uptime_seconds` drops 510 -> 4): zero spike!
+        let mut p2 = json!({
+            "host": { "cpu_usage_percent": 9.0, "memory_used_bytes": 1100, "memory_total_bytes": 4000, "host_uptime_secs": 1020 },
+            "raddy": {
+                "uptime_seconds": 4,
+                "http_requests": { "2xx": 8, "3xx": 0, "4xx": 0, "5xx": 0 },
+                "http_bytes_in_total": 1024,
+                "http_bytes_out_total": 4096,
+                "stream": { "connections": 1, "bytes_in": 500, "bytes_out": 900 }
+            }
+        });
+        let b2 = process_polled_metrics(&mut p2, Some((Some(t1), Some(p1))), t2);
+        assert_eq!(b2.node.req_2xx, 0);
+        assert_eq!(b2.node.http_bytes_out, 0);
+        assert_eq!(b2.node.stream_bytes_out, 0);
+
+        assert_eq!(StatsRange::parse(Some("6h")).unwrap().bucket_count(), 72);
+        assert!(StatsRange::parse(Some("99y")).is_err());
+    }
+
+    #[test]
+    fn phase10_flexible_stats_time_windows_and_granularity() {
+        use crate::stats::{ResolvedStatsWindow, StatsQuery, parse_duration_range};
+        use chrono::{Duration, TimeZone, Utc};
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 21, 16, 0, 0).unwrap();
+
+        // 1. All 13 presets + arbitrary Nm / Nh / Nd + [1m .. 90d] clamping
+        for preset in [
+            "5m", "15m", "30m", "1h", "3h", "6h", "12h", "24h", "2d", "7d", "14d", "30d", "90d",
+        ] {
+            let q = StatsQuery {
+                range: Some(preset.into()),
+                ..Default::default()
+            };
+            let w = ResolvedStatsWindow::resolve(&q, now).expect(preset);
+            assert_eq!(w.range_label, preset);
+            assert!(
+                (5..=120).contains(&w.bucket_count),
+                "{preset} bucket_count={} outside 5..=120",
+                w.bucket_count
+            );
+        }
+
+        assert_eq!(
+            parse_duration_range(Some("45m")).unwrap(),
+            (45 * 60, "45m".into())
+        );
+        assert_eq!(
+            parse_duration_range(Some("4h")).unwrap(),
+            (4 * 3600, "4h".into())
+        );
+        assert_eq!(
+            parse_duration_range(Some("10d")).unwrap(),
+            (10 * 86_400, "10d".into())
+        );
+        assert_eq!(parse_duration_range(Some("0m")).unwrap(), (60, "1m".into()));
+        assert_eq!(
+            parse_duration_range(Some("365d")).unwrap(),
+            (90 * 86_400, "90d".into())
+        );
+        assert!(parse_duration_range(Some("invalid")).is_err());
+        assert!(parse_duration_range(Some("-5m")).is_err());
+
+        // 2. Explicit ISO-8601 UTC from/to takes precedence over range
+        let q_custom = StatsQuery {
+            range: Some("7d".into()),
+            from: Some("2026-12-20T14:00:00Z".into()),
+            to: Some("2026-12-20T17:30:00Z".into()),
+            ..Default::default()
+        };
+        let w_custom = ResolvedStatsWindow::resolve(&q_custom, now).unwrap();
+        assert_eq!(w_custom.range_label, "custom");
+        assert_eq!(w_custom.granularity, "1m"); // <= 48h and within recent 48h
+        assert_eq!(w_custom.span_secs, 3 * 3600 + 30 * 60);
+        assert_eq!(w_custom.bucket_secs, 120);
+        assert_eq!(w_custom.bucket_count, 105);
+
+        // 3. `from` alone defaults `to = now`
+        let q_from_only = StatsQuery {
+            from: Some("2026-12-21T15:15:00Z".into()),
+            ..Default::default()
+        };
+        let w_from_only = ResolvedStatsWindow::resolve(&q_from_only, now).unwrap();
+        assert_eq!(w_from_only.to, now);
+        assert_eq!(w_from_only.span_secs, 45 * 60);
+        assert_eq!(w_from_only.granularity, "1m");
+
+        // 4. Granularity switches to '1h' when span > 48h OR when historical `from < now - 48h`
+        let w_2d = ResolvedStatsWindow::resolve(
+            &StatsQuery {
+                range: Some("2d".into()),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(w_2d.granularity, "1m");
+
+        let w_7d = ResolvedStatsWindow::resolve(
+            &StatsQuery {
+                range: Some("7d".into()),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(w_7d.granularity, "1h");
+
+        // Short 2-hour window 4 days ago (`from < now - 48h`) -> must use '1h' buckets!
+        let old_from = (now - Duration::days(4)).to_rfc3339();
+        let old_to = (now - Duration::days(4) + Duration::hours(2)).to_rfc3339();
+        let w_old = ResolvedStatsWindow::resolve(
+            &StatsQuery {
+                from: Some(old_from),
+                to: Some(old_to),
+                ..Default::default()
+            },
+            now,
+        )
+        .unwrap();
+        assert_eq!(w_old.granularity, "1h");
+        assert_eq!(w_old.bucket_secs, 3600);
+
+        // 5. Validation errors: `from >= to`, `> 90d`, and malformed ISO timestamps
+        assert!(
+            ResolvedStatsWindow::resolve(
+                &StatsQuery {
+                    from: Some("2026-12-20T18:00:00Z".into()),
+                    to: Some("2026-12-20T14:00:00Z".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .is_err()
+        );
+        assert!(
+            ResolvedStatsWindow::resolve(
+                &StatsQuery {
+                    from: Some("2026-12-20T18:00:00Z".into()),
+                    to: Some("2026-12-20T18:00:00Z".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .is_err()
+        );
+        assert!(
+            ResolvedStatsWindow::resolve(
+                &StatsQuery {
+                    from: Some((now - Duration::days(95)).to_rfc3339()),
+                    to: Some(now.to_rfc3339()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .is_err()
+        );
+        assert!(
+            ResolvedStatsWindow::resolve(
+                &StatsQuery {
+                    from: Some("not-a-timestamp".into()),
+                    ..Default::default()
+                },
+                now,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn four_layer_variable_cascade_and_secret_diff_redaction() {
+        use crate::template::{
+            NodeBuiltinVars, SECRET_VAR_MASK, VarLayerSource, compute_line_diff,
+            redact_secrets_in_diff, render_config_with_vars, resolve_layered_vars,
+        };
+        use serde_json::json;
+        use std::collections::BTreeMap;
+
+        let mut global_vars = BTreeMap::new();
+        global_vars.insert("only_global".into(), ("g_val".into(), false));
+        global_vars.insert("global_secret".into(), ("S3CR3T_GLOBAL_TOKEN".into(), true));
+        global_vars.insert("tier".into(), ("from_global".into(), false));
+        global_vars.insert("region_upstream".into(), ("from_global".into(), false));
+        global_vars.insert("edge_port".into(), ("8000".into(), false));
+
+        let profile_defaults = json!({
+            "tier": "from_profile",
+            "region_upstream": "from_profile",
+            "edge_port": "8080",
+        });
+
+        let mut group_vars = BTreeMap::new();
+        group_vars.insert("region_upstream".into(), ("from_group".into(), false));
+        group_vars.insert("edge_port".into(), ("8443".into(), false));
+        group_vars.insert("group_secret".into(), ("GROUP_KEY_XYZ987".into(), true));
+
+        let node_vars = json!({
+            "edge_port": "9443",
+            "node.group": "shadow_attempt_ignored",
+        });
+
+        let tpl = ":{{edge_port}} {\n  header X-Global {{only_global}}\n  header X-Tier {{tier}}\n  header X-Up {{region_upstream}}\n  header X-Group {{node.group}}\n  header X-GSec {{global_secret}}\n  header X-KSec {{group_secret}}\n  header X-Miss {{missing_var}}\n}\n";
+
+        let res = resolve_layered_vars(
+            Some(tpl),
+            &global_vars,
+            Some(&profile_defaults),
+            Some(&group_vars),
+            &node_vars,
+            NodeBuiltinVars {
+                name: "nl-edge-1",
+                host: "10.0.0.2",
+                region: "NL",
+                group: "eu-prod",
+            },
+        );
+
+        assert_eq!(res.unresolved_vars, vec!["missing_var".to_string()]);
+        assert_eq!(
+            res.real_vars.get("only_global").map(String::as_str),
+            Some("g_val")
+        );
+        assert_eq!(
+            res.real_vars.get("tier").map(String::as_str),
+            Some("from_profile")
+        );
+        assert_eq!(
+            res.real_vars.get("region_upstream").map(String::as_str),
+            Some("from_group")
+        );
+        assert_eq!(
+            res.real_vars.get("edge_port").map(String::as_str),
+            Some("9443")
+        );
+        assert_eq!(
+            res.real_vars.get("node.group").map(String::as_str),
+            Some("eu-prod")
+        );
+
+        // Verify effective entries mask secrets and record overridden layers accurately
+        let by_key: BTreeMap<&str, _> = res.effective.iter().map(|e| (e.key.as_str(), e)).collect();
+        assert_eq!(by_key["global_secret"].value, SECRET_VAR_MASK);
+        assert!(by_key["global_secret"].is_secret);
+        assert_eq!(by_key["group_secret"].value, SECRET_VAR_MASK);
+        assert_eq!(by_key["edge_port"].source, VarLayerSource::Node);
+        assert_eq!(
+            by_key["edge_port"].overridden_sources,
+            vec![
+                VarLayerSource::Global,
+                VarLayerSource::Profile,
+                VarLayerSource::Group
+            ]
+        );
+        assert_eq!(by_key["node.group"].source, VarLayerSource::Builtin);
+
+        // Verify Caddyfile + JSON rendering use real decrypted values while diff redacts secrets!
+        let rendered_cf = render_config_with_vars("caddyfile", tpl, &res.real_vars, false);
+        assert!(rendered_cf.rendered.contains("S3CR3T_GLOBAL_TOKEN"));
+        assert!(rendered_cf.rendered.contains("GROUP_KEY_XYZ987"));
+        assert!(rendered_cf.rendered.contains("header X-Group eu-prod"));
+
+        let mut diff = compute_line_diff(":80 {\n}\n", &rendered_cf.rendered);
+        redact_secrets_in_diff(&mut diff, &res.secret_values);
+        let serialized_diff = serde_json::to_string(&diff).unwrap();
+        assert!(!serialized_diff.contains("S3CR3T_GLOBAL_TOKEN"));
+        assert!(!serialized_diff.contains("GROUP_KEY_XYZ987"));
+        assert!(serialized_diff.contains(SECRET_VAR_MASK));
+
+        let json_tpl =
+            r#"{"port": {{edge_port}}, "group": "{{node.group}}", "tok": "{{global_secret}}"}"#;
+        let rendered_json = render_config_with_vars("json", json_tpl, &res.real_vars, false);
+        let parsed: serde_json::Value = serde_json::from_str(&rendered_json.rendered).unwrap();
+        assert_eq!(parsed["port"], 9443);
+        assert_eq!(parsed["group"], "eu-prod");
+        assert_eq!(parsed["tok"], "S3CR3T_GLOBAL_TOKEN");
     }
 }

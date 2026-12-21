@@ -10,12 +10,15 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BarChart3,
   ChevronDown,
   FileCode2,
   FolderOpen,
+  Globe,
   Grid2x2,
   Home,
   KeyRound,
+  Layers,
   LogOut,
   Search,
   Server,
@@ -25,7 +28,7 @@ import { useI18n, type TranslationKey } from '../i18n';
 import { RaddyLogo } from './RaddyLogo';
 import { IconBtn, useEscapeLayer, useLiquidPill } from './ui';
 
-export type NavRoute = 'home' | 'nodes' | 'profiles' | 'files' | 'certs';
+export type NavRoute = 'home' | 'nodes' | 'stats' | 'profiles' | 'files' | 'certs';
 
 export interface OtherMenuItem {
   id: string;
@@ -38,6 +41,7 @@ export interface OtherMenuItem {
 const NAV_ITEMS: Array<{ id: NavRoute; labelKey: TranslationKey; icon: ReactNode }> = [
   { id: 'home', labelKey: 'nav.home', icon: <Home className="h-3.5 w-3.5" /> },
   { id: 'nodes', labelKey: 'nav.nodes', icon: <Server className="h-3.5 w-3.5" /> },
+  { id: 'stats', labelKey: 'nav.stats', icon: <BarChart3 className="h-3.5 w-3.5" /> },
   { id: 'profiles', labelKey: 'nav.profiles', icon: <FileCode2 className="h-3.5 w-3.5" /> },
   { id: 'files', labelKey: 'nav.files', icon: <FolderOpen className="h-3.5 w-3.5" /> },
   { id: 'certs', labelKey: 'nav.certs', icon: <ShieldCheck className="h-3.5 w-3.5" /> },
@@ -52,7 +56,11 @@ export function TopNav({
   version,
   username,
   apiMcpOpen = false,
+  globalVarsOpen = false,
+  nodeGroupsOpen = false,
   onOpenSearch,
+  onOpenGlobalVars,
+  onOpenNodeGroups,
   onOpenApiMcp,
   onLogout,
 }: {
@@ -61,7 +69,11 @@ export function TopNav({
   version: string;
   username: string;
   apiMcpOpen?: boolean;
+  globalVarsOpen?: boolean;
+  nodeGroupsOpen?: boolean;
   onOpenSearch: () => void;
+  onOpenGlobalVars: () => void;
+  onOpenNodeGroups: () => void;
   onOpenApiMcp: () => void;
   onLogout: () => void;
 }) {
@@ -77,6 +89,20 @@ export function TopNav({
   const OTHER_MENU_ITEMS: OtherMenuItem[] = useMemo(
     () => [
       {
+        id: 'global-vars',
+        icon: <Globe className="h-3.5 w-3.5" />,
+        labelKey: 'nav.globalVars',
+        descriptionKey: 'palette.globalVarsSub',
+        onSelect: onOpenGlobalVars,
+      },
+      {
+        id: 'node-groups',
+        icon: <Layers className="h-3.5 w-3.5" />,
+        labelKey: 'nav.nodeGroups',
+        descriptionKey: 'palette.nodeGroupsSub',
+        onSelect: onOpenNodeGroups,
+      },
+      {
         id: 'api-mcp',
         icon: <KeyRound className="h-3.5 w-3.5" />,
         labelKey: 'nav.apiMcp',
@@ -84,7 +110,7 @@ export function TopNav({
         onSelect: onOpenApiMcp,
       },
     ],
-    [onOpenApiMcp],
+    [onOpenGlobalVars, onOpenNodeGroups, onOpenApiMcp],
   );
 
   const updateMenuPosition = useCallback(() => {
@@ -165,7 +191,7 @@ export function TopNav({
     }
   };
 
-  const otherHighlighted = otherOpen || apiMcpOpen;
+  const otherHighlighted = otherOpen || apiMcpOpen || globalVarsOpen || nodeGroupsOpen;
 
   return (
     <header className="relative z-40 mx-auto flex max-w-[1280px] flex-wrap items-center justify-between gap-4 px-5 pt-5 pb-2 sm:px-8">

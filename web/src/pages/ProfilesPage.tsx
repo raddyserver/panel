@@ -6,7 +6,9 @@ import {
   Code2,
   Copy,
   GripVertical,
+  Layers,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Play,
@@ -16,7 +18,21 @@ import {
   Upload,
   XCircle,
 } from 'lucide-react';
-import { api, formatSpeed, type ManagedFileRow, type NodeRow, type TemplateRow } from '../api';
+import {
+  api,
+  formatSpeed,
+  type GlobalVarRow,
+  type ManagedFileRow,
+  type NodeGroupRow,
+  type NodeRow,
+  type TemplateRow,
+  type VarLayerSource,
+} from '../api';
+import {
+  SECRET_VAR_MASK,
+  SOURCE_BADGE_STYLES,
+  extractTemplatePlaceholders,
+} from '../cascade';
 import { CodeEditor } from '../components/CodeEditor';
 import { useSortableList } from '../components/useSortableList';
 import {
@@ -74,7 +90,22 @@ export const STARTER_JSON_BODY = `{
 function substituteJsonVarsForValidation(
   body: string,
   defaultVars: Record<string, string>,
+  globalVars: GlobalVarRow[],
+  group: NodeGroupRow | null,
 ): string {
+  const globalMap = new Map<string, string>();
+  for (const gv of globalVars) {
+    globalMap.set(gv.key, gv.is_secret ? 'secret' : gv.value);
+  }
+  const groupMap = new Map<string, string>();
+  if (group) {
+    for (const [k, v] of Object.entries(group.vars ?? {})) {
+      groupMap.set(k, typeof v === 'string' ? v : String(v));
+    }
+    for (const sk of group.secret_var_keys ?? []) {
+      groupMap.set(sk, 'secret');
+    }
+  }
   return renderTemplateForFormat(
     'json',
     body,
@@ -84,6 +115,11 @@ function substituteJsonVarsForValidation(
     defaultVars,
     undefined,
     true,
+    {
+      globalVars: globalMap,
+      groupVars: groupMap,
+      nodeGroup: group?.name ?? '',
+    },
   ).rendered;
 }
 
@@ -91,6 +127,8 @@ export function ProfilesPage({
   templates,
   nodes,
   files: _files,
+  globalVars,
+  nodeGroups,
   selectedProfileId,
   onSelectProfile,
   onReorderProfiles,
@@ -102,6 +140,8 @@ export function ProfilesPage({
   templates: TemplateRow[];
   nodes: NodeRow[];
   files: ManagedFileRow[];
+  globalVars: GlobalVarRow[];
+  nodeGroups: NodeGroupRow[];
   selectedProfileId: string | null;
   onSelectProfile: (id: string | null) => void;
   onReorderProfiles: (ids: string[]) => Promise<void>;
@@ -134,6 +174,7 @@ export function ProfilesPage({
 
   const [newName, setNewName] = useState('');
   const [newFormat, setNewFormat] = useState<'caddyfile' | 'json'>('caddyfile');
+  const [validateGroupId, setValidateGroupId] = useState<string>('');
   const [copiedVarKey, setCopiedVarKey] = useState<string | null>(null);
   const copyVarTimerRef = useRef<number | null>(null);
 
@@ -229,6 +270,47 @@ export function ProfilesPage({
 
   const definedVarsCount = varsList.filter((r) => r.key.trim()).length;
 
+  const selectedValidateGroup = useMemo(
+    () => nodeGroups.find((g) => g.id === validateGroupId) ?? null,
+    [nodeGroups, validateGroupId],
+  );
+
+  const detectedCoverage = useMemo(() => {
+    const placeholders = extractTemplatePlaceholders(body);
+    const globalByKey = new Map(globalVars.map((gv) => [gv.key, gv]));
+    const profileByKey = new Map<string, string>();
+    for (const row of varsList) {
+      if (row.key.trim()) profileByKey.set(row.key.trim(), row.value);
+    }
+    const groupVars = selectedValidateGroup?.vars ?? {};
+    const groupSecretSet = new Set(selectedValidateGroup?.secret_var_keys ?? []);
+    const builtins = new Set(['node.name', 'node.host', 'node.region', 'node.group']);
+
+    return placeholders.map((key) => {
+      let source: VarLayerSource | 'unresolved' = 'unresolved';
+      let isSecret = false;
+      let previewValue = '';
+      if (builtins.has(key)) {
+        source = 'builtin';
+        previewValue =
+          key === 'node.group' ? (selectedValidateGroup?.name ?? '') : `<${key}>`;
+      } else if (selectedValidateGroup && (groupSecretSet.has(key) || key in groupVars)) {
+        source = 'group';
+        isSecret = groupSecretSet.has(key);
+        previewValue = isSecret ? SECRET_VAR_MASK : String(groupVars[key] ?? '');
+      } else if (profileByKey.has(key)) {
+        source = 'profile';
+        previewValue = profileByKey.get(key) ?? '';
+      } else if (globalByKey.has(key)) {
+        const gv = globalByKey.get(key)!;
+        source = 'global';
+        isSecret = gv.is_secret;
+        previewValue = gv.is_secret ? SECRET_VAR_MASK : gv.value;
+      }
+      return { key, source, isSecret, previewValue };
+    });
+  }, [body, globalVars, varsList, selectedValidateGroup]);
+
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!activeProfile) return false;
     if (!name.trim()) {
@@ -241,7 +323,14 @@ export function ProfilesPage({
     }
     if (format === 'json' && body.trim().length > 0) {
       try {
-        JSON.parse(substituteJsonVarsForValidation(body, default_vars));
+        JSON.parse(
+          substituteJsonVarsForValidation(
+            body,
+            default_vars,
+            globalVars,
+            selectedValidateGroup,
+          ),
+        );
       } catch (e) {
         const msg = `${new Date().toLocaleTimeString()} · ${t('profiles.jsonError', { msg: (e as Error).message })}`;
         setStatusLine({ kind: 'err', text: msg });
@@ -274,7 +363,18 @@ export function ProfilesPage({
     } finally {
       setBusy(null);
     }
-  }, [activeProfile, body, format, name, notify, onRefresh, t, varsList]);
+  }, [
+    activeProfile,
+    body,
+    format,
+    globalVars,
+    name,
+    notify,
+    onRefresh,
+    selectedValidateGroup,
+    t,
+    varsList,
+  ]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -294,7 +394,12 @@ export function ProfilesPage({
       for (const row of varsList) {
         if (row.key.trim()) default_vars[row.key.trim()] = row.value;
       }
-      const res = await api.validateTemplate({ format, body, default_vars });
+      const res = await api.validateTemplate({
+        format,
+        body,
+        default_vars,
+        group_id: validateGroupId || null,
+      });
       const time = new Date().toLocaleTimeString();
       const unresolvedSuffix =
         res.unresolved_vars.length > 0
@@ -521,6 +626,24 @@ export function ProfilesPage({
 
                 {/* Right Primary Actions */}
                 <div className="flex items-center gap-2">
+                  {nodeGroups.length > 0 && (
+                    <div className="hidden items-center gap-1.5 lg:flex">
+                      <Layers className="h-3.5 w-3.5 text-[#7e8599]" />
+                      <select
+                        aria-label={t('cascade.validateWithGroup')}
+                        value={validateGroupId}
+                        onChange={(e) => setValidateGroupId(e.target.value)}
+                        className="h-8 max-w-[190px] rounded-xl border border-white/[0.08] bg-[#11141c] px-2.5 text-[11.5px] text-[#d8dce6] focus:border-indigo-400/50 focus:outline-none"
+                      >
+                        <option value="">{t('cascade.noGroupPreview')}</option>
+                        {nodeGroups.map((g) => (
+                          <option key={g.id} value={g.id}>
+                            {g.name}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                   <button
                     type="button"
                     disabled={busy !== null}
@@ -550,6 +673,82 @@ export function ProfilesPage({
                   </button>
                 </div>
               </div>
+
+              {/* Live Detected {{placeholders}} Cascade Coverage Bar */}
+              {(studioTab === 'code' || studioTab === 'vars') &&
+                (detectedCoverage.length > 0 || nodeGroups.length > 0) && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.06] bg-[#14171f] px-5 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="mr-1 text-[#6f7688]">
+                        {t('cascade.detectedBarTitle')}:
+                      </span>
+                      {detectedCoverage.length === 0 ? (
+                        <span className="text-[#5c6378]">{t('cascade.noPlaceholders')}</span>
+                      ) : (
+                        detectedCoverage.map(({ key, source, isSecret, previewValue }) => {
+                          const copied = copiedVarKey === key;
+                          const badgeLabel =
+                            source === 'unresolved'
+                              ? t('cascade.needsNodeOrGroup')
+                              : source === 'global'
+                                ? t('cascade.source.global')
+                                : source === 'profile'
+                                  ? t('cascade.source.profile')
+                                  : source === 'group'
+                                    ? t('cascade.source.group')
+                                    : t('cascade.source.builtin');
+                          return (
+                            <button
+                              key={key}
+                              type="button"
+                              title={
+                                source === 'unresolved'
+                                  ? `{{${key}}} — ${badgeLabel}`
+                                  : `{{${key}}} = ${previewValue}`
+                              }
+                              onClick={() => {
+                                if (copyText(`{{${key}}}`)) {
+                                  setCopiedVarKey(key);
+                                  if (copyVarTimerRef.current !== null) {
+                                    window.clearTimeout(copyVarTimerRef.current);
+                                  }
+                                  copyVarTimerRef.current = window.setTimeout(() => {
+                                    copyVarTimerRef.current = null;
+                                    setCopiedVarKey((cur) => (cur === key ? null : cur));
+                                  }, 1400);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 transition-opacity hover:opacity-90 ${SOURCE_BADGE_STYLES[source]}`}
+                            >
+                              <span className="code-font font-medium">{`{{${key}}}`}</span>
+                              {isSecret && <Lock className="h-2.5 w-2.5 opacity-85" />}
+                              <span className="opacity-75">· {badgeLabel}</span>
+                              {copied && <Check className="h-2.5 w-2.5 text-emerald-300" />}
+                            </button>
+                          );
+                        })
+                      )}
+                    </div>
+
+                    {nodeGroups.length > 0 && (
+                      <div className="flex items-center gap-1.5 lg:hidden">
+                        <span className="text-[#6f7688]">{t('cascade.validateWithGroup')}</span>
+                        <select
+                          value={validateGroupId}
+                          onChange={(e) => setValidateGroupId(e.target.value)}
+                          className="h-7 rounded-lg border border-white/[0.08] bg-[#11141c] px-2 text-[11px] text-[#d8dce6]"
+                        >
+                          <option value="">{t('cascade.noGroupPreview')}</option>
+                          {nodeGroups.map((g) => (
+                            <option key={g.id} value={g.id}>
+                              {g.name}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                )}
 
               {/* TAB 1: CODE — Line 1 starts flush right beneath the unified header */}
               {studioTab === 'code' && (

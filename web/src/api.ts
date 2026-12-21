@@ -73,6 +73,9 @@ export interface NodeRow {
   region: string;
   tags: string[];
   enabled: boolean;
+  group_id?: string | null;
+  group_name?: string | null;
+  group_color?: NodeGroupColor | string | null;
   template_id: string | null;
   format: 'caddyfile' | 'json';
   override_body: string | null;
@@ -138,6 +141,24 @@ export interface NodeRow {
       rate_limited_total?: number;
       upstream_errors_total?: number;
       cert_expiry_seconds?: Record<string, number>;
+      http_rps?: number;
+      http_rx_bps?: number;
+      http_tx_bps?: number;
+      stream_rx_bps?: number;
+      stream_tx_bps?: number;
+    };
+    rates?: {
+      http_rps?: number;
+      http_2xx_rps?: number;
+      http_3xx_rps?: number;
+      http_4xx_rps?: number;
+      http_5xx_rps?: number;
+      http_rx_bps?: number;
+      http_tx_bps?: number;
+      stream_rx_bps?: number;
+      stream_tx_bps?: number;
+      host_net_rx_bps?: number;
+      host_net_tx_bps?: number;
     };
   } | null;
   file_ids?: string[];
@@ -270,6 +291,9 @@ export interface DashboardData {
     stream_bytes_out: number;
     stream_bps_in?: number;
     stream_bps_out?: number;
+    http_bps_in?: number;
+    http_bps_out?: number;
+    http_rps?: number;
   };
   expiring_certs: Array<{
     node_id: string;
@@ -501,6 +525,7 @@ const realApi = {
     format: 'caddyfile' | 'json';
     body: string;
     default_vars: Record<string, string>;
+    group_id?: string | null;
   }) =>
     request<{
       ok: boolean;
@@ -625,7 +650,495 @@ const realApi = {
     }),
   deleteToken: (id: string) =>
     request<{ ok: boolean }>(`/api/v1/tokens/${id}`, { method: 'DELETE' }),
+
+  listGlobalVars: () =>
+    request<{ global_vars: GlobalVarRow[] }>('/api/v1/global-vars').then((r) => r.global_vars),
+  upsertGlobalVar: (
+    key: string,
+    payload: { value?: string; is_secret?: boolean; description?: string },
+  ) =>
+    request<GlobalVarRow>(`/api/v1/global-vars/${encodeURIComponent(key)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  deleteGlobalVar: (key: string) =>
+    request<{ ok: boolean }>(`/api/v1/global-vars/${encodeURIComponent(key)}`, {
+      method: 'DELETE',
+    }),
+
+  listNodeGroups: () =>
+    request<{ groups: NodeGroupRow[] }>('/api/v1/node-groups').then((r) => r.groups),
+  createNodeGroup: (payload: {
+    name: string;
+    description?: string;
+    color?: NodeGroupColor;
+    vars?: Record<string, string>;
+    secret_vars?: Record<string, string>;
+  }) =>
+    request<NodeGroupRow>('/api/v1/node-groups', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  updateNodeGroup: (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string;
+      color?: NodeGroupColor;
+      vars?: Record<string, string>;
+      secret_vars?: Record<string, string | null>;
+      delete_secret_keys?: string[];
+    },
+  ) =>
+    request<NodeGroupRow>(`/api/v1/node-groups/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+  deleteNodeGroup: (id: string) =>
+    request<{ ok: boolean }>(`/api/v1/node-groups/${id}`, { method: 'DELETE' }),
+  deployNodeGroup: (id: string) =>
+    request<{
+      ok: boolean;
+      group_id: string;
+      group_name: string;
+      total: number;
+      deployed: number;
+      failed: number;
+      results: Array<{
+        node_id: string;
+        node_name: string;
+        ok: boolean;
+        outcome: { ok: boolean; error?: string; result?: { error?: string } };
+      }>;
+    }>(`/api/v1/node-groups/${id}/deploy`, { method: 'POST' }),
+  nodeEffectiveVars: (id: string) =>
+    request<NodeEffectiveVarsResponse>(`/api/v1/nodes/${id}/effective-vars`),
+
+  statsOverview: (params: StatsQueryParams = {}, signal?: AbortSignal) =>
+    request<StatsOverviewResponse>(buildStatsUrl('/api/v1/stats/overview', params), { signal }),
+
+  statsNodes: (
+    params: Omit<StatsQueryParams, 'site'> = {},
+    signal?: AbortSignal,
+  ) =>
+    request<
+      Pick<
+        StatsOverviewResponse,
+        | 'range'
+        | 'from'
+        | 'to'
+        | 'granularity'
+        | 'bucket_secs'
+        | 'step_secs'
+        | 'generated_at'
+        | 'filters'
+        | 'summary'
+        | 'groups'
+        | 'nodes'
+        | 'series'
+      >
+    >(buildStatsUrl('/api/v1/stats/nodes', params), { signal }),
+
+  statsSites: (params: StatsQueryParams = {}, signal?: AbortSignal) =>
+    request<
+      Pick<
+        StatsOverviewResponse,
+        | 'range'
+        | 'from'
+        | 'to'
+        | 'granularity'
+        | 'bucket_secs'
+        | 'step_secs'
+        | 'generated_at'
+        | 'filters'
+        | 'summary'
+        | 'sites'
+        | 'selected_site'
+        | 'series'
+      >
+    >(buildStatsUrl('/api/v1/stats/sites', params), { signal }),
+
+  statsStreams: (
+    params: Omit<StatsQueryParams, 'site'> = {},
+    signal?: AbortSignal,
+  ) =>
+    request<
+      Pick<
+        StatsOverviewResponse,
+        | 'range'
+        | 'from'
+        | 'to'
+        | 'granularity'
+        | 'bucket_secs'
+        | 'step_secs'
+        | 'generated_at'
+        | 'filters'
+        | 'summary'
+        | 'streams'
+        | 'l4_backends'
+        | 'series'
+      >
+    >(buildStatsUrl('/api/v1/stats/streams', params), { signal }),
 };
+
+function buildStatsUrl(base: string, params: StatsQueryParams): string {
+  const qs = new URLSearchParams();
+  if (params.range) qs.set('range', params.range);
+  if (params.from) qs.set('from', params.from);
+  if (params.to) qs.set('to', params.to);
+  if (params.group_id) qs.set('group_id', params.group_id);
+  if (params.node_id) qs.set('node_id', params.node_id);
+  if (params.site) qs.set('site', params.site);
+  const str = qs.toString();
+  return str ? `${base}?${str}` : base;
+}
+
+export type StatsPresetRangeId =
+  | '5m'
+  | '15m'
+  | '30m'
+  | '1h'
+  | '3h'
+  | '6h'
+  | '12h'
+  | '24h'
+  | '2d'
+  | '7d'
+  | '14d'
+  | '30d'
+  | '90d';
+
+export type StatsRangeId = StatsPresetRangeId | (string & {});
+
+export interface StatsQueryParams {
+  range?: StatsRangeId;
+  from?: string | null;
+  to?: string | null;
+  group_id?: string | null;
+  node_id?: string | null;
+  site?: string | null;
+}
+
+export interface StatsSeriesPoint {
+  ts: string;
+  rps_total: number;
+  rps_2xx: number;
+  rps_3xx: number;
+  rps_4xx: number;
+  rps_5xx: number;
+  req_total: number;
+  req_2xx: number;
+  req_3xx: number;
+  req_4xx: number;
+  req_5xx: number;
+  http_bps_in: number;
+  http_bps_out: number;
+  stream_bps_in: number;
+  stream_bps_out: number;
+  total_bps_in: number;
+  total_bps_out: number;
+  cpu_avg: number;
+  cpu_max: number;
+  mem_pct: number;
+  active_conns: number;
+  avg_ms: number;
+  p95_ms: number;
+  rate_limited: number;
+  waf_blocked: number;
+  upstream_errors: number;
+}
+
+export interface SiteNodeSplit {
+  node_id: string;
+  node_name: string;
+  region: string;
+  status: string;
+  group_id: string | null;
+  group_name: string | null;
+  group_color: string | null;
+  requests: number;
+  live_rps: number;
+  bytes_in: number;
+  bytes_out: number;
+  avg_ms: number;
+  p95_ms: number;
+  error_5xx: number;
+  share_pct: number;
+}
+
+export interface SiteStatsRow {
+  site: string;
+  tls: boolean;
+  cert_expiry_secs: number | null;
+  telemetry_source: 'native' | 'node_inferred' | 'configured';
+  nodes_serving: number;
+  node_splits: SiteNodeSplit[];
+  active_requests: number;
+  total_requests: number;
+  req_2xx: number;
+  req_3xx: number;
+  req_4xx: number;
+  req_5xx: number;
+  error_5xx_pct: number;
+  live_rps: number;
+  live_rx_bps: number;
+  live_tx_bps: number;
+  bytes_in: number;
+  bytes_out: number;
+  total_bytes: number;
+  traffic_share_pct: number;
+  avg_ms: number;
+  p50_ms: number;
+  p95_ms: number;
+  p99_ms: number;
+  rate_limited: number;
+  waf_blocked: number;
+  upstream_errors: number;
+}
+
+export interface NodeStatsRow {
+  node_id: string;
+  name: string;
+  host: string;
+  region: string;
+  status: 'unknown' | 'online' | 'offline' | 'degraded';
+  raddy_healthy: boolean;
+  raddy_version: string | null;
+  agent_version: string | null;
+  group_id: string | null;
+  group_name: string | null;
+  group_color: string | null;
+  cpu_pct: number;
+  cpu_avg_range_pct: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  mem_pct: number;
+  disk_used_bytes: number | null;
+  disk_total_bytes: number | null;
+  load_avg_1m: number;
+  host_net_rx_bps: number;
+  host_net_tx_bps: number;
+  net_rx_bytes: number;
+  net_tx_bytes: number;
+  total_requests: number;
+  req_2xx: number;
+  req_3xx: number;
+  req_4xx: number;
+  req_5xx: number;
+  error_5xx_pct: number;
+  live_rps: number;
+  http_bytes_in: number;
+  http_bytes_out: number;
+  live_http_bps_in: number;
+  live_http_bps_out: number;
+  stream_conns: number;
+  stream_bytes_in: number;
+  stream_bytes_out: number;
+  live_stream_bps_in: number;
+  live_stream_bps_out: number;
+  total_bytes_in: number;
+  total_bytes_out: number;
+  live_bps_in: number;
+  live_bps_out: number;
+  upstream_errors: number;
+  rate_limited: number;
+  waf_blocked: number;
+  active_conns: number;
+  uptime_secs: number;
+  since_reload_secs: number;
+  has_site_telemetry: boolean;
+}
+
+export interface GroupStatsRow {
+  group_id: string | null;
+  name: string;
+  color: string;
+  node_count: number;
+  online_count: number;
+  cpu_avg_pct: number;
+  mem_used_bytes: number;
+  mem_total_bytes: number;
+  mem_pct: number;
+  total_requests: number;
+  live_rps: number;
+  error_5xx_pct: number;
+  http_bytes_in: number;
+  http_bytes_out: number;
+  stream_bytes_in: number;
+  stream_bytes_out: number;
+  total_bytes_in: number;
+  total_bytes_out: number;
+  live_bps_in: number;
+  live_bps_out: number;
+  active_conns: number;
+}
+
+export interface StreamStatsRow {
+  listener: string;
+  sni: string;
+  mode: string;
+  nodes_serving: number;
+  active_conns: number;
+  total_conns: number;
+  range_conns: number;
+  bytes_in: number;
+  bytes_out: number;
+  total_bytes: number;
+  dial_errors: number;
+}
+
+export interface L4BackendStatsRow {
+  node_id: string;
+  node_name: string;
+  region: string;
+  listener: string;
+  upstream: string;
+  healthy: boolean;
+  active_conns: number;
+  total_conns: number;
+  dial_errors: number;
+  latency_ms: number;
+}
+
+export interface StatsSummaryKpis {
+  total_nodes: number;
+  online_nodes: number;
+  degraded_nodes: number;
+  offline_nodes: number;
+  total_requests: number;
+  req_2xx: number;
+  req_3xx: number;
+  req_4xx: number;
+  req_5xx: number;
+  error_5xx_pct: number;
+  client_4xx_pct: number;
+  live_rps: number;
+  avg_rps: number;
+  http_bytes_in: number;
+  http_bytes_out: number;
+  live_http_bps_in: number;
+  live_http_bps_out: number;
+  stream_conns: number;
+  stream_bytes_in: number;
+  stream_bytes_out: number;
+  live_stream_bps_in: number;
+  live_stream_bps_out: number;
+  total_bytes_in: number;
+  total_bytes_out: number;
+  live_bps_in: number;
+  live_bps_out: number;
+  avg_latency_ms: number;
+  p50_latency_ms: number;
+  p95_latency_ms: number;
+  p99_latency_ms: number;
+  active_connections: {
+    total: number;
+    http: number;
+    https: number;
+    stream: number;
+    websocket: number;
+  };
+  pool: {
+    hits: number;
+    dials: number;
+    hit_rate_pct: number;
+    active_conns: number;
+    active_streams: number;
+    waiters: number;
+    acquire_errors: number;
+    acquire_timeouts: number;
+  };
+  static_cache: {
+    hits: number;
+    misses: number;
+    hit_rate_pct: number;
+  };
+  security: {
+    rate_limited: number;
+    waf_blocked: number;
+    waf_detected: number;
+    per_ip_rejected: number;
+    upstream_errors: number;
+  };
+}
+
+export interface StatsOverviewResponse {
+  range: StatsRangeId;
+  from: string;
+  to: string;
+  granularity: '1m' | '1h';
+  bucket_secs: number;
+  step_secs: number;
+  generated_at: string;
+  filters: {
+    group_id: string | null;
+    node_id: string | null;
+    site: string | null;
+  };
+  summary: StatsSummaryKpis;
+  series: StatsSeriesPoint[];
+  groups: GroupStatsRow[];
+  nodes: NodeStatsRow[];
+  sites: SiteStatsRow[];
+  selected_site: SiteStatsRow | null;
+  streams: StreamStatsRow[];
+  l4_backends: L4BackendStatsRow[];
+}
+
+export type NodeGroupColor =
+  | 'indigo'
+  | 'emerald'
+  | 'amber'
+  | 'sky'
+  | 'rose'
+  | 'violet'
+  | 'slate';
+
+export interface GlobalVarRow {
+  key: string;
+  value: string;
+  is_secret: boolean;
+  description: string;
+  updated_at: string;
+}
+
+export interface NodeGroupRow {
+  id: string;
+  name: string;
+  description: string;
+  color: NodeGroupColor;
+  vars: Record<string, string>;
+  secret_var_keys: string[];
+  node_count: number;
+  drifted_count: number;
+  sort_order: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export type VarLayerSource = 'global' | 'profile' | 'group' | 'node' | 'builtin';
+
+export interface EffectiveVarEntry {
+  key: string;
+  value: string;
+  is_secret: boolean;
+  source: VarLayerSource;
+  overridden_sources: VarLayerSource[];
+  used_in_template: boolean;
+}
+
+export interface NodeEffectiveVarsResponse {
+  node_id: string;
+  node_name: string;
+  group_id: string | null;
+  group_name: string | null;
+  group_color: string | null;
+  template_id: string | null;
+  template_name: string | null;
+  variables: EffectiveVarEntry[];
+  template_placeholders: string[];
+  unresolved_vars: string[];
+}
 
 export type ApiTokenScope = 'read' | 'admin';
 

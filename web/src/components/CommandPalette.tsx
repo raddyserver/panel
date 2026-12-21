@@ -2,15 +2,27 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowRight,
+  BarChart3,
   FileCode2,
   FolderOpen,
+  Globe,
   Home,
   KeyRound,
+  Layers,
+  Lock,
   Search,
   Server,
   ShieldCheck,
 } from 'lucide-react';
-import type { CertificateRow, ManagedFileRow, NodeRow, TemplateRow } from '../api';
+import type {
+  CertificateRow,
+  GlobalVarRow,
+  ManagedFileRow,
+  NodeGroupRow,
+  NodeRow,
+  TemplateRow,
+} from '../api';
+import { SECRET_VAR_MASK, getGroupColorStyle } from '../cascade';
 import { useI18n } from '../i18n';
 import type { NavRoute } from './TopNav';
 import { StatusDot, regionFlag, useBodyScrollLock, useEscapeLayer } from './ui';
@@ -20,6 +32,7 @@ interface CommandItem {
   group: string;
   label: string;
   sub?: string;
+  keywords?: string[];
   icon: React.ReactNode;
   run: () => void;
 }
@@ -28,6 +41,8 @@ export function CommandPalette({
   open,
   onClose,
   nodes,
+  nodeGroups,
+  globalVars,
   templates,
   files,
   certificates,
@@ -36,11 +51,15 @@ export function CommandPalette({
   onOpenProfile,
   onOpenFile,
   onOpenCert,
+  onOpenGlobalVars,
+  onOpenNodeGroups,
   onOpenApiMcp,
 }: {
   open: boolean;
   onClose: () => void;
   nodes: NodeRow[];
+  nodeGroups: NodeGroupRow[];
+  globalVars: GlobalVarRow[];
   templates: TemplateRow[];
   files: ManagedFileRow[];
   certificates: CertificateRow[];
@@ -49,6 +68,8 @@ export function CommandPalette({
   onOpenProfile: (profileId: string) => void;
   onOpenFile: (fileId: string) => void;
   onOpenCert: (certId: string) => void;
+  onOpenGlobalVars: (varKey?: string) => void;
+  onOpenNodeGroups: (groupId?: string) => void;
   onOpenApiMcp: () => void;
 }) {
   const { t } = useI18n();
@@ -59,12 +80,15 @@ export function CommandPalette({
   useEscapeLayer(open, onClose);
 
   const items = useMemo<CommandItem[]>(() => {
+    const groupById = new Map(nodeGroups.map((g) => [g.id, g]));
+
     const pages: CommandItem[] = [
       {
         id: 'nav-home',
         group: t('palette.groupPages'),
         label: t('nav.home'),
         sub: t('palette.homeSub'),
+        keywords: ['overview', 'dashboard', 'home', 'обзор', 'главная', 'дашборд'],
         icon: <Home className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('home'),
       },
@@ -73,14 +97,36 @@ export function CommandPalette({
         group: t('palette.groupPages'),
         label: t('nav.nodes'),
         sub: t('palette.nodesSub', { count: nodes.length }),
+        keywords: ['nodes', 'servers', 'fleet', 'ноды', 'серверы'],
         icon: <Server className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('nodes'),
+      },
+      {
+        id: 'nav-stats',
+        group: t('palette.groupPages'),
+        label: t('nav.stats'),
+        sub: t('palette.statsSub'),
+        keywords: [
+          'statistics',
+          'stats',
+          'analytics',
+          'metrics',
+          'rps',
+          'traffic',
+          'статистика',
+          'аналитика',
+          'метрики',
+          'трафик',
+        ],
+        icon: <BarChart3 className="h-3.5 w-3.5 text-[#7e8599]" />,
+        run: () => onNavigate('stats'),
       },
       {
         id: 'nav-profiles',
         group: t('palette.groupPages'),
         label: t('nav.profiles'),
         sub: t('palette.profilesSub', { count: templates.length }),
+        keywords: ['profiles', 'templates', 'raddyfile', 'configs', 'профили', 'шаблоны', 'конфиги'],
         icon: <FileCode2 className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('profiles'),
       },
@@ -89,6 +135,7 @@ export function CommandPalette({
         group: t('palette.groupPages'),
         label: t('nav.files'),
         sub: t('palette.filesSub', { count: files.length }),
+        keywords: ['files', 'managed files', 'snippets', 'файлы'],
         icon: <FolderOpen className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('files'),
       },
@@ -97,26 +144,102 @@ export function CommandPalette({
         group: t('palette.groupPages'),
         label: t('nav.certs'),
         sub: t('palette.certsSub', { count: certificates.length }),
+        keywords: ['certificates', 'certs', 'tls', 'ssl', 'acme', 'сертификаты'],
         icon: <ShieldCheck className="h-3.5 w-3.5 text-[#7e8599]" />,
         run: () => onNavigate('certs'),
+      },
+      {
+        id: 'action-global-vars',
+        group: t('palette.groupPages'),
+        label: t('nav.globalVars'),
+        sub: t('palette.globalVarsSub'),
+        keywords: [
+          'global variables',
+          'global vars',
+          'variables',
+          'vars',
+          'secrets',
+          'cascade',
+          'глобальные переменные',
+          'переменные',
+          'секреты',
+        ],
+        icon: <Globe className="h-3.5 w-3.5 text-sky-300" />,
+        run: () => onOpenGlobalVars(),
+      },
+      {
+        id: 'action-node-groups',
+        group: t('palette.groupPages'),
+        label: t('nav.nodeGroups'),
+        sub: t('palette.nodeGroupsSub'),
+        keywords: [
+          'node groups',
+          'node group',
+          'groups',
+          'group',
+          'tiers',
+          'группы нод',
+          'группа нод',
+          'группы',
+          'группа',
+        ],
+        icon: <Layers className="h-3.5 w-3.5 text-emerald-300" />,
+        run: () => onOpenNodeGroups(),
       },
       {
         id: 'action-api-mcp',
         group: t('palette.groupPages'),
         label: t('nav.apiMcp'),
         sub: t('palette.apiMcpSub'),
+        keywords: ['api', 'mcp', 'tokens', 'bearer', 'claude', 'cursor', 'токены', 'ключи'],
         icon: <KeyRound className="h-3.5 w-3.5 text-indigo-300" />,
         run: () => onOpenApiMcp(),
       },
     ];
 
+    const nodeGroupItems: CommandItem[] = nodeGroups.map((g) => {
+      const style = getGroupColorStyle(g.color);
+      const plainKeys = Object.keys(g.vars ?? {});
+      const secretKeys = g.secret_var_keys ?? [];
+      const varTotal = plainKeys.length + secretKeys.length;
+      const subParts = [t('groups.nodesCount', { count: g.node_count })];
+      if (g.description) subParts.push(g.description);
+      if (varTotal > 0) subParts.push(`${varTotal} vars`);
+      return {
+        id: `node-group-${g.id}`,
+        group: t('nav.nodeGroups'),
+        label: g.name,
+        sub: subParts.join(' · '),
+        keywords: [
+          'node group',
+          'node groups',
+          'group',
+          'группа нод',
+          'группы нод',
+          'группа',
+          g.color,
+          g.description ?? '',
+          ...plainKeys,
+          ...secretKeys,
+        ],
+        icon: <span className={`h-2.5 w-2.5 rounded-full ${style.dot}`} />,
+        run: () => onOpenNodeGroups(g.id),
+      };
+    });
+
     const nodeItems: CommandItem[] = nodes.map((n) => {
       const flag = regionFlag(n.region);
+      const grp = n.group_id ? groupById.get(n.group_id) : undefined;
+      const grpName = n.group_name || grp?.name || '';
+      const subParts = [`${n.host}:${n.agent_port}`];
+      if (n.region) subParts.push(n.region);
+      if (grpName) subParts.push(grpName);
       return {
         id: `node-${n.id}`,
         group: t('nav.nodes'),
         label: flag ? `${flag} ${n.name}` : n.name,
-        sub: `${n.host}:${n.agent_port}${n.region ? ` · ${n.region}` : ''}`,
+        sub: subParts.join(' · '),
+        keywords: [grpName, grp?.description ?? '', ...(n.tags ?? [])],
         icon: <StatusDot status={n.status} />,
         run: () => onOpenNode(n.id),
       };
@@ -127,9 +250,35 @@ export function CommandPalette({
       group: t('nav.profiles'),
       label: tpl.name,
       sub: tpl.format === 'json' ? 'raddy.json' : 'Raddyfile',
+      keywords: [tpl.description ?? ''],
       icon: <FileCode2 className="h-3.5 w-3.5 text-[#7e8599]" />,
       run: () => onOpenProfile(tpl.id),
     }));
+
+    const globalVarItems: CommandItem[] = globalVars.map((gv) => {
+      const valPreview = gv.is_secret ? SECRET_VAR_MASK : gv.value || '""';
+      return {
+        id: `global-var-${gv.key}`,
+        group: t('nav.globalVars'),
+        label: `{{${gv.key}}}`,
+        sub: `${valPreview}${gv.description ? ` · ${gv.description}` : ''}`,
+        keywords: [
+          'global variable',
+          'global var',
+          'глобальная переменная',
+          'переменная',
+          gv.key,
+          gv.description ?? '',
+          ...(gv.is_secret ? [] : [gv.value]),
+        ],
+        icon: gv.is_secret ? (
+          <Lock className="h-3.5 w-3.5 text-amber-300/85" />
+        ) : (
+          <Globe className="h-3.5 w-3.5 text-sky-300/85" />
+        ),
+        run: () => onOpenGlobalVars(gv.key),
+      };
+    });
 
     const fileItems: CommandItem[] = files.map((f) => ({
       id: `file-${f.id}`,
@@ -149,17 +298,33 @@ export function CommandPalette({
       run: () => onOpenCert(c.id),
     }));
 
-    const all = [...pages, ...nodeItems, ...profileItems, ...fileItems, ...certItems];
+    const all = [
+      ...pages,
+      ...nodeGroupItems,
+      ...nodeItems,
+      ...profileItems,
+      ...globalVarItems,
+      ...fileItems,
+      ...certItems,
+    ];
     const q = query.trim().toLowerCase();
     if (!q) return all;
-    return all.filter(
-      (item) =>
-        item.label.toLowerCase().includes(q) ||
-        (item.sub?.toLowerCase().includes(q) ?? false) ||
-        item.group.toLowerCase().includes(q),
-    );
+    const tokens = q.split(/\s+/).filter(Boolean);
+    return all.filter((item) => {
+      const haystack = [
+        item.label,
+        item.sub ?? '',
+        item.group,
+        ...(item.keywords ?? []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    });
   }, [
     nodes,
+    nodeGroups,
+    globalVars,
     templates,
     files,
     certificates,
@@ -169,6 +334,8 @@ export function CommandPalette({
     onOpenProfile,
     onOpenFile,
     onOpenCert,
+    onOpenGlobalVars,
+    onOpenNodeGroups,
     onOpenApiMcp,
     t,
   ]);
@@ -241,7 +408,7 @@ export function CommandPalette({
           </kbd>
         </div>
 
-        <div className="max-h-80 overflow-y-auto p-1.5">
+        <div className="max-h-96 overflow-y-auto p-1.5">
           {items.length === 0 ? (
             <div className="py-8 text-center text-xs text-[#6f7688]">
               {t('common.nothingFound')}
@@ -265,13 +432,17 @@ export function CommandPalette({
                     active ? 'bg-indigo-500/15 text-white' : 'text-[#c8cdd8] hover:bg-white/[0.04]'
                   }`}
                 >
-                  <div className="flex min-w-0 items-center gap-2.5">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
                     <span className="flex w-4 shrink-0 items-center justify-center">
                       {item.icon}
                     </span>
-                    <span className="truncate font-medium">{item.label}</span>
+                    <span className="max-w-[170px] shrink-0 truncate font-medium sm:max-w-[260px]">
+                      {item.label}
+                    </span>
                     {item.sub && (
-                      <span className="truncate text-[11px] text-[#7e8599]">{item.sub}</span>
+                      <span className="min-w-0 flex-1 truncate text-[11px] text-[#7e8599]">
+                        {item.sub}
+                      </span>
                     )}
                   </div>
                   <div className="flex shrink-0 items-center gap-2">

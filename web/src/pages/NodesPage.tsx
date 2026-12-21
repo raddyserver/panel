@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  BarChart3,
+  Layers,
   LayoutGrid,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -20,10 +23,14 @@ import {
   runWithConcurrency,
   type CertificateRow,
   type DashboardData,
+  type GlobalVarRow,
   type ManagedFileRow,
+  type NodeGroupRow,
   type NodeRow,
   type TemplateRow,
 } from '../api';
+import { getGroupColorStyle } from '../cascade';
+import { NodeGroupBadge } from '../components/CascadeUi';
 import { CreateNodeModal } from '../components/modals/CreateNodeModal';
 import { EditNodeModal, type NodeDrawerTab } from '../components/modals/EditNodeModal';
 import {
@@ -72,12 +79,16 @@ export function NodesPage({
   templates,
   files,
   certificates,
+  globalVars,
+  nodeGroups,
   liveTick = 0,
   externalOpenNodeId,
   externalOpenCreate,
   onClearExternalNode,
   onClearExternalCreate,
   onOpenProfileEditor,
+  onOpenNodeGroups,
+  onOpenStats,
   onRefresh,
   onConfirm,
   notify,
@@ -87,12 +98,16 @@ export function NodesPage({
   templates: TemplateRow[];
   files: ManagedFileRow[];
   certificates: CertificateRow[];
+  globalVars: GlobalVarRow[];
+  nodeGroups: NodeGroupRow[];
   liveTick?: number;
   externalOpenNodeId: string | null;
   externalOpenCreate?: boolean;
   onClearExternalNode: () => void;
   onClearExternalCreate?: () => void;
   onOpenProfileEditor: (profileId: string) => void;
+  onOpenNodeGroups?: () => void;
+  onOpenStats?: (nodeId: string) => void;
   onRefresh: () => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
@@ -100,6 +115,8 @@ export function NodesPage({
   const { locale, t } = useI18n();
   const [view, setView] = useState<NodesView>(loadSavedView);
   const [query, setQuery] = useState('');
+  const [groupFilter, setGroupFilter] = useState<string>('all');
+  const [deployingGroup, setDeployingGroup] = useState(false);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingNodeId, setEditingNodeId] = useState<string | null>(null);
   const [drawerTab, setDrawerTab] = useState<NodeDrawerTab>('overview');
@@ -234,8 +251,14 @@ export function NodesPage({
       if (!seen || lastSeenByNodeRef.current[n.id] === seen) continue;
       lastSeenByNodeRef.current[n.id] = seen;
       const st = n.last_metrics?.raddy?.stream;
+      const rt = n.last_metrics?.rates;
       const speedBps =
-        n.status === 'online' ? (st?.bytes_in_per_sec ?? 0) + (st?.bytes_out_per_sec ?? 0) : 0;
+        n.status === 'online'
+          ? (st?.bytes_in_per_sec ?? 0) +
+            (st?.bytes_out_per_sec ?? 0) +
+            (rt?.http_rx_bps ?? 0) +
+            (rt?.http_tx_bps ?? 0)
+          : 0;
       fresh[n.id] = speedBps;
     }
     if (Object.keys(fresh).length > 0) {
@@ -259,18 +282,99 @@ export function NodesPage({
 
   const tplById = useMemo(() => new Map(templates.map((t) => [t.id, t.name])), [templates]);
 
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    if (!q) return nodes;
-    return nodes.filter((n) => {
-      const prof = n.template_id ? (tplById.get(n.template_id) ?? '') : '';
-      return (
-        n.name.toLowerCase().includes(q) ||
-        n.region.toLowerCase().includes(q) ||
-        prof.toLowerCase().includes(q)
+  useEffect(() => {
+    if (
+      groupFilter !== 'all' &&
+      groupFilter !== 'ungrouped' &&
+      !nodeGroups.some((g) => g.id === groupFilter)
+    ) {
+      setGroupFilter('all');
+    }
+  }, [groupFilter, nodeGroups]);
+
+  const ungroupedCount = useMemo(
+    () => nodes.filter((n) => !n.group_id).length,
+    [nodes],
+  );
+
+  const activeFilterGroup = useMemo(
+    () =>
+      groupFilter !== 'all' && groupFilter !== 'ungrouped'
+        ? (nodeGroups.find((g) => g.id === groupFilter) ?? null)
+        : null,
+    [groupFilter, nodeGroups],
+  );
+
+  const handleDeployActiveGroup = async () => {
+    if (!activeFilterGroup || deployingGroup) return;
+    setDeployingGroup(true);
+    try {
+      const res = await api.deployNodeGroup(activeFilterGroup.id);
+      await onRefresh();
+      notify(
+        res.ok ? 'ok' : 'err',
+        t('groups.deployDoneToast', {
+          name: activeFilterGroup.name,
+          deployed: res.deployed,
+          total: res.total,
+        }),
       );
+    } catch (err) {
+      notify('err', (err as Error).message);
+    } finally {
+      setDeployingGroup(false);
+    }
+  };
+
+  const groupById = useMemo(
+    () => new Map(nodeGroups.map((g) => [g.id, g])),
+    [nodeGroups],
+  );
+
+  const matchesNodeSearch = useCallback(
+    (n: NodeRow, tokens: string[]) => {
+      if (tokens.length === 0) return true;
+      const prof = n.template_id ? (tplById.get(n.template_id) ?? '') : '';
+      const grp = n.group_id ? groupById.get(n.group_id) : undefined;
+      const grpName = n.group_name || grp?.name || '';
+      const haystack = [
+        n.name,
+        n.host,
+        `${n.host}:${n.agent_port}`,
+        n.region,
+        prof,
+        grpName,
+        grp?.description ?? '',
+        ...(n.tags ?? []),
+      ]
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((tok) => haystack.includes(tok));
+    },
+    [tplById, groupById],
+  );
+
+  const queryTokens = useMemo(
+    () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
+    [query],
+  );
+
+  const filtered = useMemo(() => {
+    const byGroup = nodes.filter((n) => {
+      if (groupFilter === 'all') return true;
+      if (groupFilter === 'ungrouped') return !n.group_id;
+      return n.group_id === groupFilter;
     });
-  }, [nodes, query, tplById]);
+    if (queryTokens.length === 0) return byGroup;
+    return byGroup.filter((n) => matchesNodeSearch(n, queryTokens));
+  }, [nodes, groupFilter, queryTokens, matchesNodeSearch]);
+
+  const otherGroupsMatchCount = useMemo(() => {
+    if (filtered.length > 0 || queryTokens.length === 0 || groupFilter === 'all') {
+      return 0;
+    }
+    return nodes.filter((n) => matchesNodeSearch(n, queryTokens)).length;
+  }, [filtered.length, queryTokens, groupFilter, nodes, matchesNodeSearch]);
 
   const editingNode = nodes.find((n) => n.id === editingNodeId) ?? null;
   const fleet = dashboard?.fleet;
@@ -350,8 +454,15 @@ export function NodesPage({
       (r?.active_connections?.websocket ?? 0);
     const poolConns = r?.pool?.active_conns ?? 0;
     const poolWaiters = r?.pool?.waiters ?? 0;
-    const bpsIn = node.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0;
-    const bpsOut = node.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0;
+    const rt = node.last_metrics?.rates;
+    const bpsIn =
+      node.status === 'online'
+        ? (r?.stream?.bytes_in_per_sec ?? 0) + (rt?.http_rx_bps ?? 0)
+        : 0;
+    const bpsOut =
+      node.status === 'online'
+        ? (r?.stream?.bytes_out_per_sec ?? 0) + (rt?.http_tx_bps ?? 0)
+        : 0;
     const profileName = node.template_id
       ? (tplById.get(node.template_id) ?? '—')
       : t('nodes.customProfile');
@@ -489,13 +600,13 @@ export function NodesPage({
           <span className="flex items-center gap-1.5">
             <span className="text-emerald-400">↓</span>
             <AnimatedNumber
-              value={fleet.stream_bps_in ?? 0}
+              value={(fleet.stream_bps_in ?? 0) + (fleet.http_bps_in ?? 0)}
               format={formatSpeed}
               className="text-[#f3f4f6]"
             />
             <span className="ml-1 text-indigo-400">↑</span>
             <AnimatedNumber
-              value={fleet.stream_bps_out ?? 0}
+              value={(fleet.stream_bps_out ?? 0) + (fleet.http_bps_out ?? 0)}
               format={formatSpeed}
               className="text-[#f3f4f6]"
             />
@@ -503,29 +614,130 @@ export function NodesPage({
         </div>
       )}
 
-      {/* Search + Built-in 3-Mode View Switcher */}
+      {/* Search + Group Filter Pills + Built-in 3-Mode View Switcher */}
       {nodes.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <SearchInput
-            value={query}
-            onChange={setQuery}
-            placeholder={t('nodes.searchPlaceholder')}
-            className="min-w-[200px] max-w-xs flex-1"
-          />
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <SearchInput
+              value={query}
+              onChange={setQuery}
+              placeholder={t('nodes.searchPlaceholder')}
+              className="min-w-[220px] max-w-sm flex-1"
+            />
 
-          <ViewSwitcher view={view} onChange={changeView} />
+            <ViewSwitcher view={view} onChange={changeView} />
+          </div>
+
+          {nodeGroups.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setGroupFilter('all')}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    groupFilter === 'all'
+                      ? 'border-white/[0.18] bg-white/[0.11] text-white'
+                      : 'border-white/[0.06] bg-[#171a21] text-[#8b93a7] hover:border-white/[0.12] hover:text-white'
+                  }`}
+                >
+                  <span>{t('cascade.allGroups')}</span>
+                  <span className="text-[10.5px] opacity-70 tabular-nums">{nodes.length}</span>
+                </button>
+
+                {nodeGroups.map((g) => {
+                  const active = groupFilter === g.id;
+                  const st = getGroupColorStyle(g.color);
+                  const count = nodes.filter((n) => n.group_id === g.id).length;
+                  return (
+                    <button
+                      key={g.id}
+                      type="button"
+                      onClick={() => setGroupFilter(g.id)}
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                        active
+                          ? st.activePill
+                          : 'border-white/[0.06] bg-[#171a21] text-[#8b93a7] hover:border-white/[0.12] hover:text-white'
+                      }`}
+                    >
+                      <span className={`h-2 w-2 rounded-full ${st.dot}`} />
+                      <span>{g.name}</span>
+                      <span className="text-[10.5px] opacity-75 tabular-nums">{count}</span>
+                    </button>
+                  );
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => setGroupFilter('ungrouped')}
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors ${
+                    groupFilter === 'ungrouped'
+                      ? 'border-white/[0.18] bg-white/[0.11] text-white'
+                      : 'border-white/[0.06] bg-[#171a21] text-[#8b93a7] hover:border-white/[0.12] hover:text-white'
+                  }`}
+                >
+                  <span>{t('cascade.ungrouped')}</span>
+                  <span className="text-[10.5px] opacity-70 tabular-nums">{ungroupedCount}</span>
+                </button>
+
+                {onOpenNodeGroups && (
+                  <button
+                    type="button"
+                    onClick={onOpenNodeGroups}
+                    title={t('nav.nodeGroups')}
+                    className="inline-flex items-center gap-1 rounded-full border border-dashed border-white/[0.1] px-2.5 py-1 text-[11px] text-[#7e8599] transition-colors hover:border-white/[0.2] hover:text-white"
+                  >
+                    <Layers className="h-3 w-3" />
+                    <span>{t('nav.nodeGroups')}</span>
+                  </button>
+                )}
+              </div>
+
+              {activeFilterGroup && filtered.length > 0 && (
+                <button
+                  type="button"
+                  disabled={deployingGroup}
+                  onClick={() => void handleDeployActiveGroup()}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-400/30 bg-indigo-500/14 px-3 py-1.5 text-xs font-medium text-indigo-100 transition-colors hover:bg-indigo-500/22 disabled:opacity-45"
+                >
+                  {deployingGroup ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {deployingGroup ? t('groups.deployingBtn') : t('groups.deployGroupBtn')}
+                  </span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       )}
 
       {filtered.length === 0 ? (
         <EmptyState
           title={nodes.length === 0 ? t('nodes.emptyTitle') : t('nodes.notFoundTitle')}
-          description={nodes.length === 0 ? t('nodes.emptyDesc') : t('nodes.notFoundDesc')}
+          description={
+            nodes.length === 0
+              ? t('nodes.emptyDesc')
+              : otherGroupsMatchCount > 0
+                ? t('nodes.matchesInOtherGroups', { count: otherGroupsMatchCount })
+                : t('nodes.notFoundDesc')
+          }
           action={
             nodes.length === 0 ? (
               <button type="button" onClick={() => setCreateOpen(true)} className={btnPrimaryCls}>
                 <Plus className="h-3.5 w-3.5" />
                 {t('nodes.addNode')}
+              </button>
+            ) : otherGroupsMatchCount > 0 ? (
+              <button
+                type="button"
+                onClick={() => setGroupFilter('all')}
+                className={btnGhostCls}
+              >
+                <Layers className="h-3.5 w-3.5" />
+                {t('nodes.showAllGroups')}
               </button>
             ) : undefined
           }
@@ -563,6 +775,7 @@ export function NodesPage({
                         {t('nodes.driftedBadge')}
                       </span>
                     )}
+                    <NodeGroupBadge name={node.group_name} color={node.group_color} />
                     <span className="rounded-lg bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#9ca3b5]">
                       {m.profileName}
                     </span>
@@ -681,6 +894,11 @@ export function NodesPage({
                             {m.flag ? `${m.flag} ` : ''}
                             {node.name}
                           </span>
+                          <NodeGroupBadge
+                            name={node.group_name}
+                            color={node.group_color}
+                            compact
+                          />
                           {node.drifted && (
                             <span className="shrink-0 rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                               {t('nodes.driftedBadge')}
@@ -840,6 +1058,7 @@ export function NodesPage({
                           {m.flag ? `${m.flag} ` : ''}
                           {node.name}
                         </span>
+                        <NodeGroupBadge name={node.group_name} color={node.group_color} compact />
                         {node.drifted && (
                           <span className="rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300">
                             {t('nodes.driftedBadge')}
@@ -928,6 +1147,17 @@ export function NodesPage({
                 label={t('nodes.setupSnippets')}
                 onClick={() => openNode(activeMenuNode.id, 'setup')}
               />
+              {onOpenStats && (
+                <MenuBtn
+                  icon={<BarChart3 className="h-3.5 w-3.5" />}
+                  label={t('editNode.openStats')}
+                  onClick={() => {
+                    const targetId = activeMenuNode.id;
+                    closeRowMenu();
+                    onOpenStats(targetId);
+                  }}
+                />
+              )}
               <div className="my-1 border-t border-white/[0.06]" />
               <MenuBtn
                 icon={<Upload className="h-3.5 w-3.5" />}
@@ -998,6 +1228,9 @@ export function NodesPage({
         open={createOpen}
         onClose={() => setCreateOpen(false)}
         templates={templates}
+        globalVars={globalVars}
+        nodeGroups={nodeGroups}
+        defaultGroupId={activeFilterGroup?.id ?? ''}
         onCreated={onRefresh}
         notify={notify}
       />
@@ -1008,11 +1241,21 @@ export function NodesPage({
         templates={templates}
         files={files}
         certificates={certificates}
+        globalVars={globalVars}
+        nodeGroups={nodeGroups}
         onClose={() => setEditingNodeId(null)}
         onOpenProfileEditor={(pid) => {
           setEditingNodeId(null);
           onOpenProfileEditor(pid);
         }}
+        onOpenStats={
+          onOpenStats
+            ? (nid) => {
+                setEditingNodeId(null);
+                onOpenStats(nid);
+              }
+            : undefined
+        }
         onRefresh={onRefresh}
         onConfirm={onConfirm}
         notify={notify}

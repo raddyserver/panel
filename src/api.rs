@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     sync::Arc,
@@ -31,20 +31,25 @@ use crate::{
     models::{
         AcmeProviderRow, ApiTokenRow, AuditRow, CertificateRow, CertificateSummaryRow,
         CompleteSetupReq, CreateAcmeProviderReq, CreateApiTokenReq, CreateCertificateReq,
-        CreateNodeReq, CredentialsReq, ManagedFileRow, MetricPointRow, NodeCertificateRow, NodeRow,
-        ReorderReq, RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq,
-        UpdateFileReq, UpdateNodeReq, UpsertFileReq, UpsertTemplateReq, ValidateTemplateReq,
-        VerifyCloudflareTokenReq,
+        CreateNodeGroupReq, CreateNodeReq, CredentialsReq, GlobalVarRow, GlobalVarView,
+        ManagedFileRow, MetricPointRow, NodeCertificateRow, NodeGroupRow, NodeRow, ReorderReq,
+        RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq, UpdateFileReq,
+        UpdateNodeGroupReq, UpdateNodeReq, UpsertFileReq, UpsertGlobalVarReq, UpsertTemplateReq,
+        ValidateTemplateReq, VerifyCloudflareTokenReq,
     },
     pki::{extract_cert_sans, generate_ephemeral_dummy_cert},
     poller::poll_one_node,
     template::{
-        compute_line_diff, render_config_for_format, render_json_for_validation_preview, sha256_str,
+        NodeBuiltinVars, SECRET_VAR_MASK, compute_line_diff, redact_secrets_in_diff,
+        redact_secrets_in_text, render_config_with_vars, resolve_layered_vars, sha256_str,
     },
 };
 
 const SECRET_MASK_PLACEHOLDER: &str = "•••••••• (secret — write-only)";
 pub const VALID_FILE_KINDS: &[&str] = &["snippet", "cidr_list", "waf_rules", "tls_cert", "tls_key"];
+pub const VALID_GROUP_COLORS: &[&str] = &[
+    "indigo", "emerald", "amber", "sky", "rose", "violet", "slate",
+];
 
 pub(crate) struct ClientIp(pub(crate) IpAddr);
 
@@ -131,8 +136,12 @@ pub fn router(state: Arc<AppState>) -> Router {
             "/api/v1/pki/rotate-client-cert",
             post(rotate_panel_client_cert),
         )
-        // Dashboard & Audit
+        // Dashboard, Statistics & Audit
         .route("/api/v1/dashboard", get(dashboard))
+        .route("/api/v1/stats/overview", get(stats_overview))
+        .route("/api/v1/stats/nodes", get(stats_nodes))
+        .route("/api/v1/stats/sites", get(stats_sites))
+        .route("/api/v1/stats/streams", get(stats_streams))
         .route("/api/v1/audit", get(list_audit))
         // Nodes
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
@@ -146,6 +155,10 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/nodes/{id}/poll", post(poll_node_now))
         .route("/api/v1/nodes/{id}/metrics", get(node_metrics))
         .route("/api/v1/nodes/{id}/render", get(render_node_config))
+        .route(
+            "/api/v1/nodes/{id}/effective-vars",
+            get(node_effective_vars),
+        )
         .route("/api/v1/nodes/{id}/diff", get(diff_node_config))
         .route("/api/v1/nodes/{id}/live-config", get(fetch_live_config))
         .route("/api/v1/nodes/{id}/validate", post(validate_node_config))
@@ -203,6 +216,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/certificates/{id}/issue", post(issue_certificate))
         .route("/api/v1/certificates/{id}/push", post(push_certificate))
+        // Global Variables & Node Groups (4-layer variable cascade)
+        .route("/api/v1/global-vars", get(list_global_vars))
+        .route(
+            "/api/v1/global-vars/{key}",
+            put(upsert_global_var).delete(delete_global_var),
+        )
+        .route(
+            "/api/v1/node-groups",
+            get(list_node_groups).post(create_node_group),
+        )
+        .route(
+            "/api/v1/node-groups/{id}",
+            patch(update_node_group).delete(delete_node_group),
+        )
+        .route("/api/v1/node-groups/{id}/deploy", post(deploy_node_group))
         // Scoped API / MCP tokens (interactive admin JWT session only)
         .route(
             "/api/v1/tokens",
@@ -636,6 +664,8 @@ struct NodeDriftState {
 pub(crate) struct NodeView {
     #[serde(flatten)]
     node: NodeRow,
+    group_name: Option<String>,
+    group_color: Option<String>,
     has_stored_cert: bool,
     drifted: bool,
     drift_reasons: Vec<&'static str>,
@@ -644,10 +674,17 @@ pub(crate) struct NodeView {
 }
 
 impl NodeView {
-    fn from_parts(node: NodeRow, drift: NodeDriftState) -> Self {
+    fn from_parts(node: NodeRow, drift: NodeDriftState, drift_ctx: &FleetDriftContext) -> Self {
         let has_stored_cert = node.node_cert_enc.is_some();
+        let (group_name, group_color) = node
+            .group_id
+            .and_then(|gid| drift_ctx.node_groups.get(&gid))
+            .map(|g| (Some(g.name.clone()), Some(g.color.clone())))
+            .unwrap_or((None, None));
         Self {
             node,
+            group_name,
+            group_color,
             has_stored_cert,
             drifted: drift.drifted,
             drift_reasons: drift.drift_reasons,
@@ -681,8 +718,118 @@ pub(crate) fn compute_payload_files_sha256(files: &[AgentManagedFile]) -> String
     compute_canonical_files_bundle_sha256(entries)
 }
 
+struct ResolvedGroupContext {
+    name: String,
+    color: String,
+    vars: BTreeMap<String, (String, bool)>,
+}
+
+fn json_obj_to_plain_map(val: &Value) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let Value::Object(map) = val {
+        for (k, v) in map {
+            match v {
+                Value::String(s) => {
+                    out.insert(k.clone(), s.clone());
+                }
+                Value::Number(n) => {
+                    out.insert(k.clone(), n.to_string());
+                }
+                Value::Bool(b) => {
+                    out.insert(k.clone(), b.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+fn decrypt_global_var_map(
+    cipher: &SecretCipher,
+    rows: &[GlobalVarRow],
+) -> BTreeMap<String, (String, bool)> {
+    let mut out = BTreeMap::new();
+    for row in rows {
+        if row.is_secret {
+            let aad = format!("global_var:{}", row.key);
+            if let Ok(plain) = cipher.decrypt_with_aad(&row.value_text, aad.as_bytes()) {
+                out.insert(row.key.clone(), (plain, true));
+            } else {
+                tracing::error!(key = %row.key, "failed to decrypt secret global variable");
+            }
+        } else {
+            out.insert(row.key.clone(), (row.value_text.clone(), false));
+        }
+    }
+    out
+}
+
+fn decrypt_node_group_var_map(
+    cipher: &SecretCipher,
+    group: &NodeGroupRow,
+) -> BTreeMap<String, (String, bool)> {
+    let mut out = BTreeMap::new();
+    for (k, v) in json_obj_to_plain_map(&group.vars) {
+        out.insert(k, (v, false));
+    }
+    if let Value::Object(sec_map) = &group.secret_vars {
+        for (k, v) in sec_map {
+            if let Some(enc) = v.as_str() {
+                let aad = format!("node_group:{}:{k}", group.id);
+                if let Ok(plain) = cipher.decrypt_with_aad(enc, aad.as_bytes()) {
+                    out.insert(k.clone(), (plain, true));
+                } else {
+                    tracing::error!(group_id = %group.id, key = %k, "failed to decrypt node group secret variable");
+                }
+            }
+        }
+    }
+    out
+}
+
+fn decrypt_revision_content(cipher: &SecretCipher, rev_id: Uuid, raw: &str) -> String {
+    if raw.starts_with("v2:") || raw.starts_with("v1:") {
+        let aad = format!("config_revision:{rev_id}");
+        match cipher.decrypt_with_aad(raw, aad.as_bytes()) {
+            Ok(plain) => plain,
+            Err(err) => {
+                tracing::error!(rev_id = %rev_id, error = %err, "failed to decrypt config revision");
+                String::new()
+            }
+        }
+    } else {
+        raw.to_owned()
+    }
+}
+
+async fn archive_rotated_secret(state: &AppState, plain: &str) {
+    if plain.is_empty() {
+        return;
+    }
+    let Ok(ciphertext) = state
+        .cipher
+        .encrypt_with_aad(plain, b"secret_redaction_history")
+    else {
+        return;
+    };
+    let _ = sqlx::query("INSERT INTO secret_redaction_history (ciphertext) VALUES ($1)")
+        .bind(ciphertext)
+        .execute(&state.db)
+        .await;
+    let _ = sqlx::query(
+        "DELETE FROM secret_redaction_history
+         WHERE id NOT IN (SELECT id FROM secret_redaction_history ORDER BY id DESC LIMIT 500)",
+    )
+    .execute(&state.db)
+    .await;
+}
+
 struct FleetDriftContext {
     templates: HashMap<Uuid, TemplateRow>,
+    global_vars: BTreeMap<String, (String, bool)>,
+    node_groups: HashMap<Uuid, ResolvedGroupContext>,
+    historical_secrets: Vec<String>,
     file_meta: HashMap<Uuid, (String, String, bool)>,
     node_files: HashMap<Uuid, Vec<Uuid>>,
     cert_entries: HashMap<Uuid, [(String, String, bool); 2]>,
@@ -696,14 +843,32 @@ impl FleetDriftContext {
         type LinkRow = (Uuid, Uuid);
         type DriftQueryRows = (
             Vec<TemplateRow>,
+            Vec<GlobalVarRow>,
+            Vec<NodeGroupRow>,
+            Vec<(String,)>,
             Vec<FileMetaRow>,
             Vec<LinkRow>,
             Vec<CertBundleRow>,
             Vec<LinkRow>,
         );
 
-        let (tpl_rows, file_rows, nf_rows, cert_rows, nc_rows): DriftQueryRows = tokio::try_join!(
+        let (
+            tpl_rows,
+            gvar_rows,
+            group_rows,
+            hist_rows,
+            file_rows,
+            nf_rows,
+            cert_rows,
+            nc_rows,
+        ): DriftQueryRows = tokio::try_join!(
             sqlx::query_as("SELECT * FROM templates").fetch_all(&state.db),
+            sqlx::query_as("SELECT * FROM global_vars").fetch_all(&state.db),
+            sqlx::query_as("SELECT * FROM node_groups").fetch_all(&state.db),
+            sqlx::query_as(
+                "SELECT ciphertext FROM secret_redaction_history ORDER BY id DESC LIMIT 500"
+            )
+            .fetch_all(&state.db),
             sqlx::query_as("SELECT id, rel_path, sha256, is_secret FROM managed_files")
                 .fetch_all(&state.db),
             sqlx::query_as("SELECT node_id, file_id FROM node_files").fetch_all(&state.db),
@@ -713,10 +878,38 @@ impl FleetDriftContext {
                  WHERE cert_pem IS NOT NULL AND key_pem_enc IS NOT NULL"
             )
             .fetch_all(&state.db),
-            sqlx::query_as("SELECT node_id, cert_id FROM node_certificates").fetch_all(&state.db),
+            sqlx::query_as("SELECT node_id, cert_id FROM node_certificates")
+                .fetch_all(&state.db),
         )?;
 
+        let historical_secrets = hist_rows
+            .into_iter()
+            .filter_map(|(enc,)| {
+                state
+                    .cipher
+                    .decrypt_with_aad(&enc, b"secret_redaction_history")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            })
+            .collect();
+
         let templates = tpl_rows.into_iter().map(|t| (t.id, t)).collect();
+        let global_vars = decrypt_global_var_map(&state.cipher, &gvar_rows);
+        let node_groups = group_rows
+            .into_iter()
+            .map(|g| {
+                let vars = decrypt_node_group_var_map(&state.cipher, &g);
+                (
+                    g.id,
+                    ResolvedGroupContext {
+                        name: g.name,
+                        color: g.color,
+                        vars,
+                    },
+                )
+            })
+            .collect();
+
         let file_meta = file_rows
             .into_iter()
             .map(|(id, rel_path, sha, is_secret)| (id, (rel_path, sha, is_secret)))
@@ -748,11 +941,60 @@ impl FleetDriftContext {
 
         Ok(Self {
             templates,
+            global_vars,
+            node_groups,
+            historical_secrets,
             file_meta,
             node_files,
             cert_entries,
             node_certs,
         })
+    }
+
+    fn all_secret_values(&self) -> Vec<String> {
+        let mut set = BTreeSet::new();
+        for (val, is_sec) in self.global_vars.values() {
+            if *is_sec && !val.is_empty() {
+                set.insert(val.clone());
+            }
+        }
+        for grp in self.node_groups.values() {
+            for (val, is_sec) in grp.vars.values() {
+                if *is_sec && !val.is_empty() {
+                    set.insert(val.clone());
+                }
+            }
+        }
+        for hist in &self.historical_secrets {
+            if !hist.is_empty() {
+                set.insert(hist.clone());
+            }
+        }
+        let mut out: Vec<String> = set.into_iter().collect();
+        out.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        out
+    }
+
+    fn resolve_vars_for_node(
+        &self,
+        node: &NodeRow,
+        tpl: Option<&TemplateRow>,
+        body: Option<&str>,
+    ) -> crate::template::LayeredVarResolution {
+        let grp = node.group_id.and_then(|gid| self.node_groups.get(&gid));
+        resolve_layered_vars(
+            body,
+            &self.global_vars,
+            tpl.map(|t| &t.default_vars),
+            grp.map(|g| &g.vars),
+            &node.vars,
+            NodeBuiltinVars {
+                name: &node.name,
+                host: &node.host,
+                region: &node.region,
+                group: grp.map(|g| g.name.as_str()).unwrap_or(""),
+            },
+        )
     }
 
     fn evaluate_node(&self, node: &NodeRow) -> NodeDriftState {
@@ -762,30 +1004,15 @@ impl FleetDriftContext {
             .as_deref()
             .filter(|s| !s.trim().is_empty())
         {
+            let layered = self.resolve_vars_for_node(node, tpl, Some(override_body));
             Some(
-                render_config_for_format(
-                    &node.format,
-                    override_body,
-                    &node.name,
-                    &node.host,
-                    &node.region,
-                    tpl.map(|t| &t.default_vars),
-                    &node.vars,
-                )
-                .sha256,
+                render_config_with_vars(&node.format, override_body, &layered.real_vars, false)
+                    .sha256,
             )
         } else {
             tpl.map(|t| {
-                render_config_for_format(
-                    &t.format,
-                    &t.body,
-                    &node.name,
-                    &node.host,
-                    &node.region,
-                    Some(&t.default_vars),
-                    &node.vars,
-                )
-                .sha256
+                let layered = self.resolve_vars_for_node(node, Some(t), Some(&t.body));
+                render_config_with_vars(&t.format, &t.body, &layered.real_vars, false).sha256
             })
         };
 
@@ -875,6 +1102,9 @@ pub(crate) async fn dashboard(
     let mut total_stream_bytes_out = 0u64;
     let mut total_stream_bps_in = 0u64;
     let mut total_stream_bps_out = 0u64;
+    let mut total_http_bps_in = 0u64;
+    let mut total_http_bps_out = 0u64;
+    let mut total_http_rps = 0.0_f64;
     let mut expiring_certs = Vec::new();
 
     for n in &nodes {
@@ -903,6 +1133,15 @@ pub(crate) async fn dashboard(
                         .unwrap_or(0);
                     total_pool_waiters += pool.get("waiters").and_then(Value::as_i64).unwrap_or(0);
                 }
+                total_http_bps_in += raddy
+                    .get("http_rx_bps")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                total_http_bps_out += raddy
+                    .get("http_tx_bps")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
+                total_http_rps += raddy.get("http_rps").and_then(Value::as_f64).unwrap_or(0.0);
             }
             if let Some(st) = raddy.get("stream") {
                 total_stream_bytes_in += st.get("bytes_in").and_then(Value::as_u64).unwrap_or(0);
@@ -951,6 +1190,9 @@ pub(crate) async fn dashboard(
             "stream_bytes_out": total_stream_bytes_out,
             "stream_bps_in": total_stream_bps_in,
             "stream_bps_out": total_stream_bps_out,
+            "http_bps_in": total_http_bps_in,
+            "http_bps_out": total_http_bps_out,
+            "http_rps": (total_http_rps * 100.0).round() / 100.0,
         },
         "expiring_certs": expiring_certs,
         "recent_audit": recent_audit,
@@ -984,7 +1226,7 @@ pub(crate) async fn list_nodes(
         .into_iter()
         .map(|node| {
             let drift = drift_ctx.evaluate_node(&node);
-            NodeView::from_parts(node, drift)
+            NodeView::from_parts(node, drift, &drift_ctx)
         })
         .collect();
     Ok(Json(out))
@@ -1013,7 +1255,7 @@ pub(crate) async fn get_node(
         FleetDriftContext::load(&state),
     )?;
     let drift = drift_ctx.evaluate_node(&node);
-    let view = NodeView::from_parts(node, drift);
+    let view = NodeView::from_parts(node, drift, &drift_ctx);
     let mut val = serde_json::to_value(&view).unwrap_or_default();
     if let Some(obj) = val.as_object_mut() {
         obj.insert(
@@ -1160,8 +1402,8 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.14";
-const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.6";
+const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.15";
+const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.7";
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
     let raddy_image = std::env::var("RADDY_IMAGE")
@@ -1323,8 +1565,8 @@ pub(crate) async fn create_node(
 
     let mut tx = state.db.begin().await?;
     let node: NodeRow = sqlx::query_as(
-        "INSERT INTO nodes (id, name, host, agent_port, region, tags, template_id, format, override_body, vars, cert_sha256, node_cert_enc)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+        "INSERT INTO nodes (id, name, host, agent_port, region, tags, group_id, template_id, format, override_body, vars, cert_sha256, node_cert_enc)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          RETURNING *",
     )
     .bind(id)
@@ -1333,6 +1575,7 @@ pub(crate) async fn create_node(
     .bind(req.agent_port)
     .bind(req.region.trim())
     .bind(&req.tags)
+    .bind(req.group_id)
     .bind(req.template_id)
     .bind(&req.format)
     .bind(&req.override_body)
@@ -1368,7 +1611,7 @@ pub(crate) async fn create_node(
     let systemd_snippet = build_systemd_snippet(node.agent_port, &node_cert, &node.format);
     let drift_ctx = FleetDriftContext::load(&state).await?;
     let drift = drift_ctx.evaluate_node(&node);
-    let view = NodeView::from_parts(node, drift);
+    let view = NodeView::from_parts(node, drift, &drift_ctx);
 
     Ok((
         StatusCode::CREATED,
@@ -1412,6 +1655,9 @@ pub(crate) async fn update_node(
     if let Some(enabled) = req.enabled {
         node.enabled = enabled;
     }
+    if let Some(group_id) = req.group_id {
+        node.group_id = group_id;
+    }
     if let Some(template_id) = req.template_id {
         node.template_id = template_id;
     }
@@ -1438,7 +1684,7 @@ pub(crate) async fn update_node(
     let updated: NodeRow = sqlx::query_as(
         "UPDATE nodes
          SET name = $2, host = $3, agent_port = $4, region = $5, tags = $6,
-             enabled = $7, template_id = $8, format = $9, override_body = $10, vars = $11,
+             enabled = $7, group_id = $8, template_id = $9, format = $10, override_body = $11, vars = $12,
              updated_at = NOW()
          WHERE id = $1
          RETURNING *",
@@ -1450,6 +1696,7 @@ pub(crate) async fn update_node(
     .bind(&node.region)
     .bind(&node.tags)
     .bind(node.enabled)
+    .bind(node.group_id)
     .bind(node.template_id)
     .bind(&node.format)
     .bind(&node.override_body)
@@ -1508,7 +1755,7 @@ pub(crate) async fn update_node(
 
     let drift_ctx = FleetDriftContext::load(&state).await?;
     let drift = drift_ctx.evaluate_node(&updated);
-    let view = NodeView::from_parts(updated, drift);
+    let view = NodeView::from_parts(updated, drift, &drift_ctx);
     let mut out = serde_json::to_value(&view).unwrap_or_default();
     if let Some(obj) = out.as_object_mut() {
         obj.insert("cert_reissued".to_owned(), json!(false));
@@ -1534,6 +1781,7 @@ pub(crate) async fn delete_node(
         state.agent_client().evict_pinned_cert(&sha);
     }
     state.remove_node_deploy_lock(id);
+    state.remove_node_poll_lock(id);
     record_audit(
         &state,
         &user.username,
@@ -1653,7 +1901,7 @@ pub(crate) async fn poll_node_now(
         FleetDriftContext::load(&state),
     )?;
     let drift = drift_ctx.evaluate_node(&refreshed);
-    Ok(Json(NodeView::from_parts(refreshed, drift)))
+    Ok(Json(NodeView::from_parts(refreshed, drift, &drift_ctx)))
 }
 
 #[derive(Deserialize)]
@@ -1790,18 +2038,38 @@ struct RenderedNodeConfig {
     rendered: String,
     sha256: String,
     unresolved: Vec<String>,
+    secret_values: Vec<String>,
     files: Vec<AgentManagedFile>,
 }
 
 async fn resolve_node_render(state: &AppState, node: &NodeRow) -> ApiResult<RenderedNodeConfig> {
-    let template: Option<TemplateRow> = if let Some(tid) = node.template_id {
-        sqlx::query_as("SELECT * FROM templates WHERE id = $1")
-            .bind(tid)
-            .fetch_optional(&state.db)
-            .await?
-    } else {
-        None
-    };
+    let (template, gvar_rows, group_row): (
+        Option<TemplateRow>,
+        Vec<GlobalVarRow>,
+        Option<NodeGroupRow>,
+    ) = tokio::try_join!(
+        async {
+            if let Some(tid) = node.template_id {
+                sqlx::query_as("SELECT * FROM templates WHERE id = $1")
+                    .bind(tid)
+                    .fetch_optional(&state.db)
+                    .await
+            } else {
+                Ok(None)
+            }
+        },
+        sqlx::query_as("SELECT * FROM global_vars").fetch_all(&state.db),
+        async {
+            if let Some(gid) = node.group_id {
+                sqlx::query_as("SELECT * FROM node_groups WHERE id = $1")
+                    .bind(gid)
+                    .fetch_optional(&state.db)
+                    .await
+            } else {
+                Ok(None)
+            }
+        },
+    )?;
 
     let (raw_body, format) = if let Some(override_body) = node
         .override_body
@@ -1818,15 +2086,26 @@ async fn resolve_node_render(state: &AppState, node: &NodeRow) -> ApiResult<Rend
         ));
     };
 
-    let rendered = render_config_for_format(
-        &format,
-        &raw_body,
-        &node.name,
-        &node.host,
-        &node.region,
+    let global_map = decrypt_global_var_map(&state.cipher, &gvar_rows);
+    let group_map = group_row
+        .as_ref()
+        .map(|g| decrypt_node_group_var_map(&state.cipher, g));
+    let group_name = group_row.as_ref().map(|g| g.name.as_str()).unwrap_or("");
+
+    let layered = resolve_layered_vars(
+        Some(&raw_body),
+        &global_map,
         template.as_ref().map(|t| &t.default_vars),
+        group_map.as_ref(),
         &node.vars,
+        NodeBuiltinVars {
+            name: &node.name,
+            host: &node.host,
+            region: &node.region,
+            group: group_name,
+        },
     );
+    let rendered = render_config_with_vars(&format, &raw_body, &layered.real_vars, false);
 
     let payload_files = load_node_payload_files(state, node.id).await?;
 
@@ -1835,6 +2114,7 @@ async fn resolve_node_render(state: &AppState, node: &NodeRow) -> ApiResult<Rend
         rendered: rendered.rendered,
         sha256: rendered.sha256,
         unresolved: rendered.unresolved,
+        secret_values: layered.secret_values,
         files: payload_files,
     })
 }
@@ -1849,9 +2129,10 @@ async fn render_node_config(
         .fetch_one(&state.db)
         .await?;
     let resolved = resolve_node_render(&state, &node).await?;
+    let safe_rendered = redact_secrets_in_text(&resolved.rendered, &resolved.secret_values);
     Ok(Json(json!({
         "format": resolved.format,
-        "rendered": resolved.rendered,
+        "rendered": safe_rendered,
         "sha256": resolved.sha256,
         "unresolved_vars": resolved.unresolved,
         "files": resolved.files.iter().map(|f| json!({
@@ -1859,6 +2140,44 @@ async fn render_node_config(
             "is_secret": f.is_secret,
             "bytes": f.content.len(),
         })).collect::<Vec<_>>(),
+    })))
+}
+
+pub(crate) async fn node_effective_vars(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let (node, drift_ctx): (NodeRow, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let tpl = node
+        .template_id
+        .and_then(|tid| drift_ctx.templates.get(&tid));
+    let active_body = node
+        .override_body
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| tpl.map(|t| t.body.as_str()));
+    let grp = node
+        .group_id
+        .and_then(|gid| drift_ctx.node_groups.get(&gid));
+    let layered = drift_ctx.resolve_vars_for_node(&node, tpl, active_body);
+
+    Ok(Json(json!({
+        "node_id": node.id,
+        "node_name": node.name,
+        "group_id": node.group_id,
+        "group_name": grp.map(|g| g.name.as_str()),
+        "group_color": grp.map(|g| g.color.as_str()),
+        "template_id": node.template_id,
+        "template_name": tpl.map(|t| t.name.as_str()),
+        "variables": layered.effective,
+        "template_placeholders": layered.template_placeholders,
+        "unresolved_vars": layered.unresolved_vars,
     })))
 }
 
@@ -1917,8 +2236,8 @@ pub(crate) async fn diff_node_config(
     }
 
     if baseline_source == "none" {
-        let last_rev: Option<(String, String)> = sqlx::query_as(
-            "SELECT rendered_content, sha256
+        let last_rev: Option<(Uuid, String, String)> = sqlx::query_as(
+            "SELECT id, rendered_content, sha256
              FROM config_revisions
              WHERE node_id = $1 AND status = 'applied'
              ORDER BY revision_num DESC
@@ -1927,14 +2246,22 @@ pub(crate) async fn diff_node_config(
         .bind(id)
         .fetch_optional(&state.db)
         .await?;
-        if let Some((rev_content, rev_sha)) = last_rev {
+        if let Some((rev_id, rev_content, rev_sha)) = last_rev {
             baseline_source = "last_revision";
-            current_content = rev_content;
+            current_content = decrypt_revision_content(&state.cipher, rev_id, &rev_content);
             current_sha256 = Some(rev_sha);
         }
     }
 
-    let diff = compute_line_diff(&current_content, &resolved.rendered);
+    let mut diff = compute_line_diff(&current_content, &resolved.rendered);
+    let mut secret_vals = drift_ctx.all_secret_values();
+    for s in &resolved.secret_values {
+        if !s.is_empty() && !secret_vals.contains(s) {
+            secret_vals.push(s.clone());
+        }
+    }
+    secret_vals.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    redact_secrets_in_diff(&mut diff, &secret_vals);
     let files_summary: Vec<Value> = resolved
         .files
         .iter()
@@ -2057,15 +2384,21 @@ pub(crate) async fn fetch_live_config(
     _user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
-    let node: NodeRow = sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
-        .bind(id)
-        .fetch_one(&state.db)
-        .await?;
-    let live = state
+    let (node, drift_ctx): (NodeRow, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE id = $1")
+            .bind(id)
+            .fetch_one(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let mut live = state
         .agent_client()
         .live_config(&node.host, node.agent_port, node.cert_sha256.as_deref())
         .await
         .map_err(|e| ApiError(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let secret_vals = drift_ctx.all_secret_values();
+    if !secret_vals.is_empty() {
+        live.content = redact_secrets_in_text(&live.content, &secret_vals);
+    }
     Ok(Json(serde_json::to_value(live).unwrap_or_default()))
 }
 
@@ -2129,6 +2462,17 @@ async fn execute_node_deploy(
     .await?;
 
     let rev_id = Uuid::new_v4();
+    let rev_aad = format!("config_revision:{rev_id}");
+    let stored_rendered = state
+        .cipher
+        .encrypt_with_aad(&rendered, rev_aad.as_bytes())
+        .map_err(|err| {
+            tracing::error!(rev_id = %rev_id, error = %err, "failed to encrypt config revision");
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal encryption error".into(),
+            )
+        })?;
     sqlx::query(
         "INSERT INTO config_revisions (id, node_id, revision_num, format, rendered_content, sha256, status, created_by)
          VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7)",
@@ -2137,7 +2481,7 @@ async fn execute_node_deploy(
     .bind(node.id)
     .bind(next_rev.0)
     .bind(&format)
-    .bind(&rendered)
+    .bind(&stored_rendered)
     .bind(&sha256)
     .bind(actor)
     .execute(&mut *tx)
@@ -2320,12 +2664,28 @@ pub(crate) async fn list_revisions(
     _user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Vec<RevisionRow>>> {
-    let rows: Vec<RevisionRow> = sqlx::query_as(
-        "SELECT * FROM config_revisions WHERE node_id = $1 ORDER BY revision_num DESC LIMIT 50",
-    )
-    .bind(id)
-    .fetch_all(&state.db)
-    .await?;
+    let (mut rows, drift_ctx): (Vec<RevisionRow>, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as(
+            "SELECT * FROM config_revisions WHERE node_id = $1 ORDER BY revision_num DESC LIMIT 50",
+        )
+        .bind(id)
+        .fetch_all(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let secret_vals = drift_ctx.all_secret_values();
+    for r in &mut rows {
+        let plain = decrypt_revision_content(&state.cipher, r.id, &r.rendered_content);
+        r.rendered_content = if secret_vals.is_empty() {
+            plain
+        } else {
+            redact_secrets_in_text(&plain, &secret_vals)
+        };
+        if let Some(ref err_out) = r.error_output
+            && !secret_vals.is_empty()
+        {
+            r.error_output = Some(redact_secrets_in_text(err_out, &secret_vals));
+        }
+    }
     Ok(Json(rows))
 }
 
@@ -2344,6 +2704,7 @@ pub(crate) async fn rollback_revision(
             .bind(node_id)
             .fetch_one(&state.db)
             .await?;
+    let plain_rendered = decrypt_revision_content(&state.cipher, rev.id, &rev.rendered_content);
     let payload_files = load_node_payload_files(&state, node_id).await?;
 
     let out = execute_node_deploy(
@@ -2351,7 +2712,7 @@ pub(crate) async fn rollback_revision(
         &node,
         &user.username,
         rev.format,
-        rev.rendered_content,
+        plain_rendered,
         rev.sha256,
         payload_files,
     )
@@ -2608,35 +2969,56 @@ pub(crate) async fn validate_template_local(
     _user: AuthUser,
     Json(req): Json<ValidateTemplateReq>,
 ) -> ApiResult<Json<Value>> {
+    let (gvar_rows, group_row): (Vec<GlobalVarRow>, Option<NodeGroupRow>) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM global_vars").fetch_all(&state.db),
+        async {
+            if let Some(gid) = req.group_id {
+                sqlx::query_as("SELECT * FROM node_groups WHERE id = $1")
+                    .bind(gid)
+                    .fetch_optional(&state.db)
+                    .await
+            } else {
+                Ok(None)
+            }
+        },
+    )?;
+
+    let global_map = decrypt_global_var_map(&state.cipher, &gvar_rows);
+    let group_map = group_row
+        .as_ref()
+        .map(|g| decrypt_node_group_var_map(&state.cipher, g));
+    let group_name = group_row.as_ref().map(|g| g.name.as_str()).unwrap_or("");
+    let layered = resolve_layered_vars(
+        Some(&req.body),
+        &global_map,
+        Some(&req.default_vars),
+        group_map.as_ref(),
+        &json!({}),
+        NodeBuiltinVars {
+            name: "preview-node",
+            host: "127.0.0.1",
+            region: "DE",
+            group: group_name,
+        },
+    );
+
     let is_json = req.format.eq_ignore_ascii_case("json");
-    let rendered = if is_json {
-        render_json_for_validation_preview(
-            &req.body,
-            "preview-node",
-            "127.0.0.1",
-            "DE",
-            Some(&req.default_vars),
-            &json!({}),
-        )
-    } else {
-        render_config_for_format(
-            "caddyfile",
-            &req.body,
-            "preview-node",
-            "127.0.0.1",
-            "DE",
-            Some(&req.default_vars),
-            &json!({}),
-        )
-    };
+    let rendered = render_config_with_vars(
+        if is_json { "json" } else { "caddyfile" },
+        &req.body,
+        &layered.real_vars,
+        is_json,
+    );
+    let secret_vals = layered.secret_values;
 
     if is_json && let Err(err) = serde_json::from_str::<Value>(&rendered.rendered) {
+        let safe_err = redact_secrets_in_text(&format!("invalid JSON: {err}"), &secret_vals);
         return Ok(Json(json!({
             "ok": false,
             "unresolved_vars": rendered.unresolved,
             "stdout": "",
-            "stderr": format!("invalid JSON: {err}"),
-            "error": format!("invalid JSON: {err}"),
+            "stderr": safe_err,
+            "error": safe_err,
         })));
     }
 
@@ -2785,8 +3167,8 @@ pub(crate) async fn validate_template_local(
                 .trim()
                 .to_owned()
         };
-        let stdout = clean(&output.stdout);
-        let stderr = clean(&output.stderr);
+        let stdout = redact_secrets_in_text(&clean(&output.stdout), &secret_vals);
+        let stderr = redact_secrets_in_text(&clean(&output.stderr), &secret_vals);
         let ok = output.status.success();
         let error = (!ok).then(|| {
             if !stderr.is_empty() {
@@ -4566,4 +4948,862 @@ async fn delete_api_token(
     .await;
 
     Ok(Json(json!({ "ok": true })))
+}
+
+// ---------------------------------------------------------------------------
+// Global Variables & Node Groups (4-Layer Variable Cascade)
+// ---------------------------------------------------------------------------
+
+pub(crate) fn validate_var_key(raw_key: &str) -> Result<String, ApiError> {
+    let key = raw_key.trim();
+    if key.is_empty() || key.len() > 128 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "variable key must be between 1 and 128 characters".into(),
+        ));
+    }
+    if !key
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "variable key may only contain [a-zA-Z0-9_.-]".into(),
+        ));
+    }
+    if key == "node" || key.starts_with("node.") {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("variable key '{key}' is reserved for built-in node.* variables"),
+        ));
+    }
+    Ok(key.to_owned())
+}
+
+fn is_secret_mask_string(val: &str) -> bool {
+    let t = val.trim();
+    t == SECRET_VAR_MASK || t == SECRET_MASK_PLACEHOLDER
+}
+
+fn mask_global_var_row(row: GlobalVarRow) -> GlobalVarView {
+    let value = if row.is_secret || SecretCipher::is_encrypted(&row.value_text) {
+        SECRET_VAR_MASK.to_owned()
+    } else {
+        row.value_text
+    };
+    GlobalVarView {
+        key: row.key,
+        value,
+        is_secret: row.is_secret,
+        description: row.description,
+        updated_at: row.updated_at,
+    }
+}
+
+pub(crate) async fn list_global_vars(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let rows: Vec<GlobalVarRow> = sqlx::query_as("SELECT * FROM global_vars ORDER BY key ASC")
+        .fetch_all(&state.db)
+        .await?;
+    let items: Vec<GlobalVarView> = rows.into_iter().map(mask_global_var_row).collect();
+    Ok(Json(json!({ "global_vars": items })))
+}
+
+pub(crate) async fn upsert_global_var(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(raw_key): Path<String>,
+    Json(req): Json<UpsertGlobalVarReq>,
+) -> ApiResult<Json<GlobalVarView>> {
+    let key = validate_var_key(&raw_key)?;
+    let existing: Option<GlobalVarRow> = sqlx::query_as("SELECT * FROM global_vars WHERE key = $1")
+        .bind(&key)
+        .fetch_optional(&state.db)
+        .await?;
+
+    let aad = format!("global_var:{key}");
+
+    let (stored_value, next_is_secret, next_desc, is_new) = match existing {
+        Some(cur) => {
+            let target_secret = req.is_secret.unwrap_or(cur.is_secret);
+            let target_desc = req
+                .description
+                .map(|d| d.trim().to_owned())
+                .unwrap_or(cur.description);
+
+            if let Some(ref candidate) = req.value
+                && is_secret_mask_string(candidate)
+            {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "refusing to overwrite variable with secret mask placeholder".into(),
+                ));
+            }
+
+            let old_secret_plain = if cur.is_secret {
+                state
+                    .cipher
+                    .decrypt_with_aad(&cur.value_text, aad.as_bytes())
+                    .ok()
+            } else {
+                None
+            };
+            let val_text = match (cur.is_secret, target_secret, req.value) {
+                (true, false, Some(replacement)) if !replacement.is_empty() => {
+                    if let Some(ref old_p) = old_secret_plain {
+                        archive_rotated_secret(&state, old_p).await;
+                    }
+                    replacement
+                }
+                (true, false, _) => {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "cannot disable secret protection on a global variable without providing a new non-empty value"
+                            .into(),
+                    ));
+                }
+                (true, true, Some(new_secret)) => {
+                    if new_secret.is_empty() {
+                        return Err(ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "secret global variable value cannot be empty".into(),
+                        ));
+                    }
+                    if let Some(ref old_p) = old_secret_plain
+                        && old_p != &new_secret
+                    {
+                        archive_rotated_secret(&state, old_p).await;
+                    }
+                    state
+                        .cipher
+                        .encrypt_with_aad(&new_secret, aad.as_bytes())
+                        .map_err(|err| {
+                            tracing::error!(key = %key, error = %err, "failed to encrypt global var");
+                            ApiError(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "internal encryption error".into(),
+                            )
+                        })?
+                }
+                (true, true, None) => cur.value_text,
+                (false, true, maybe_val) => {
+                    let plain = maybe_val.unwrap_or(cur.value_text);
+                    if plain.is_empty() {
+                        return Err(ApiError(
+                            StatusCode::BAD_REQUEST,
+                            "secret global variable value cannot be empty".into(),
+                        ));
+                    }
+                    state
+                        .cipher
+                        .encrypt_with_aad(&plain, aad.as_bytes())
+                        .map_err(|err| {
+                            tracing::error!(key = %key, error = %err, "failed to encrypt global var");
+                            ApiError(
+                                StatusCode::INTERNAL_SERVER_ERROR,
+                                "internal encryption error".into(),
+                            )
+                        })?
+                }
+                (false, false, Some(new_plain)) => new_plain,
+                (false, false, None) => cur.value_text,
+            };
+            (val_text, target_secret, target_desc, false)
+        }
+        None => {
+            let target_secret = req.is_secret.unwrap_or(false);
+            let target_desc = req.description.unwrap_or_default().trim().to_owned();
+            let raw_val = req.value.ok_or_else(|| {
+                ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "value is required when creating a new global variable".into(),
+                )
+            })?;
+            if is_secret_mask_string(&raw_val) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "refusing to save secret mask placeholder as variable value".into(),
+                ));
+            }
+            let val_text = if target_secret {
+                if raw_val.is_empty() {
+                    return Err(ApiError(
+                        StatusCode::BAD_REQUEST,
+                        "secret global variable value cannot be empty".into(),
+                    ));
+                }
+                state
+                    .cipher
+                    .encrypt_with_aad(&raw_val, aad.as_bytes())
+                    .map_err(|err| {
+                        tracing::error!(key = %key, error = %err, "failed to encrypt global var");
+                        ApiError(
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            "internal encryption error".into(),
+                        )
+                    })?
+            } else {
+                raw_val
+            };
+            (val_text, target_secret, target_desc, true)
+        }
+    };
+
+    let saved: GlobalVarRow = sqlx::query_as(
+        "INSERT INTO global_vars (key, value_text, is_secret, description, updated_at)
+         VALUES ($1, $2, $3, $4, NOW())
+         ON CONFLICT (key) DO UPDATE
+         SET value_text = EXCLUDED.value_text,
+             is_secret = EXCLUDED.is_secret,
+             description = EXCLUDED.description,
+             updated_at = NOW()
+         RETURNING *",
+    )
+    .bind(&key)
+    .bind(&stored_value)
+    .bind(next_is_secret)
+    .bind(&next_desc)
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        if is_new {
+            "global_var.create"
+        } else {
+            "global_var.update"
+        },
+        "global_var",
+        &key,
+        json!({ "is_secret": next_is_secret }),
+    )
+    .await;
+
+    Ok(Json(mask_global_var_row(saved)))
+}
+
+pub(crate) async fn delete_global_var(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(raw_key): Path<String>,
+) -> ApiResult<Json<Value>> {
+    let key = raw_key.trim();
+    let deleted: Option<GlobalVarRow> =
+        sqlx::query_as("DELETE FROM global_vars WHERE key = $1 RETURNING *")
+            .bind(key)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(deleted_row) = deleted else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "global variable not found".into(),
+        ));
+    };
+    if deleted_row.is_secret {
+        let aad = format!("global_var:{}", deleted_row.key);
+        if let Ok(old_plain) = state
+            .cipher
+            .decrypt_with_aad(&deleted_row.value_text, aad.as_bytes())
+        {
+            archive_rotated_secret(&state, &old_plain).await;
+        }
+    }
+    record_audit(
+        &state,
+        &user.username,
+        "global_var.delete",
+        "global_var",
+        key,
+        json!({}),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
+}
+
+fn validate_group_name(raw: &str) -> Result<String, ApiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 64 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "group name must be between 1 and 64 characters".into(),
+        ));
+    }
+    if !trimmed.chars().next().is_some_and(char::is_alphanumeric) {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "group name must start with a letter or digit".into(),
+        ));
+    }
+    if !trimmed
+        .chars()
+        .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | ' '))
+    {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "group name contains unsupported characters (use letters, digits, spaces, '-', '_', or '.')"
+                .into(),
+        ));
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn validate_group_color(raw: &str) -> Result<String, ApiError> {
+    let color = raw.trim().to_ascii_lowercase();
+    if VALID_GROUP_COLORS.contains(&color.as_str()) {
+        Ok(color)
+    } else {
+        Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "invalid group color {raw:?}; expected one of: {}",
+                VALID_GROUP_COLORS.join(", ")
+            ),
+        ))
+    }
+}
+
+fn validate_plain_vars_object(val: &Value) -> Result<serde_json::Map<String, Value>, ApiError> {
+    let Some(obj) = val.as_object() else {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "vars must be a JSON object".into(),
+        ));
+    };
+    let mut cleaned = serde_json::Map::with_capacity(obj.len());
+    for (raw_k, v) in obj {
+        let k = validate_var_key(raw_k)?;
+        let str_val = match v {
+            Value::String(s) => s.clone(),
+            Value::Number(n) => n.to_string(),
+            Value::Bool(b) => b.to_string(),
+            _ => {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("variable '{k}' must have a string, number, or boolean value"),
+                ));
+            }
+        };
+        if is_secret_mask_string(&str_val) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("refusing to save secret mask placeholder for variable '{k}'"),
+            ));
+        }
+        cleaned.insert(k, Value::String(str_val));
+    }
+    Ok(cleaned)
+}
+
+fn serialize_node_group(group: &NodeGroupRow, node_count: usize, drifted_count: usize) -> Value {
+    let mut secret_keys: Vec<String> = group
+        .secret_vars
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    secret_keys.sort();
+    json!({
+        "id": group.id,
+        "name": group.name,
+        "description": group.description,
+        "color": group.color,
+        "vars": group.vars,
+        "secret_var_keys": secret_keys,
+        "node_count": node_count,
+        "drifted_count": drifted_count,
+        "sort_order": group.sort_order,
+        "created_at": group.created_at,
+        "updated_at": group.updated_at,
+    })
+}
+
+pub(crate) async fn list_node_groups(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+) -> ApiResult<Json<Value>> {
+    let (groups, nodes, drift_ctx): (Vec<NodeGroupRow>, Vec<NodeRow>, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM node_groups ORDER BY sort_order ASC, name ASC")
+            .fetch_all(&state.db),
+        sqlx::query_as("SELECT * FROM nodes").fetch_all(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+
+    let mut counts: HashMap<Uuid, (usize, usize)> = HashMap::new();
+    for n in &nodes {
+        if let Some(gid) = n.group_id {
+            let entry = counts.entry(gid).or_insert((0, 0));
+            entry.0 += 1;
+            if drift_ctx.evaluate_node(n).drifted {
+                entry.1 += 1;
+            }
+        }
+    }
+
+    let items: Vec<Value> = groups
+        .iter()
+        .map(|g| {
+            let (nc, dc) = counts.get(&g.id).copied().unwrap_or((0, 0));
+            serialize_node_group(g, nc, dc)
+        })
+        .collect();
+
+    Ok(Json(json!({ "groups": items })))
+}
+
+pub(crate) async fn create_node_group(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<CreateNodeGroupReq>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    let name = validate_group_name(&req.name)?;
+    let color = validate_group_color(&req.color)?;
+    let plain_vars = validate_plain_vars_object(&req.vars)?;
+    let Some(raw_secrets) = req.secret_vars.as_object() else {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "secret_vars must be a JSON object".into(),
+        ));
+    };
+
+    let id = Uuid::new_v4();
+    let mut enc_secrets = serde_json::Map::with_capacity(raw_secrets.len());
+    for (raw_k, raw_v) in raw_secrets {
+        let k = validate_var_key(raw_k)?;
+        if plain_vars.contains_key(&k) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("variable '{k}' cannot be present in both vars and secret_vars"),
+            ));
+        }
+        let Some(plain_str) = raw_v.as_str() else {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("secret variable '{k}' must be a string"),
+            ));
+        };
+        if plain_str.is_empty() || is_secret_mask_string(plain_str) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("secret variable '{k}' must have a non-empty value"),
+            ));
+        }
+        let aad = format!("node_group:{id}:{k}");
+        let ciphertext = state
+            .cipher
+            .encrypt_with_aad(plain_str, aad.as_bytes())
+            .map_err(|err| {
+                tracing::error!(group_id = %id, key = %k, error = %err, "failed to encrypt group secret var");
+                ApiError(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "internal encryption error".into(),
+                )
+            })?;
+        enc_secrets.insert(k, Value::String(ciphertext));
+    }
+
+    let row: NodeGroupRow = sqlx::query_as(
+        "INSERT INTO node_groups (id, name, description, color, vars, secret_vars, sort_order)
+         VALUES (
+             $1, $2, $3, $4, $5, $6,
+             COALESCE((SELECT MAX(sort_order) + 1 FROM node_groups), 0)
+         )
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&name)
+    .bind(req.description.trim())
+    .bind(&color)
+    .bind(Value::Object(plain_vars))
+    .bind(Value::Object(enc_secrets))
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "node_group.create",
+        "node_group",
+        &id.to_string(),
+        json!({ "name": row.name, "color": row.color }),
+    )
+    .await;
+
+    Ok((StatusCode::CREATED, Json(serialize_node_group(&row, 0, 0))))
+}
+
+pub(crate) async fn update_node_group(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<UpdateNodeGroupReq>,
+) -> ApiResult<Json<Value>> {
+    let existing: NodeGroupRow = sqlx::query_as("SELECT * FROM node_groups WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+
+    let next_name = match req.name {
+        Some(ref n) => validate_group_name(n)?,
+        None => existing.name.clone(),
+    };
+    let next_desc = req
+        .description
+        .map(|d| d.trim().to_owned())
+        .unwrap_or_else(|| existing.description.clone());
+    let next_color = match req.color {
+        Some(ref c) => validate_group_color(c)?,
+        None => existing.color.clone(),
+    };
+
+    let existing_secrets = existing
+        .secret_vars
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+    let mut existing_plain_secrets: HashMap<String, String> = HashMap::new();
+    for (k, v) in &existing_secrets {
+        if let Some(enc) = v.as_str() {
+            let aad = format!("node_group:{id}:{k}");
+            if let Ok(plain) = state.cipher.decrypt_with_aad(enc, aad.as_bytes()) {
+                existing_plain_secrets.insert(k.clone(), plain);
+            }
+        }
+    }
+    let mut rotated_plains: Vec<String> = Vec::new();
+    let mut next_secrets = existing_secrets.clone();
+
+    if let Some(del_keys) = req.delete_secret_keys {
+        for dk in del_keys {
+            let trimmed = dk.trim();
+            if next_secrets.remove(trimmed).is_some()
+                && let Some(old_p) = existing_plain_secrets.get(trimmed)
+            {
+                rotated_plains.push(old_p.clone());
+            }
+        }
+    }
+
+    let next_plain_vars = match req.vars {
+        Some(ref raw_vars) => {
+            let Some(obj) = raw_vars.as_object() else {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    "vars must be a JSON object".into(),
+                ));
+            };
+            for (raw_k, raw_v) in obj {
+                let k = validate_var_key(raw_k)?;
+                if existing_secrets.contains_key(&k) {
+                    let s = raw_v.as_str().unwrap_or("");
+                    if s.is_empty() || is_secret_mask_string(s) {
+                        return Err(ApiError(
+                            StatusCode::BAD_REQUEST,
+                            format!(
+                                "cannot downgrade secret group variable '{k}' to non-secret without providing a new non-empty value"
+                            ),
+                        ));
+                    }
+                    next_secrets.remove(&k);
+                    if let Some(old_p) = existing_plain_secrets.get(&k) {
+                        rotated_plains.push(old_p.clone());
+                    }
+                }
+            }
+            validate_plain_vars_object(raw_vars)?
+        }
+        None => existing.vars.as_object().cloned().unwrap_or_default(),
+    };
+
+    if let Some(raw_sec_val) = req.secret_vars {
+        let Some(sec_obj) = raw_sec_val.as_object() else {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                "secret_vars must be a JSON object".into(),
+            ));
+        };
+        for (raw_k, v) in sec_obj {
+            let k = validate_var_key(raw_k)?;
+            if v.is_null() {
+                if next_secrets.remove(&k).is_some()
+                    && let Some(old_p) = existing_plain_secrets.get(&k)
+                {
+                    rotated_plains.push(old_p.clone());
+                }
+                continue;
+            }
+            if next_plain_vars.contains_key(&k) {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("variable '{k}' cannot be present in both vars and secret_vars"),
+                ));
+            }
+            let Some(plain_str) = v.as_str() else {
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("secret variable '{k}' must be a string or null"),
+                ));
+            };
+            if plain_str.is_empty() || is_secret_mask_string(plain_str) {
+                if existing_secrets.contains_key(&k) {
+                    continue;
+                }
+                return Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!("new secret variable '{k}' must have a non-empty value"),
+                ));
+            }
+            if let Some(old_p) = existing_plain_secrets.get(&k)
+                && old_p != plain_str
+            {
+                rotated_plains.push(old_p.clone());
+            }
+            let aad = format!("node_group:{id}:{k}");
+            let ciphertext = state
+                .cipher
+                .encrypt_with_aad(plain_str, aad.as_bytes())
+                .map_err(|err| {
+                    tracing::error!(group_id = %id, key = %k, error = %err, "failed to encrypt group secret var");
+                    ApiError(
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "internal encryption error".into(),
+                    )
+                })?;
+            next_secrets.insert(k, Value::String(ciphertext));
+        }
+    }
+
+    for k in next_plain_vars.keys() {
+        if next_secrets.contains_key(k) {
+            return Err(ApiError(
+                StatusCode::BAD_REQUEST,
+                format!("variable '{k}' cannot be present in both vars and secret_vars"),
+            ));
+        }
+    }
+
+    for old_p in rotated_plains {
+        archive_rotated_secret(&state, &old_p).await;
+    }
+
+    let updated: NodeGroupRow = sqlx::query_as(
+        "UPDATE node_groups
+         SET name = $2, description = $3, color = $4, vars = $5, secret_vars = $6, updated_at = NOW()
+         WHERE id = $1
+         RETURNING *",
+    )
+    .bind(id)
+    .bind(&next_name)
+    .bind(&next_desc)
+    .bind(&next_color)
+    .bind(Value::Object(next_plain_vars))
+    .bind(Value::Object(next_secrets))
+    .fetch_one(&state.db)
+    .await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "node_group.update",
+        "node_group",
+        &id.to_string(),
+        json!({ "name": updated.name, "color": updated.color }),
+    )
+    .await;
+
+    let (nodes, drift_ctx): (Vec<NodeRow>, FleetDriftContext) = tokio::try_join!(
+        sqlx::query_as("SELECT * FROM nodes WHERE group_id = $1")
+            .bind(id)
+            .fetch_all(&state.db),
+        FleetDriftContext::load(&state),
+    )?;
+    let drifted_count = nodes
+        .iter()
+        .filter(|n| drift_ctx.evaluate_node(n).drifted)
+        .count();
+
+    Ok(Json(serialize_node_group(
+        &updated,
+        nodes.len(),
+        drifted_count,
+    )))
+}
+
+pub(crate) async fn delete_node_group(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let deleted: Option<NodeGroupRow> =
+        sqlx::query_as("DELETE FROM node_groups WHERE id = $1 RETURNING *")
+            .bind(id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some(deleted_group) = deleted else {
+        return Err(ApiError(
+            StatusCode::NOT_FOUND,
+            "node group not found".into(),
+        ));
+    };
+    if let Some(sec_obj) = deleted_group.secret_vars.as_object() {
+        for (k, v) in sec_obj {
+            if let Some(enc) = v.as_str() {
+                let aad = format!("node_group:{id}:{k}");
+                if let Ok(old_p) = state.cipher.decrypt_with_aad(enc, aad.as_bytes()) {
+                    archive_rotated_secret(&state, &old_p).await;
+                }
+            }
+        }
+    }
+    let name = deleted_group.name;
+
+    record_audit(
+        &state,
+        &user.username,
+        "node_group.delete",
+        "node_group",
+        &id.to_string(),
+        json!({ "name": name }),
+    )
+    .await;
+
+    Ok(Json(json!({ "ok": true })))
+}
+
+pub(crate) async fn deploy_node_group(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Value>> {
+    let group: NodeGroupRow = sqlx::query_as("SELECT * FROM node_groups WHERE id = $1")
+        .bind(id)
+        .fetch_one(&state.db)
+        .await?;
+    let nodes: Vec<NodeRow> = sqlx::query_as(
+        "SELECT * FROM nodes WHERE group_id = $1 AND enabled = TRUE ORDER BY name ASC",
+    )
+    .bind(id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut deployed = 0usize;
+    let mut failed = 0usize;
+    let mut results = Vec::with_capacity(nodes.len());
+
+    for node in &nodes {
+        let (ok, outcome) = match resolve_node_render(&state, node).await {
+            Ok(resolved) if resolved.unresolved.is_empty() => {
+                match execute_node_deploy(
+                    &state,
+                    node,
+                    &user.username,
+                    resolved.format,
+                    resolved.rendered,
+                    resolved.sha256,
+                    resolved.files,
+                )
+                .await
+                {
+                    Ok(v) => {
+                        let deploy_ok = v.get("ok").and_then(Value::as_bool).unwrap_or(false);
+                        (deploy_ok, v)
+                    }
+                    Err(e) => (false, json!({ "ok": false, "error": e.1 })),
+                }
+            }
+            Ok(resolved) => (
+                false,
+                json!({
+                    "ok": false,
+                    "error": format!("unresolved vars: {}", resolved.unresolved.join(", "))
+                }),
+            ),
+            Err(e) => (false, json!({ "ok": false, "error": e.1 })),
+        };
+        if ok {
+            deployed += 1;
+        } else {
+            failed += 1;
+        }
+        results.push(json!({
+            "node_id": node.id,
+            "node_name": node.name,
+            "ok": ok,
+            "outcome": outcome,
+        }));
+    }
+
+    record_audit(
+        &state,
+        &user.username,
+        "node_group.deploy",
+        "node_group",
+        &id.to_string(),
+        json!({
+            "name": group.name,
+            "total": nodes.len(),
+            "deployed": deployed,
+            "failed": failed,
+        }),
+    )
+    .await;
+
+    Ok(Json(json!({
+        "ok": failed == 0,
+        "group_id": group.id,
+        "group_name": group.name,
+        "total": nodes.len(),
+        "deployed": deployed,
+        "failed": failed,
+        "results": results,
+    })))
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8: Fleet, Node, Group, Per-Site & Layer-4 Statistics Endpoints
+// ---------------------------------------------------------------------------
+
+pub(crate) async fn stats_overview(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Query(query): Query<crate::stats::StatsQuery>,
+) -> ApiResult<Json<Value>> {
+    let full = crate::stats::compute_analytics(&state, &query)
+        .await
+        .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
+    Ok(Json(full))
+}
+
+pub(crate) async fn stats_nodes(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Query(query): Query<crate::stats::StatsQuery>,
+) -> ApiResult<Json<Value>> {
+    let full = crate::stats::compute_analytics(&state, &query)
+        .await
+        .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
+    Ok(Json(crate::stats::project_stats_section(full, "nodes")))
+}
+
+pub(crate) async fn stats_sites(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Query(query): Query<crate::stats::StatsQuery>,
+) -> ApiResult<Json<Value>> {
+    let full = crate::stats::compute_analytics(&state, &query)
+        .await
+        .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
+    Ok(Json(crate::stats::project_stats_section(full, "sites")))
+}
+
+pub(crate) async fn stats_streams(
+    State(state): State<Arc<AppState>>,
+    _user: AuthUser,
+    Query(query): Query<crate::stats::StatsQuery>,
+) -> ApiResult<Json<Value>> {
+    let full = crate::stats::compute_analytics(&state, &query)
+        .await
+        .map_err(|msg| ApiError(StatusCode::BAD_REQUEST, msg))?;
+    Ok(Json(crate::stats::project_stats_section(full, "streams")))
 }

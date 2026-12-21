@@ -41,6 +41,7 @@ pub struct NodeRow {
     pub region: String,
     pub tags: Vec<String>,
     pub enabled: bool,
+    pub group_id: Option<Uuid>,
     pub template_id: Option<Uuid>,
     pub format: String,
     pub override_body: Option<String>,
@@ -135,6 +136,7 @@ pub struct CreateNodeReq {
     pub region: String,
     #[serde(default)]
     pub tags: Vec<String>,
+    pub group_id: Option<Uuid>,
     pub template_id: Option<Uuid>,
     #[serde(default = "default_format")]
     pub format: String,
@@ -153,6 +155,8 @@ pub struct UpdateNodeReq {
     pub region: Option<String>,
     pub tags: Option<Vec<String>>,
     pub enabled: Option<bool>,
+    #[serde(default, deserialize_with = "deserialize_double_option")]
+    pub group_id: Option<Option<Uuid>>,
     #[serde(default, deserialize_with = "deserialize_double_option")]
     pub template_id: Option<Option<Uuid>>,
     pub format: Option<String>,
@@ -187,6 +191,7 @@ pub struct ValidateTemplateReq {
     pub body: String,
     #[serde(default = "default_empty_obj")]
     pub default_vars: Value,
+    pub group_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -402,4 +407,69 @@ fn default_empty_obj() -> Value {
 
 fn default_token_scope() -> String {
     "read".to_owned()
+}
+
+fn default_group_color() -> String {
+    "indigo".to_owned()
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct GlobalVarRow {
+    pub key: String,
+    pub value_text: String,
+    pub is_secret: bool,
+    pub description: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GlobalVarView {
+    pub key: String,
+    pub value: String,
+    pub is_secret: bool,
+    pub description: String,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpsertGlobalVarReq {
+    pub value: Option<String>,
+    pub is_secret: Option<bool>,
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, FromRow)]
+pub struct NodeGroupRow {
+    pub id: Uuid,
+    pub name: String,
+    pub description: String,
+    pub color: String,
+    pub vars: Value,
+    pub secret_vars: Value,
+    pub sort_order: i32,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct CreateNodeGroupReq {
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default = "default_group_color")]
+    pub color: String,
+    #[serde(default = "default_empty_obj")]
+    pub vars: Value,
+    #[serde(default = "default_empty_obj")]
+    pub secret_vars: Value,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateNodeGroupReq {
+    pub name: Option<String>,
+    pub description: Option<String>,
+    pub color: Option<String>,
+    pub vars: Option<Value>,
+    pub secret_vars: Option<Value>,
+    pub delete_secret_keys: Option<Vec<String>>,
 }

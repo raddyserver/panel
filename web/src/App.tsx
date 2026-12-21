@@ -8,12 +8,16 @@ import {
   type AuthStatus,
   type CertificateRow,
   type DashboardData,
+  type GlobalVarRow,
   type ManagedFileRow,
+  type NodeGroupRow,
   type NodeRow,
   type TemplateRow,
 } from './api';
 import { CommandPalette } from './components/CommandPalette';
 import { ApiMcpModal } from './components/modals/ApiMcpModal';
+import { GlobalVarsModal } from './components/modals/GlobalVarsModal';
+import { NodeGroupsModal } from './components/modals/NodeGroupsModal';
 import { TopNav, type NavRoute } from './components/TopNav';
 import { ConfirmDialog, btnPrimaryCls, type ConfirmOptions } from './components/ui';
 import { useI18n } from './i18n';
@@ -23,6 +27,7 @@ import { FilesPage } from './pages/FilesPage';
 import { HomePage } from './pages/HomePage';
 import { NodesPage } from './pages/NodesPage';
 import { ProfilesPage } from './pages/ProfilesPage';
+import { StatisticsPage } from './pages/StatisticsPage';
 
 function parseRouteSegments(raw: string): { route: NavRoute; profileId: string | null } | null {
   const cleaned = raw.replace(/^#?\/+/, '').replace(/\/+$/, '');
@@ -30,6 +35,7 @@ function parseRouteSegments(raw: string): { route: NavRoute; profileId: string |
   const [seg, id] = cleaned.split('/');
   if (seg === 'home') return { route: 'home', profileId: null };
   if (seg === 'nodes') return { route: 'nodes', profileId: null };
+  if (seg === 'stats') return { route: 'stats', profileId: null };
   if (seg === 'profiles') return { route: 'profiles', profileId: id || null };
   if (seg === 'files') return { route: 'files', profileId: null };
   if (seg === 'certs') return { route: 'certs', profileId: null };
@@ -46,6 +52,7 @@ function parseHash(): { route: NavRoute; profileId: string | null } {
 
 function buildHash(route: NavRoute, profileId: string | null): string {
   if (route === 'home') return '#/home';
+  if (route === 'stats') return '#/stats';
   if (route === 'profiles') return profileId ? `#/profiles/${profileId}` : '#/profiles';
   if (route === 'files') return '#/files';
   if (route === 'certs') return '#/certs';
@@ -61,11 +68,16 @@ export default function App() {
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(initial.profileId);
 
   const [pendingOpenNodeId, setPendingOpenNodeId] = useState<string | null>(null);
+  const [pendingStatsNodeId, setPendingStatsNodeId] = useState<string | null>(null);
   const [pendingCreateNode, setPendingCreateNode] = useState(false);
   const [pendingOpenFileId, setPendingOpenFileId] = useState<string | null>(null);
   const [pendingOpenCertId, setPendingOpenCertId] = useState<string | null>(null);
+  const [pendingOpenGroupId, setPendingOpenGroupId] = useState<string | null>(null);
+  const [pendingOpenGlobalVarKey, setPendingOpenGlobalVarKey] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [apiMcpOpen, setApiMcpOpen] = useState(false);
+  const [globalVarsOpen, setGlobalVarsOpen] = useState(false);
+  const [nodeGroupsOpen, setNodeGroupsOpen] = useState(false);
   const [confirmOpts, setConfirmOpts] = useState<ConfirmOptions | null>(null);
 
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
@@ -74,6 +86,8 @@ export default function App() {
   const [files, setFiles] = useState<ManagedFileRow[]>([]);
   const [certificates, setCertificates] = useState<CertificateRow[]>([]);
   const [acmeProviders, setAcmeProviders] = useState<AcmeProviderRow[]>([]);
+  const [globalVars, setGlobalVars] = useState<GlobalVarRow[]>([]);
+  const [nodeGroups, setNodeGroups] = useState<NodeGroupRow[]>([]);
   const hasIssuingCertRef = useRef(false);
   useEffect(() => {
     hasIssuingCertRef.current = certificates.some((c) => c.status === 'issuing');
@@ -84,6 +98,16 @@ export default function App() {
 
   const notify = useCallback((kind: 'ok' | 'err', text: string) => {
     setToast({ kind, text });
+  }, []);
+
+  const openNodeGroupsModal = useCallback((groupId?: string | null) => {
+    setPendingOpenGroupId(groupId ?? null);
+    setNodeGroupsOpen(true);
+  }, []);
+
+  const openGlobalVarsModal = useCallback((varKey?: string | null) => {
+    setPendingOpenGlobalVarKey(varKey ?? null);
+    setGlobalVarsOpen(true);
   }, []);
 
   const navigate = useCallback((nextRoute: NavRoute, nextProfileId: string | null = null) => {
@@ -137,19 +161,23 @@ export default function App() {
   const handleSessionExpired = useCallback(() => {
     setPaletteOpen(false);
     setApiMcpOpen(false);
+    setGlobalVarsOpen(false);
+    setNodeGroupsOpen(false);
     setConfirmOpts(null);
     setAuth((prev) => (prev ? { ...prev, authenticated: false } : prev));
   }, []);
 
   const refreshAll = useCallback(async () => {
     try {
-      const [d, n, t, f, c, p] = await Promise.all([
+      const [d, n, t, f, c, p, gv, ng] = await Promise.all([
         api.dashboard(),
         api.listNodes(),
         api.listTemplates(),
         api.listFiles(),
         api.listCertificates(),
         api.listAcmeProviders(),
+        api.listGlobalVars(),
+        api.listNodeGroups(),
       ]);
       setDashboard(d);
       setNodes(n);
@@ -157,6 +185,8 @@ export default function App() {
       setFiles(f);
       setCertificates(c);
       setAcmeProviders(p);
+      setGlobalVars(gv);
+      setNodeGroups(ng);
       setLiveTick((v) => v + 1);
     } catch (e) {
       if (isUnauthorizedError(e)) {
@@ -171,13 +201,15 @@ export default function App() {
     if (liveInFlightRef.current || document.hidden) return;
     liveInFlightRef.current = true;
     try {
-      const [d, n, c] = await Promise.all([
+      const [d, n, ng, c] = await Promise.all([
         api.dashboard(),
         api.listNodes(),
+        api.listNodeGroups(),
         hasIssuingCertRef.current ? api.listCertificates() : Promise.resolve(null),
       ]);
       setDashboard(d);
       setNodes(n);
+      setNodeGroups(ng);
       if (c) setCertificates(c);
       setLiveTick((v) => v + 1);
     } catch (e) {
@@ -265,6 +297,14 @@ export default function App() {
     [navigate],
   );
 
+  const openNodeStats = useCallback(
+    (nodeId: string) => {
+      setPendingStatsNodeId(nodeId);
+      navigate('stats');
+    },
+    [navigate],
+  );
+
   const openAddNode = useCallback(() => {
     navigate('nodes');
     setPendingCreateNode(true);
@@ -337,7 +377,11 @@ export default function App() {
         version={auth.panel_version}
         username={auth.username ?? 'admin'}
         apiMcpOpen={apiMcpOpen}
+        globalVarsOpen={globalVarsOpen}
+        nodeGroupsOpen={nodeGroupsOpen}
         onOpenSearch={() => setPaletteOpen(true)}
+        onOpenGlobalVars={() => openGlobalVarsModal(null)}
+        onOpenNodeGroups={() => openNodeGroupsModal(null)}
         onOpenApiMcp={() => setApiMcpOpen(true)}
         onLogout={async () => {
           if (IS_DEMO_MODE) {
@@ -383,15 +427,29 @@ export default function App() {
             templates={templates}
             files={files}
             certificates={certificates}
+            globalVars={globalVars}
+            nodeGroups={nodeGroups}
             liveTick={liveTick}
             externalOpenNodeId={pendingOpenNodeId}
             externalOpenCreate={pendingCreateNode}
             onClearExternalNode={() => setPendingOpenNodeId(null)}
             onClearExternalCreate={() => setPendingCreateNode(false)}
             onOpenProfileEditor={(pid) => navigate('profiles', pid)}
+            onOpenNodeGroups={() => openNodeGroupsModal(null)}
+            onOpenStats={openNodeStats}
             onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}
+          />
+        )}
+
+        {route === 'stats' && (
+          <StatisticsPage
+            nodes={nodes}
+            nodeGroups={nodeGroups}
+            externalNodeId={pendingStatsNodeId}
+            onClearExternalNodeId={() => setPendingStatsNodeId(null)}
+            onOpenNode={openNodeById}
           />
         )}
 
@@ -400,6 +458,8 @@ export default function App() {
             templates={templates}
             nodes={nodes}
             files={files}
+            globalVars={globalVars}
+            nodeGroups={nodeGroups}
             selectedProfileId={selectedProfileId}
             onSelectProfile={(id) => navigate('profiles', id)}
             onReorderProfiles={reorderTemplates}
@@ -440,6 +500,8 @@ export default function App() {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         nodes={nodes}
+        nodeGroups={nodeGroups}
+        globalVars={globalVars}
         templates={templates}
         files={files}
         certificates={certificates}
@@ -448,7 +510,31 @@ export default function App() {
         onOpenProfile={(pid) => navigate('profiles', pid)}
         onOpenFile={openFileById}
         onOpenCert={openCertById}
+        onOpenGlobalVars={(varKey) => openGlobalVarsModal(varKey ?? null)}
+        onOpenNodeGroups={(groupId) => openNodeGroupsModal(groupId ?? null)}
         onOpenApiMcp={() => setApiMcpOpen(true)}
+      />
+
+      <GlobalVarsModal
+        open={globalVarsOpen}
+        onClose={() => setGlobalVarsOpen(false)}
+        globalVars={globalVars}
+        initialVarKey={pendingOpenGlobalVarKey}
+        onClearInitialVar={() => setPendingOpenGlobalVarKey(null)}
+        onChanged={() => refreshAll()}
+        onConfirm={setConfirmOpts}
+        notify={notify}
+      />
+
+      <NodeGroupsModal
+        open={nodeGroupsOpen}
+        onClose={() => setNodeGroupsOpen(false)}
+        groups={nodeGroups}
+        initialGroupId={pendingOpenGroupId}
+        onClearInitialGroup={() => setPendingOpenGroupId(null)}
+        onChanged={() => refreshAll()}
+        onConfirm={setConfirmOpts}
+        notify={notify}
       />
 
       <ApiMcpModal

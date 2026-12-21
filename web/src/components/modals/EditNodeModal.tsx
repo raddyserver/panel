@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   Check,
   ChevronDown,
   Copy,
@@ -8,6 +9,7 @@ import {
   GitCompare,
   History,
   KeyRound,
+  Layers,
   Loader2,
   Play,
   Plus,
@@ -28,13 +30,17 @@ import {
   formatSpeed,
   type CertificateRow,
   type DeployResult,
+  type GlobalVarRow,
   type ManagedFileRow,
   type NodeDiffResponse,
+  type NodeGroupRow,
   type NodeRow,
   type NodeSetupResponse,
   type RevisionRow,
   type TemplateRow,
 } from '../../api';
+import { SECRET_VAR_MASK, computeClientEffectiveVars } from '../../cascade';
+import { EffectiveVarsInspector, NodeGroupBadge, NodeGroupDropdown } from '../CascadeUi';
 import { CodeEditor } from '../CodeEditor';
 import { useI18n } from '../../i18n';
 import { computeSimpleLineDiff, renderTemplateForFormat } from '../../templateFormat';
@@ -78,8 +84,11 @@ export function EditNodeModal({
   templates,
   files,
   certificates,
+  globalVars,
+  nodeGroups,
   onClose,
   onOpenProfileEditor,
+  onOpenStats,
   onRefresh,
   onConfirm,
   notify,
@@ -89,8 +98,11 @@ export function EditNodeModal({
   templates: TemplateRow[];
   files: ManagedFileRow[];
   certificates: CertificateRow[];
+  globalVars: GlobalVarRow[];
+  nodeGroups: NodeGroupRow[];
   onClose: () => void;
   onOpenProfileEditor: (profileId: string) => void;
+  onOpenStats?: (nodeId: string) => void;
   onRefresh: () => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
@@ -108,6 +120,7 @@ export function EditNodeModal({
   const [host, setHost] = useState('');
   const [portInput, setPortInput] = useState('8481');
   const [region, setRegion] = useState('');
+  const [groupId, setGroupId] = useState('');
   const [templateId, setTemplateId] = useState('');
   const [customFormat, setCustomFormat] = useState<'caddyfile' | 'json'>('caddyfile');
   const [overrideBody, setOverrideBody] = useState('');
@@ -171,6 +184,7 @@ export function EditNodeModal({
     h: string,
     p: string,
     r: string,
+    gId: string,
     tId: string,
     fmt: 'caddyfile' | 'json',
     ov: string,
@@ -183,6 +197,7 @@ export function EditNodeModal({
       h: h.trim(),
       p: p.trim(),
       r: r.trim(),
+      g: gId,
       t: tId,
       fmt: tId ? '' : fmt,
       ov: tId ? '' : ov.trim(),
@@ -201,6 +216,7 @@ export function EditNodeModal({
         host,
         portInput,
         region,
+        groupId,
         templateId,
         customFormat,
         overrideBody,
@@ -213,6 +229,7 @@ export function EditNodeModal({
       host,
       portInput,
       region,
+      groupId,
       templateId,
       customFormat,
       overrideBody,
@@ -235,6 +252,7 @@ export function EditNodeModal({
     const cids = src.cert_ids ?? [];
     const hasCustomOverride = Boolean(src.override_body?.trim());
     const effectiveTemplateId = hasCustomOverride ? '' : (src.template_id ?? '');
+    const effectiveGroupId = src.group_id ?? '';
     const portStr = String(src.agent_port);
     filesTouchedRef.current = false;
     certsTouchedRef.current = false;
@@ -242,6 +260,7 @@ export function EditNodeModal({
     setHost(src.host);
     setPortInput(portStr);
     setRegion(src.region ?? '');
+    setGroupId(effectiveGroupId);
     setTemplateId(effectiveTemplateId);
     setCustomFormat(src.format);
     setOverrideBody(src.override_body ?? '');
@@ -254,6 +273,7 @@ export function EditNodeModal({
         src.host,
         portStr,
         src.region ?? '',
+        effectiveGroupId,
         effectiveTemplateId,
         src.format,
         src.override_body ?? '',
@@ -421,6 +441,10 @@ export function EditNodeModal({
     parsedPort <= 65535;
 
   const activeProfile = templates.find((tpl) => tpl.id === templateId);
+  const selectedGroup = useMemo(
+    () => nodeGroups.find((g) => g.id === groupId) ?? null,
+    [nodeGroups, groupId],
+  );
 
   const buildPayload = useCallback(() => {
     const vars: Record<string, string> = {};
@@ -432,6 +456,7 @@ export function EditNodeModal({
       host: host.trim(),
       agent_port: parsedPort,
       region: region.trim(),
+      group_id: groupId || null,
       template_id: templateId || null,
       format: activeProfile ? activeProfile.format : customFormat,
       override_body: templateId ? null : overrideBody.trim() ? overrideBody : null,
@@ -444,6 +469,7 @@ export function EditNodeModal({
     host,
     parsedPort,
     region,
+    groupId,
     templateId,
     activeProfile,
     customFormat,
@@ -685,21 +711,52 @@ export function EditNodeModal({
     (r?.active_connections?.stream ?? 0) +
     (r?.active_connections?.websocket ?? 0);
   const streams = r?.pool?.active_streams || conns;
-  const livePreview = useMemo(
+  const effectivePreview = useMemo(
     () =>
-      activeProfile
-        ? renderTemplateForFormat(
-            activeProfile.format,
-            activeProfile.body,
-            name,
-            host,
-            region,
-            activeProfile.default_vars,
-            varsList,
-          )
-        : null,
-    [activeProfile, name, host, region, varsList],
+      computeClientEffectiveVars({
+        templateBody: activeProfile ? activeProfile.body : overrideBody,
+        globalVars,
+        profileDefaults: activeProfile?.default_vars ?? null,
+        group: selectedGroup,
+        nodeVarsList: varsList,
+        nodeName: name,
+        nodeHost: host,
+        nodeRegion: region,
+      }),
+    [activeProfile, overrideBody, globalVars, selectedGroup, varsList, name, host, region],
   );
+
+  const livePreview = useMemo(() => {
+    if (!activeProfile) return null;
+    const globalMap = new Map<string, string>();
+    for (const gv of globalVars) {
+      globalMap.set(gv.key, gv.is_secret ? SECRET_VAR_MASK : gv.value);
+    }
+    const groupMap = new Map<string, string>();
+    if (selectedGroup) {
+      for (const [k, v] of Object.entries(selectedGroup.vars ?? {})) {
+        groupMap.set(k, typeof v === 'string' ? v : String(v));
+      }
+      for (const sk of selectedGroup.secret_var_keys ?? []) {
+        groupMap.set(sk, SECRET_VAR_MASK);
+      }
+    }
+    return renderTemplateForFormat(
+      activeProfile.format,
+      activeProfile.body,
+      name,
+      host,
+      region,
+      activeProfile.default_vars,
+      varsList,
+      false,
+      {
+        globalVars: globalMap,
+        groupVars: groupMap,
+        nodeGroup: selectedGroup?.name ?? '',
+      },
+    );
+  }, [activeProfile, globalVars, selectedGroup, name, host, region, varsList]);
 
   const toggleDiffPreview = async () => {
     if (!activeNode) return;
@@ -805,11 +862,33 @@ export function EditNodeModal({
             )}
             <span className="text-[#4b5263]">·</span>
             <span>{formatUptime(r?.since_reload_seconds ?? r?.uptime_seconds, locale)}</span>
+            {selectedGroup && (
+              <>
+                <span className="text-[#4b5263]">·</span>
+                <NodeGroupBadge
+                  name={selectedGroup.name}
+                  color={selectedGroup.color}
+                  compact
+                />
+              </>
+            )}
           </div>
         )
       }
       headerActions={
         <div className="flex items-center gap-1.5">
+          {onOpenStats && activeNode && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onOpenStats(activeNode.id)}
+              title={t('editNode.openStats')}
+              aria-label={t('editNode.openStats')}
+              className="rounded-xl bg-white/[0.04] p-2 text-[#8b93a7] transition-colors hover:bg-white/[0.09] hover:text-white disabled:opacity-45"
+            >
+              <BarChart3 className="h-4 w-4" />
+            </button>
+          )}
           <button
             type="button"
             disabled={busy}
@@ -1129,6 +1208,17 @@ export function EditNodeModal({
                 />
               </div>
             </div>
+
+            <div>
+              <label className="mb-1.5 block text-[11px] text-[#7e8599]">
+                {t('cascade.groupLabel')}
+              </label>
+              <NodeGroupDropdown
+                groups={nodeGroups}
+                value={groupId}
+                onChange={setGroupId}
+              />
+            </div>
           </div>
         </div>
       )}
@@ -1163,6 +1253,18 @@ export function EditNodeModal({
               value={templateId}
               onChange={setTemplateId}
             />
+
+            <div className="space-y-2 border-t border-white/[0.06] pt-3">
+              <div className="flex items-center gap-2 text-xs font-medium text-[#eceef2]">
+                <Layers className="h-3.5 w-3.5 text-emerald-300" />
+                <span>{t('cascade.groupLabel')}</span>
+              </div>
+              <NodeGroupDropdown
+                groups={nodeGroups}
+                value={groupId}
+                onChange={setGroupId}
+              />
+            </div>
           </div>
 
           {/* 2. Node Variables */}
@@ -1191,6 +1293,9 @@ export function EditNodeModal({
               emptyText={t('editNode.varsEmpty')}
             />
           </div>
+
+          {/* 2b. Effective 4-Layer Variable Cascade Inspector */}
+          <EffectiveVarsInspector preview={effectivePreview} />
 
           {/* 3. Attached Certificates (only if any exist in panel) */}
           {certificates.length > 0 && (

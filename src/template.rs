@@ -27,6 +27,238 @@ pub struct ConfigDiff {
     pub lines: Vec<DiffLine>,
 }
 
+pub const SECRET_VAR_MASK: &str = "••••••••";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VarLayerSource {
+    Global,
+    Profile,
+    Group,
+    Node,
+    Builtin,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct EffectiveVarEntry {
+    pub key: String,
+    pub value: String,
+    pub is_secret: bool,
+    pub source: VarLayerSource,
+    pub overridden_sources: Vec<VarLayerSource>,
+    pub used_in_template: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct LayeredVarResolution {
+    pub real_vars: BTreeMap<String, String>,
+    pub effective: Vec<EffectiveVarEntry>,
+    pub secret_values: Vec<String>,
+    pub template_placeholders: Vec<String>,
+    pub unresolved_vars: Vec<String>,
+}
+
+/// Extracts distinct `{{key}}` placeholders referenced in a Raddyfile or JSON template in order of
+/// first appearance. Single-brace Raddy runtime placeholders (`{client_ip}`) are ignored.
+pub fn extract_template_placeholders(raw: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut ordered = Vec::new();
+    let mut rest = raw;
+    while let Some((_, after_open)) = rest.split_once("{{") {
+        if let Some((expr, after_close)) = after_open.split_once("}}") {
+            let key = expr.trim();
+            if !key.is_empty()
+                && key
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+                && seen.insert(key.to_owned())
+            {
+                ordered.push(key.to_owned());
+            }
+            rest = after_close;
+        } else {
+            break;
+        }
+    }
+    ordered
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct NodeBuiltinVars<'a> {
+    pub name: &'a str,
+    pub host: &'a str,
+    pub region: &'a str,
+    pub group: &'a str,
+}
+
+/// Resolves the 4-layer variable cascade + built-ins in exact precedence order (lowest -> highest):
+/// `Global Vars` -> `Profile default_vars` -> `Node Group (vars + secret_vars)` -> `Node vars` ->
+/// Built-ins (`node.name`, `node.host`, `node.region`, `node.group`).
+pub fn resolve_layered_vars(
+    template_body: Option<&str>,
+    global_vars: &BTreeMap<String, (String, bool)>,
+    profile_defaults: Option<&Value>,
+    group_vars: Option<&BTreeMap<String, (String, bool)>>,
+    node_vars: &Value,
+    builtins: NodeBuiltinVars<'_>,
+) -> LayeredVarResolution {
+    struct TrackedVal {
+        real_value: String,
+        is_secret: bool,
+        source: VarLayerSource,
+        overridden: Vec<VarLayerSource>,
+    }
+
+    let mut tracked = BTreeMap::<String, TrackedVal>::new();
+    let mut secret_set = BTreeSet::<String>::new();
+
+    let mut apply_layer = |key: String, val: String, is_secret: bool, layer: VarLayerSource| {
+        if is_secret && !val.is_empty() {
+            secret_set.insert(val.clone());
+        }
+        match tracked.get_mut(&key) {
+            Some(cur) => {
+                if cur.source != layer && !cur.overridden.contains(&cur.source) {
+                    cur.overridden.push(cur.source);
+                }
+                cur.real_value = val;
+                cur.is_secret = is_secret;
+                cur.source = layer;
+            }
+            None => {
+                tracked.insert(
+                    key,
+                    TrackedVal {
+                        real_value: val,
+                        is_secret,
+                        source: layer,
+                        overridden: Vec::new(),
+                    },
+                );
+            }
+        }
+    };
+
+    // 1. Global Vars (lowest precedence)
+    for (k, (v, is_sec)) in global_vars {
+        apply_layer(k.clone(), v.clone(), *is_sec, VarLayerSource::Global);
+    }
+
+    // 2. Profile default_vars
+    if let Some(defaults) = profile_defaults {
+        let mut flat = BTreeMap::new();
+        flatten_json_vars(defaults, "", &mut flat);
+        for (k, v) in flat {
+            apply_layer(k, v, false, VarLayerSource::Profile);
+        }
+    }
+
+    // 3. Node Group vars + decrypted secret_vars
+    if let Some(gvars) = group_vars {
+        for (k, (v, is_sec)) in gvars {
+            apply_layer(k.clone(), v.clone(), *is_sec, VarLayerSource::Group);
+        }
+    }
+
+    // 4. Node vars
+    {
+        let mut flat = BTreeMap::new();
+        flatten_json_vars(node_vars, "", &mut flat);
+        for (k, v) in flat {
+            apply_layer(k, v, false, VarLayerSource::Node);
+        }
+    }
+
+    // 5. Built-in node variables (highest precedence — cannot be shadowed)
+    for (bk, bv) in [
+        ("node.name", builtins.name),
+        ("node.host", builtins.host),
+        ("node.region", builtins.region),
+        ("node.group", builtins.group),
+    ] {
+        apply_layer(bk.to_owned(), bv.to_owned(), false, VarLayerSource::Builtin);
+    }
+
+    let template_placeholders = template_body
+        .map(extract_template_placeholders)
+        .unwrap_or_default();
+    let placeholder_set: BTreeSet<&str> =
+        template_placeholders.iter().map(String::as_str).collect();
+
+    let mut real_vars = BTreeMap::new();
+    let mut effective = Vec::with_capacity(tracked.len());
+    for (key, item) in tracked {
+        let used = placeholder_set.contains(key.as_str());
+        let display_val = if item.is_secret {
+            SECRET_VAR_MASK.to_owned()
+        } else {
+            item.real_value.clone()
+        };
+        real_vars.insert(key.clone(), item.real_value);
+        effective.push(EffectiveVarEntry {
+            key,
+            value: display_val,
+            is_secret: item.is_secret,
+            source: item.source,
+            overridden_sources: item.overridden,
+            used_in_template: used,
+        });
+    }
+
+    let unresolved_vars: Vec<String> = template_placeholders
+        .iter()
+        .filter(|k| !real_vars.contains_key(k.as_str()))
+        .cloned()
+        .collect();
+
+    // Sort secrets longest-first so redaction never leaves partial substrings of longer secrets.
+    let mut secret_values: Vec<String> = secret_set.into_iter().collect();
+    secret_values.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+
+    LayeredVarResolution {
+        real_vars,
+        effective,
+        secret_values,
+        template_placeholders,
+        unresolved_vars,
+    }
+}
+
+/// Renders a Raddyfile or JSON template against an already-merged variable map.
+pub fn render_config_with_vars(
+    format: &str,
+    raw: &str,
+    vars: &BTreeMap<String, String>,
+    fill_unresolved_dummy_json: bool,
+) -> RenderOutput {
+    if format.eq_ignore_ascii_case("json") {
+        render_json_template(raw, vars, fill_unresolved_dummy_json)
+    } else {
+        render_caddyfile_template(raw, vars)
+    }
+}
+
+/// Redacts all non-empty decrypted secret variable values in `text` with `••••••••`.
+pub fn redact_secrets_in_text(text: &str, secret_values: &[String]) -> String {
+    let mut out = text.to_owned();
+    for secret in secret_values {
+        if !secret.is_empty() && out.contains(secret.as_str()) {
+            out = out.replace(secret.as_str(), SECRET_VAR_MASK);
+        }
+    }
+    out
+}
+
+/// Redacts all non-empty decrypted secret variable values inside every line of a `ConfigDiff`.
+pub fn redact_secrets_in_diff(diff: &mut ConfigDiff, secret_values: &[String]) {
+    if secret_values.is_empty() {
+        return;
+    }
+    for line in &mut diff.lines {
+        line.text = redact_secrets_in_text(&line.text, secret_values);
+    }
+}
+
 pub fn sha256_str(s: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(s.as_bytes());
@@ -74,14 +306,14 @@ pub fn render_config_for_format(
     node_vars: &Value,
 ) -> RenderOutput {
     let mut vars = BTreeMap::<String, String>::new();
-    vars.insert("node.name".to_owned(), node_name.to_owned());
-    vars.insert("node.host".to_owned(), node_host.to_owned());
-    vars.insert("node.region".to_owned(), node_region.to_owned());
-
     if let Some(defaults) = template_defaults {
         flatten_json_vars(defaults, "", &mut vars);
     }
     flatten_json_vars(node_vars, "", &mut vars);
+    vars.insert("node.name".to_owned(), node_name.to_owned());
+    vars.insert("node.host".to_owned(), node_host.to_owned());
+    vars.insert("node.region".to_owned(), node_region.to_owned());
+    vars.insert("node.group".to_owned(), String::new());
 
     if format.eq_ignore_ascii_case("json") {
         render_json_template(raw, &vars, false)
@@ -101,14 +333,14 @@ pub fn render_json_for_validation_preview(
     node_vars: &Value,
 ) -> RenderOutput {
     let mut vars = BTreeMap::<String, String>::new();
-    vars.insert("node.name".to_owned(), node_name.to_owned());
-    vars.insert("node.host".to_owned(), node_host.to_owned());
-    vars.insert("node.region".to_owned(), node_region.to_owned());
-
     if let Some(defaults) = template_defaults {
         flatten_json_vars(defaults, "", &mut vars);
     }
     flatten_json_vars(node_vars, "", &mut vars);
+    vars.insert("node.name".to_owned(), node_name.to_owned());
+    vars.insert("node.host".to_owned(), node_host.to_owned());
+    vars.insert("node.region".to_owned(), node_region.to_owned());
+    vars.insert("node.group".to_owned(), String::new());
 
     render_json_template(raw, &vars, true)
 }

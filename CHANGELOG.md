@@ -4,6 +4,31 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.9] - 2026-12-21
+
+### Added
+
+- **Global Variables & Node Groups — 4-layer configuration cascade (`migrations/0011_global_vars_and_node_groups.sql`, `src/api.rs`, `src/template.rs`, `web/src/cascade.ts`, `web/src/components/CascadeUi.tsx`, `web/src/components/modals/GlobalVarsModal.tsx`, `web/src/components/modals/NodeGroupsModal.tsx`)**:
+  - Added deterministic 4-layer `{{var}}` variable resolution (`Global -> Profile -> Node Group -> Node -> Built-ins` including `{{node.group}}`) across config rendering, fleet drift detection, offline profile validation, and live diff previews.
+  - Added **Global Variables** (`GET/PUT/DELETE /api/v1/global-vars`) and **Node Groups** (`GET/POST /api/v1/node-groups`, `PATCH/DELETE /api/v1/node-groups/{id}`, `POST /api/v1/node-groups/{id}/deploy`, and `GET /api/v1/nodes/{id}/effective-vars`) under **Other → Global Variables / Node Groups**, with row-bound HKDF-SHA256 + AES-256-GCM encrypted write-only secrets (`global_var:{key}` and `node_group_var:{group_id}:{key}`) that are masked (`••••••••`) across all API responses, MCP outputs, rendered previews, unified diffs, and stored `config_revisions` history.
+  - Added color-coded Node Group filter pills & 1-click **Deploy group** on **Nodes**, an **Effective Variables** cascade inspector showing active layer provenance and overridden layers on **Create / Edit Node**, and detected `{{var}}` placeholder coverage badges + group validation preview on **Profiles**.
+- **Statistics & Historical Analytics (`migrations/0012_statistics_rollups.sql`, `src/stats.rs`, `src/poller.rs`, `web/src/pages/StatisticsPage.tsx`)**:
+  - Added persistent PostgreSQL 1-minute (`14-day` retention) and 1-hour (`90-day` retention) rollup tables (`stats_node_buckets` and `stats_site_buckets`) populated from `raddy v0.6.0-rc.15` per-site/per-L4-stream telemetry and HTTP byte counters (`http_bytes_{in,out}_total`) using restart-safe monotonic counter deltas (`reload_epoch` / `since_reload_seconds` aware).
+  - Added `GET /api/v1/stats/overview`, `GET /api/v1/stats/nodes/{id}`, and `GET /api/v1/stats/sites` powering the new top-level **Statistics** (`Статистика`) page across four tabs (**Overview**, **Nodes & Groups**, **Sites** with interactive **Site Detail Drawer**, and **Layer 4 & Security** covering WAF blocks, 429 rate limits, H2C/TCP upstream pool hit rate, static cache hit rate, and L4 EWMA backend health).
+  - Added Mist Glass portal-rendered searchable **Node** and **Node Group** selector dropdowns and a Grafana-style **Time Range Picker** supporting 13 quick presets (`5m`..`90d`), custom `<N>m|h|d` relative durations (`1m`..`90d`), calendar shortcuts (`Today`, `Yesterday`, `This week`, `This month`), custom absolute date/time ranges, `‹` / `›` window-shift arrows, auto-selected `'1m'` / `'1h'` bucket granularity, and auto-paused `Historical` mode with 1-click `Back to Live 5s`.
+- **Unified Node Groups & Global Variables Search (`web/src/components/CommandPalette.tsx`, `web/src/pages/NodesPage.tsx`, `web/src/components/modals/NodeGroupsModal.tsx`, `web/src/components/CascadeUi.tsx`)**:
+  - Indexed Node Groups and Global Variables directly in the `⌘K` Command Palette with multi-token matching, bilingual English/Russian keywords (regardless of active UI locale), member-node group enrichment, zero secret-value exposure, and direct click/Enter jump-to-edit in `NodeGroupsModal` / `GlobalVarsModal`.
+  - Added multi-token group/description/host search and a cross-group filter hint (`Show all groups`) on **Nodes**, plus in-place search inputs and `ArrowUp`/`ArrowDown`/`Enter` keyboard navigation across `NodeGroupsModal`, `StatsGroupDropdown`, `StatsNodeDropdown`, and `NodeGroupDropdown`.
+- **Expanded 43-tool Native MCP Server (`src/mcp.rs`)**:
+  - Added 12 new MCP tools (`6` `read`+`admin` tools: `list_global_vars`, `list_node_groups`, `get_node_effective_vars`, `get_stats_overview`, `get_node_stats`, `get_site_stats`; and `6` `admin`-only tools: `set_global_var`, `delete_global_var`, `create_node_group`, `update_node_group`, `delete_node_group`, `deploy_node_group`), bringing the catalog to **43 tools** (`20` read-only + `23` admin) with full flexible time-window (`range`, `from`, `to`, `granularity`) support.
+
+### Changed
+
+- **Ecosystem image defaults (`Dockerfile`, `src/api.rs`, `deploy/docker-compose.yml`, `deploy/.env.example`, `web/src/demoApi.ts`)**:
+  - Updated bundled validator and default generated node images to `ghcr.io/raddyserver/raddy:v0.6.0-rc.15` and `ghcr.io/raddyserver/agent:v0.1.0-rc.7`, with complete English/Russian localization and standalone Demo Mode (`VITE_DEMO_MODE=true`) parity.
+
+**Full Changelog**: https://github.com/raddyserver/panel/compare/v0.1.0-rc.8...v0.1.0-rc.9
+
 ## [0.1.0-rc.8] - 2026-12-20
 
 ### Changed
@@ -125,3 +150,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Initial public release candidate of `raddy-panel`: Rust (`axum` + `sqlx` + PostgreSQL) control plane with embedded React + TypeScript + Tailwind CSS Web UI (`rust-embed`).
 - Internal ECDSA P-256 mTLS PKI with SHA-256 node certificate pinning, HKDF-SHA256 + AES-256-GCM encryption at rest (`PANEL_MASTER_KEY`), Argon2id password hashing, and revocable session JWTs.
 - Shared `Raddyfile` & `raddy.json` config profiles with `{{var}}` templating, offline `raddy validate` checking, managed files, Cloudflare DNS-01 ACME certificate issuance & auto-renewal, revision history with 1-click rollback, live telemetry charts, audit log, English/Russian localization, and standalone interactive Demo Mode (`VITE_DEMO_MODE=true`).
+
+[0.1.0-rc.9]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.8...v0.1.0-rc.9
+[0.1.0-rc.8]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.7...v0.1.0-rc.8
+[0.1.0-rc.7]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.6...v0.1.0-rc.7
+[0.1.0-rc.6]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.5...v0.1.0-rc.6
+[0.1.0-rc.5]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.4...v0.1.0-rc.5
+[0.1.0-rc.4]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.3...v0.1.0-rc.4
+[0.1.0-rc.3]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.2...v0.1.0-rc.3
+[0.1.0-rc.2]: https://github.com/raddyserver/panel/compare/v0.1.0-rc.1...v0.1.0-rc.2
+[0.1.0-rc.1]: https://github.com/raddyserver/panel/releases/tag/v0.1.0-rc.1

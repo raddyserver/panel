@@ -1526,7 +1526,7 @@ export function SearchInput({
         autoCorrect="off"
         autoCapitalize="off"
         autoComplete="off"
-        className={`h-[34px] w-full rounded-xl border border-white/[0.07] ${bgCls} pr-8 pl-9 text-xs text-[#f3f4f6] placeholder:text-[#697084] transition-colors focus:border-indigo-400/50 focus:outline-none`}
+        className={`h-[34px] w-full text-ellipsis rounded-xl border border-white/[0.07] ${bgCls} ${value ? 'pr-8' : 'pr-3'} pl-9 text-xs text-[#f3f4f6] placeholder:text-[#697084] transition-colors focus:border-indigo-400/50 focus:outline-none`}
       />
       {value && (
         <button

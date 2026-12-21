@@ -22,8 +22,8 @@ use crate::{
     auth::{API_TOKEN_PREFIX_TAG, ApiTokenPrincipal, AuthUser},
     config::McpStdioArgs,
     models::{
-        CreateCertificateReq, CreateNodeReq, UpdateFileReq, UpdateNodeReq, UpsertFileReq,
-        UpsertTemplateReq, ValidateTemplateReq,
+        CreateCertificateReq, CreateNodeGroupReq, CreateNodeReq, UpdateFileReq, UpdateNodeGroupReq,
+        UpdateNodeReq, UpsertFileReq, UpsertGlobalVarReq, UpsertTemplateReq, ValidateTemplateReq,
     },
     template::sha256_str,
 };
@@ -39,7 +39,7 @@ Raddy Panel MCP Server manages fleets of Raddy reverse-proxy & Layer 4 edge node
 
 Key operational rules:
 1. Configuration formats: Nodes and shared profiles use either `caddyfile` (Raddyfile) or `json` (raddy.json).
-2. Templating: Use double braces `{{var_name}}` for panel template variables (defined in profile `default_vars` and overridden in node `vars`, plus built-ins `{{node.name}}`, `{{node.host}}`, `{{node.region}}`). Preserve Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`) verbatim.
+2. Templating (4-layer cascade, lowest -> highest): `Global Variables` -> `Profile default_vars` -> `Node Group (vars + secret_vars)` -> `Node vars` -> Built-ins (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`). Use double braces `{{var_name}}` for panel template variables and preserve Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`) verbatim.
 3. TLS options in Raddyfile:
    - Minimal HTTP starter: `:80 { respond \"Hello world from Raddy!\" }`
    - Built-in local/internal PKI (Raddy v0.6+): `tls internal` (or `tls internal { on_demand }` for catchall/dynamic SNI).
@@ -922,13 +922,17 @@ pub(crate) enum ToolScope {
 
 pub(crate) fn classify_tool(name: &str) -> Option<ToolScope> {
     match name {
-        // 14 Read-only tools (permitted for both `read` and `admin` tokens)
+        // 20 Read-only tools (permitted for both `read` and `admin` tokens)
         "dashboard_summary"
+        | "get_stats_overview"
+        | "get_node_stats"
+        | "get_site_stats"
         | "list_nodes"
         | "get_node"
         | "get_node_metrics"
         | "get_node_live_config"
         | "get_node_diff"
+        | "get_node_effective_vars"
         | "list_node_deployments"
         | "list_profiles"
         | "get_profile"
@@ -936,9 +940,11 @@ pub(crate) fn classify_tool(name: &str) -> Option<ToolScope> {
         | "list_files"
         | "list_certificates"
         | "list_acme_providers"
+        | "list_global_vars"
+        | "list_node_groups"
         | "pki_status" => Some(ToolScope::Read),
 
-        // 17 Admin-only tools (strictly require `admin` token scope)
+        // 23 Admin-only tools (strictly require `admin` token scope)
         "poll_node"
         | "create_node"
         | "update_node"
@@ -955,7 +961,13 @@ pub(crate) fn classify_tool(name: &str) -> Option<ToolScope> {
         | "deploy_node"
         | "sync_drifted_nodes"
         | "reload_node"
-        | "rollback_node_deployment" => Some(ToolScope::Admin),
+        | "rollback_node_deployment"
+        | "set_global_var"
+        | "delete_global_var"
+        | "create_node_group"
+        | "update_node_group"
+        | "delete_node_group"
+        | "deploy_node_group" => Some(ToolScope::Admin),
 
         _ => None,
     }
@@ -1023,6 +1035,11 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                     "region": {
                         "type": "string",
                         "description": "Optional case-insensitive filter by region code (e.g. 'DE', 'NL')."
+                    },
+                    "group_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional filter by Node Group UUID."
                     },
                     "drifted_only": {
                         "type": "boolean",
@@ -1167,11 +1184,171 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                     "default_vars": {
                         "type": "object",
                         "description": "Optional key/value map of {{var}} defaults used when rendering for validation."
+                    },
+                    "group_id": {
+                        "type": ["string", "null"],
+                        "description": "Optional Node Group UUID whose group variables and {{node.group}} should be included during validation preview."
                     }
                 },
                 "required": ["body"],
                 "additionalProperties": false
             }),
+        ),
+        tool_def(
+            "get_node_effective_vars",
+            "Get Node Effective Variables",
+            "Inspects the resolved 4-layer variable cascade (Global -> Profile -> Node Group -> Node -> Built-ins) for a node, including winning source, overridden layers, masked secret indicators, and unresolved placeholders.",
+            true,
+            false,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "node_id": { "type": "string", "format": "uuid", "description": "UUID of the node." }
+                },
+                "required": ["node_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "get_stats_overview",
+            "Get Fleet Statistics Overview",
+            "Returns fleet-wide or filtered time-series analytics across any preset (5m..90d), arbitrary Nm/Nh/Nd duration (clamped to 1m..90d), or explicit ISO-8601 UTC from/to window: HTTP RPS & status classes (2xx/3xx/4xx/5xx), HTTP + Layer-4 bandwidth, average & p50/p95/p99 latency, upstream pool & static cache hit rates, WAF/rate-limit security blocks, per-group & per-node leaderboards, per-site rankings, and L4 stream/backend health.",
+            true,
+            false,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "range": {
+                        "type": "string",
+                        "description": "Relative time window preset ('5m','15m','30m','1h','3h','6h','12h','24h','2d','7d','14d','30d','90d') or arbitrary Nm/Nh/Nd duration (1m..90d, default: '1h')."
+                    },
+                    "from": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Optional ISO-8601 UTC window start (takes precedence over 'range'; span must be <= 90d)."
+                    },
+                    "to": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Optional ISO-8601 UTC window end (defaults to now when 'from' is set)."
+                    },
+                    "group_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional Node Group UUID filter."
+                    },
+                    "node_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional Node UUID filter."
+                    },
+                    "site": {
+                        "type": "string",
+                        "description": "Optional HTTP/HTTPS site host filter."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "get_node_stats",
+            "Get Per-Node & Group Statistics",
+            "Returns per-node and per-group performance & traffic leaderboards (CPU, RAM, disk, host NIC, HTTP requests/RPS/5xx %, HTTP + L4 bytes, active connections) and time-series buckets over 5m..90d or custom ISO-8601 from/to windows.",
+            true,
+            false,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "range": {
+                        "type": "string",
+                        "description": "Relative time window preset ('5m'..'90d') or arbitrary Nm/Nh/Nd duration (1m..90d, default: '1h')."
+                    },
+                    "from": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Optional ISO-8601 UTC window start (takes precedence over 'range')."
+                    },
+                    "to": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Optional ISO-8601 UTC window end (defaults to now when 'from' is set)."
+                    },
+                    "group_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional Node Group UUID filter."
+                    },
+                    "node_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional Node UUID filter."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "get_site_stats",
+            "Get Per-Site HTTP/HTTPS Statistics",
+            "Returns per-site HTTP/HTTPS analytics aggregated across matching nodes over 5m..90d or custom ISO-8601 from/to windows (TLS & cert expiry, requests by status class, live RPS, traffic in/out & share %, avg/p50/p95/p99 latency, WAF/rate-limit hits, per-node traffic split, and site drilldown time-series when 'site' is provided).",
+            true,
+            false,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "range": {
+                        "type": "string",
+                        "description": "Relative time window preset ('5m'..'90d') or arbitrary Nm/Nh/Nd duration (1m..90d, default: '1h')."
+                    },
+                    "from": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Optional ISO-8601 UTC window start (takes precedence over 'range')."
+                    },
+                    "to": {
+                        "type": "string",
+                        "format": "date-time",
+                        "description": "Optional ISO-8601 UTC window end (defaults to now when 'from' is set)."
+                    },
+                    "site": {
+                        "type": "string",
+                        "description": "Optional site label (e.g. 'example.com' or ':80') to drill down into that site's time-series and per-node split."
+                    },
+                    "group_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional Node Group UUID filter."
+                    },
+                    "node_id": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Optional Node UUID filter."
+                    }
+                },
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "list_global_vars",
+            "List Global Variables",
+            "Lists cluster-wide global template variables (lowest cascade layer). Secret variable values (`is_secret: true`) are strictly masked.",
+            true,
+            false,
+            true,
+            empty_object_schema(),
+        ),
+        tool_def(
+            "list_node_groups",
+            "List Node Groups",
+            "Lists node groups with color, member node_count, drifted_count, plaintext vars, and secret_var_keys (secret values are never exposed).",
+            true,
+            false,
+            true,
+            empty_object_schema(),
         ),
         tool_def(
             "list_files",
@@ -1241,6 +1418,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                     "agent_port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 8481 },
                     "region": { "type": "string", "description": "Optional ISO country/region code (e.g. 'DE', 'NL')." },
                     "tags": { "type": "array", "items": { "type": "string" } },
+                    "group_id": { "type": ["string", "null"], "description": "Optional Node Group UUID to assign." },
                     "template_id": { "type": ["string", "null"], "description": "Optional profile UUID to assign." },
                     "format": { "type": "string", "enum": ["caddyfile", "json"], "default": "caddyfile" },
                     "override_body": { "type": ["string", "null"], "description": "Optional custom inline config when template_id is null." },
@@ -1268,6 +1446,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                     "region": { "type": "string" },
                     "tags": { "type": "array", "items": { "type": "string" } },
                     "enabled": { "type": "boolean" },
+                    "group_id": { "type": ["string", "null"], "description": "Node Group UUID, or null to ungroup." },
                     "template_id": { "type": ["string", "null"], "description": "Profile UUID, or null to detach profile." },
                     "format": { "type": "string", "enum": ["caddyfile", "json"] },
                     "override_body": { "type": ["string", "null"] },
@@ -1538,6 +1717,122 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
                 "additionalProperties": false
             }),
         ),
+        tool_def(
+            "set_global_var",
+            "Set Global Variable",
+            "Requires 'admin' scope. Creates or updates a cluster-wide global variable (`[a-zA-Z0-9_.-]{1,128}`). When `is_secret: true`, value is encrypted at rest with AES-256-GCM / AEAD and masked in all API/MCP outputs; updating any global var automatically flags dependent nodes as drifted.",
+            false,
+            false,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Variable key (`[a-zA-Z0-9_.-]{1,128}`, excluding reserved `node.*`)." },
+                    "value": { "type": "string", "description": "Variable value (optional when updating only description of an existing variable)." },
+                    "is_secret": { "type": "boolean", "description": "Store encrypted at rest and mask in outputs/diffs." },
+                    "description": { "type": "string", "description": "Optional operator description." }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "delete_global_var",
+            "Delete Global Variable",
+            "Requires 'admin' scope. Deletes a cluster-wide global variable by key.",
+            false,
+            true,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "key": { "type": "string", "description": "Global variable key to delete." }
+                },
+                "required": ["key"],
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "create_node_group",
+            "Create Node Group",
+            "Requires 'admin' scope. Creates a node group with shared plaintext `vars` and encrypted `secret_vars` (precedence above Profile `default_vars` and below per-Node `vars`).",
+            false,
+            false,
+            false,
+            json!({
+                "type": "object",
+                "properties": {
+                    "name": { "type": "string", "description": "Unique group name (1..=64 chars)." },
+                    "description": { "type": "string" },
+                    "color": {
+                        "type": "string",
+                        "enum": ["indigo", "emerald", "amber", "sky", "rose", "violet", "slate"],
+                        "default": "indigo"
+                    },
+                    "vars": { "type": "object", "description": "Key/value map of non-secret group variables." },
+                    "secret_vars": { "type": "object", "description": "Key/value map of write-only encrypted secret group variables." }
+                },
+                "required": ["name"],
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "update_node_group",
+            "Update Node Group",
+            "Requires 'admin' scope. Updates a node group's name, color, description, plaintext `vars`, or encrypted `secret_vars` (pass `null` for a key in `secret_vars` or list it in `delete_secret_keys` to remove a secret variable).",
+            false,
+            false,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "group_id": { "type": "string", "format": "uuid", "description": "UUID of the node group." },
+                    "name": { "type": "string" },
+                    "description": { "type": "string" },
+                    "color": {
+                        "type": "string",
+                        "enum": ["indigo", "emerald", "amber", "sky", "rose", "violet", "slate"]
+                    },
+                    "vars": { "type": "object" },
+                    "secret_vars": { "type": "object" },
+                    "delete_secret_keys": { "type": "array", "items": { "type": "string" } }
+                },
+                "required": ["group_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "delete_node_group",
+            "Delete Node Group",
+            "Requires 'admin' scope. Deletes a node group (member nodes remain intact with `group_id = null`).",
+            false,
+            true,
+            true,
+            json!({
+                "type": "object",
+                "properties": {
+                    "group_id": { "type": "string", "format": "uuid", "description": "UUID of the node group." }
+                },
+                "required": ["group_id"],
+                "additionalProperties": false
+            }),
+        ),
+        tool_def(
+            "deploy_node_group",
+            "Deploy All Nodes in Group",
+            "Requires 'admin' scope. Renders and deploys desired configuration + attached files across all enabled nodes in the specified node group.",
+            false,
+            false,
+            false,
+            json!({
+                "type": "object",
+                "properties": {
+                    "group_id": { "type": "string", "format": "uuid", "description": "UUID of the node group." }
+                },
+                "required": ["group_id"],
+                "additionalProperties": false
+            }),
+        ),
     ]
 }
 
@@ -1684,9 +1979,86 @@ async fn handle_tools_call(
             .await
             .map(|j| j.0),
 
+        "get_stats_overview" | "get_node_stats" | "get_site_stats" => {
+            let range = args
+                .get("range")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let from = args
+                .get("from")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let to = args
+                .get("to")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let group_id = match args.get("group_id").and_then(Value::as_str) {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(Uuid::parse_str(raw.trim()).map_err(|_| {
+                        (
+                            -32602,
+                            "Invalid params: 'group_id' must be a valid UUID".into(),
+                        )
+                    })?)
+                }
+                _ => None,
+            };
+            let node_id = match args.get("node_id").and_then(Value::as_str) {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(Uuid::parse_str(raw.trim()).map_err(|_| {
+                        (
+                            -32602,
+                            "Invalid params: 'node_id' must be a valid UUID".into(),
+                        )
+                    })?)
+                }
+                _ => None,
+            };
+            let site = args
+                .get("site")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned);
+            let q = Query(crate::stats::StatsQuery {
+                range,
+                from,
+                to,
+                group_id,
+                node_id,
+                site,
+            });
+            match tool_name {
+                "get_node_stats" => api::stats_nodes(State(state.clone()), actor, q)
+                    .await
+                    .map(|j| j.0),
+                "get_site_stats" => api::stats_sites(State(state.clone()), actor, q)
+                    .await
+                    .map(|j| j.0),
+                _ => api::stats_overview(State(state.clone()), actor, q)
+                    .await
+                    .map(|j| j.0),
+            }
+        }
+
         "list_nodes" => {
             let status_filter = args.get("status").and_then(Value::as_str);
             let region_filter = args.get("region").and_then(Value::as_str);
+            let group_filter = match args.get("group_id").and_then(Value::as_str) {
+                Some(raw) if !raw.trim().is_empty() => {
+                    Some(Uuid::parse_str(raw.trim()).map_err(|_| {
+                        (
+                            -32602,
+                            "Invalid params: 'group_id' must be a valid UUID".into(),
+                        )
+                    })?)
+                }
+                _ => None,
+            };
             let drifted_only = args
                 .get("drifted_only")
                 .and_then(Value::as_bool)
@@ -1708,6 +2080,12 @@ async fn handle_tools_call(
                                     .get("region")
                                     .and_then(Value::as_str)
                                     .is_some_and(|r| r.eq_ignore_ascii_case(reg.trim()))
+                            {
+                                return false;
+                            }
+                            if let Some(gid) = group_filter
+                                && v.get("group_id").and_then(Value::as_str)
+                                    != Some(gid.to_string().as_str())
                             {
                                 return false;
                             }
@@ -1758,6 +2136,21 @@ async fn handle_tools_call(
                 .await
                 .map(|j| j.0)
         }
+
+        "get_node_effective_vars" => {
+            let node_id = parse_uuid_arg(&args, "node_id")?;
+            api::node_effective_vars(State(state.clone()), actor, Path(node_id))
+                .await
+                .map(|j| j.0)
+        }
+
+        "list_global_vars" => api::list_global_vars(State(state.clone()), actor)
+            .await
+            .map(|j| j.0),
+
+        "list_node_groups" => api::list_node_groups(State(state.clone()), actor)
+            .await
+            .map(|j| j.0),
 
         "list_node_deployments" => {
             let node_id = parse_uuid_arg(&args, "node_id")?;
@@ -2263,6 +2656,69 @@ async fn handle_tools_call(
             };
 
             api::rollback_revision(State(state.clone()), actor, Path((node_id, rev_id)))
+                .await
+                .map(|j| j.0)
+        }
+
+        "set_global_var" => {
+            let key = args
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (-32602, "Invalid params: 'key' string is required".into()))?
+                .to_owned();
+            let req = UpsertGlobalVarReq {
+                value: args.get("value").and_then(Value::as_str).map(str::to_owned),
+                is_secret: args.get("is_secret").and_then(Value::as_bool),
+                description: args
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned),
+            };
+            api::upsert_global_var(State(state.clone()), actor, Path(key), Json(req))
+                .await
+                .map(|Json(v)| serde_json::to_value(v).unwrap_or_default())
+        }
+
+        "delete_global_var" => {
+            let key = args
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| (-32602, "Invalid params: 'key' string is required".into()))?
+                .to_owned();
+            api::delete_global_var(State(state.clone()), actor, Path(key))
+                .await
+                .map(|j| j.0)
+        }
+
+        "create_node_group" => {
+            let req: CreateNodeGroupReq = serde_json::from_value(args)
+                .map_err(|e| (-32602, format!("Invalid params for create_node_group: {e}")))?;
+            api::create_node_group(State(state.clone()), actor, Json(req))
+                .await
+                .map(|(_, j)| j.0)
+        }
+
+        "update_node_group" => {
+            let group_id = parse_uuid_arg(&args, "group_id")?;
+            let mut patch_obj = args.as_object().cloned().unwrap_or_default();
+            patch_obj.remove("group_id");
+            let req: UpdateNodeGroupReq = serde_json::from_value(Value::Object(patch_obj))
+                .map_err(|e| (-32602, format!("Invalid params for update_node_group: {e}")))?;
+            api::update_node_group(State(state.clone()), actor, Path(group_id), Json(req))
+                .await
+                .map(|j| j.0)
+        }
+
+        "delete_node_group" => {
+            let group_id = parse_uuid_arg(&args, "group_id")?;
+            api::delete_node_group(State(state.clone()), actor, Path(group_id))
+                .await
+                .map(|j| j.0)
+        }
+
+        "deploy_node_group" => {
+            let group_id = parse_uuid_arg(&args, "group_id")?;
+            api::deploy_node_group(State(state.clone()), actor, Path(group_id))
                 .await
                 .map(|j| j.0)
         }

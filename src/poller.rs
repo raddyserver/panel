@@ -79,6 +79,7 @@ pub fn spawn_poller(state: Arc<AppState>) {
                 {
                     warn!(%err, "failed to prune old node_metrics rows");
                 }
+                crate::stats::prune_old_stats_buckets(&state.db, retention_days).await;
             }
         }
     });
@@ -104,6 +105,19 @@ async fn poll_one_node_inner(
     prev: Option<(Option<DateTime<Utc>>, Option<Value>)>,
     record_history: bool,
 ) {
+    let poll_lock = state.node_poll_lock(node_id);
+    let _poll_guard = poll_lock.lock().await;
+
+    let fresh_prev: Option<(Option<DateTime<Utc>>, Option<Value>)> =
+        match sqlx::query_as("SELECT last_seen_at, last_metrics FROM nodes WHERE id = $1")
+            .bind(node_id)
+            .fetch_optional(&state.db)
+            .await
+        {
+            Ok(Some(row)) => Some(row),
+            _ => prev,
+        };
+
     match state.agent_client().metrics(host, port, cert_sha256).await {
         Ok(metrics) => {
             let status = if metrics.raddy_healthy {
@@ -113,8 +127,7 @@ async fn poll_one_node_inner(
             };
             let now = Utc::now();
             let mut payload = serde_json::to_value(&metrics).unwrap_or_default();
-            inject_reload_uptime(&mut payload, prev.as_ref());
-            inject_stream_rates(&mut payload, prev, now);
+            let rollup_batch = crate::stats::process_polled_metrics(&mut payload, fresh_prev, now);
 
             let res = sqlx::query(
                 "UPDATE nodes
@@ -144,6 +157,11 @@ async fn poll_one_node_inner(
                 warn!(%node_id, %err, "failed to update polled node status");
                 return;
             }
+            if let Err(err) =
+                crate::stats::record_poll_rollups(&state.db, node_id, &rollup_batch).await
+            {
+                debug!(%node_id, %err, "failed to persist stats rollup buckets");
+            }
             if record_history
                 && let Err(err) =
                     sqlx::query("INSERT INTO node_metrics (node_id, payload) VALUES ($1, $2)")
@@ -172,69 +190,6 @@ async fn poll_one_node_inner(
             .await;
         }
     }
-}
-
-/// Computes live ingress/egress bytes/sec from consecutive cumulative Raddy stream counters.
-fn inject_stream_rates(
-    payload: &mut Value,
-    prev: Option<(Option<DateTime<Utc>>, Option<Value>)>,
-    now: DateTime<Utc>,
-) {
-    let Some(cur_stream) = payload
-        .get_mut("raddy")
-        .and_then(Value::as_object_mut)
-        .and_then(|r| r.get_mut("stream"))
-        .and_then(Value::as_object_mut)
-    else {
-        return;
-    };
-
-    let cur_in = cur_stream
-        .get("bytes_in")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let cur_out = cur_stream
-        .get("bytes_out")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-
-    let mut bps_in = 0u64;
-    let mut bps_out = 0u64;
-
-    if let Some((Some(prev_ts), Some(prev_metrics))) = prev
-        && let Some(prev_stream) = prev_metrics.get("raddy").and_then(|r| r.get("stream"))
-    {
-        let elapsed_secs = (now - prev_ts).num_milliseconds() as f64 / 1000.0;
-        if (0.5..=300.0).contains(&elapsed_secs) {
-            let prev_in = prev_stream
-                .get("bytes_in")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let prev_out = prev_stream
-                .get("bytes_out")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            if cur_in >= prev_in {
-                bps_in = ((cur_in - prev_in) as f64 / elapsed_secs).round() as u64;
-            }
-            if cur_out >= prev_out {
-                bps_out = ((cur_out - prev_out) as f64 / elapsed_secs).round() as u64;
-            }
-        } else if elapsed_secs < 0.5 {
-            // Preserve previous rate on rapid manual refresh clicks
-            bps_in = prev_stream
-                .get("bytes_in_per_sec")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            bps_out = prev_stream
-                .get("bytes_out_per_sec")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-        }
-    }
-
-    cur_stream.insert("bytes_in_per_sec".into(), Value::from(bps_in));
-    cur_stream.insert("bytes_out_per_sec".into(), Value::from(bps_out));
 }
 
 /// Derives `raddy.since_reload_seconds` (time since last Raddy restart or successful `SIGUSR1`

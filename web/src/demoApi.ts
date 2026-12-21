@@ -9,15 +9,28 @@ import type {
   CertificateRow,
   CreatedApiTokenResponse,
   DashboardData,
+  GlobalVarRow,
   ManagedFileRow,
   MetricPointRow,
   NodeDiffResponse,
+  NodeEffectiveVarsResponse,
+  NodeGroupColor,
+  NodeGroupRow,
   NodeRow,
   NodeSetupResponse,
   PkiStatusSummary,
   RevisionRow,
+  SiteStatsRow,
+  StatsOverviewResponse,
+  StatsRangeId,
+  StatsSeriesPoint,
   TemplateRow,
 } from './api';
+import {
+  NODE_GROUP_COLORS,
+  SECRET_VAR_MASK,
+  computeClientEffectiveVars,
+} from './cascade';
 import {
   computeSimpleLineDiff,
   inferManagedFileKind,
@@ -45,7 +58,7 @@ function buildDemoComposeYaml(
   const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.14${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.15${raddyEntrypoint}
     restart: unless-stopped
     network_mode: host
     volumes:
@@ -53,7 +66,7 @@ function buildDemoComposeYaml(
       - raddy_data:/data
 
   agent:
-    image: ghcr.io/raddyserver/agent:v0.1.0-rc.6
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.7
     restart: unless-stopped
     depends_on:
       raddy:
@@ -170,6 +183,66 @@ export function createDemoApi(): ApiClient {
   const certStageId = '55555555-5555-4555-8555-555555555503';
   const certSelfId = '55555555-5555-4555-8555-555555555504';
   const tplStarterId = '11111111-1111-4111-8111-111111111100';
+  const groupEuId = '77777777-7777-4777-8777-777777777701';
+  const groupRelayId = '77777777-7777-4777-8777-777777777702';
+
+  const globalSecretValues = new Map<string, string>([
+    ['edge_hmac_secret', 'demo-hmac-9f4a-secret-key'],
+  ]);
+  let globalVars: GlobalVarRow[] = [
+    {
+      key: 'acme_contact',
+      value: 'ops@example.com',
+      is_secret: false,
+      description: 'Default ACME contact email across cluster profiles',
+      updated_at: agoIso(720),
+    },
+    {
+      key: 'decoy_host',
+      value: 'www.microsoft.com',
+      is_secret: false,
+      description: 'Cluster-wide fallback decoy host (overridden per profile or group)',
+      updated_at: agoIso(180),
+    },
+    {
+      key: 'edge_hmac_secret',
+      value: SECRET_VAR_MASK,
+      is_secret: true,
+      description: 'Encrypted shared HMAC token for internal origin headers',
+      updated_at: agoIso(90),
+    },
+  ];
+
+  type InternalDemoGroup = Omit<NodeGroupRow, 'node_count' | 'drifted_count'> & {
+    secretValues: Record<string, string>;
+  };
+
+  let nodeGroups: InternalDemoGroup[] = [
+    {
+      id: groupEuId,
+      name: 'EU Edge',
+      description: 'European ingress edge nodes',
+      color: 'indigo',
+      vars: { xhttp_path: '/eu-cdn' },
+      secret_var_keys: [],
+      secretValues: {},
+      sort_order: 0,
+      created_at: agoIso(14_400),
+      updated_at: agoIso(120),
+    },
+    {
+      id: groupRelayId,
+      name: 'Relay Tier',
+      description: 'CDN & L4 relay tier nodes',
+      color: 'emerald',
+      vars: { fallback_addr: '127.0.0.1:9443' },
+      secret_var_keys: [],
+      secretValues: {},
+      sort_order: 1,
+      created_at: agoIso(10_800),
+      updated_at: agoIso(240),
+    },
+  ];
 
   let templates: TemplateRow[] = [
     {
@@ -688,14 +761,15 @@ header {
       region: 'DE',
       tags: ['edge', 'eu'],
       enabled: true,
+      group_id: groupEuId,
       template_id: tplEdgeId,
       format: 'caddyfile',
       override_body: null,
       vars: { domain: 'fra1.example.com', upstream: 'h2c+unix///run/xray/xhttp.sock' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.14',
-      agent_version: '0.1.0-rc.6',
+      raddy_version: 'raddy 0.6.0-rc.15',
+      agent_version: '0.1.0-rc.7',
       active_config_sha256: fakeSha('de-fra-1'),
       last_deployed_sha256: fakeSha('de-fra-1'),
       last_error: null,
@@ -714,14 +788,15 @@ header {
       region: 'NL',
       tags: ['edge', 'eu'],
       enabled: true,
+      group_id: groupEuId,
       template_id: tplEdgeId,
       format: 'caddyfile',
       override_body: null,
       vars: { domain: 'ams2.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.14',
-      agent_version: '0.1.0-rc.6',
+      raddy_version: 'raddy 0.6.0-rc.15',
+      agent_version: '0.1.0-rc.7',
       active_config_sha256: fakeSha('nl-ams-2'),
       last_deployed_sha256: fakeSha('nl-ams-2'),
       last_error: null,
@@ -740,14 +815,15 @@ header {
       region: 'FI',
       tags: ['cdn'],
       enabled: true,
+      group_id: groupRelayId,
       template_id: tplCfId,
       format: 'caddyfile',
       override_body: null,
       vars: { domain: 'cdn.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.14',
-      agent_version: '0.1.0-rc.6',
+      raddy_version: 'raddy 0.6.0-rc.15',
+      agent_version: '0.1.0-rc.7',
       active_config_sha256: fakeSha('fi-hel-1'),
       last_deployed_sha256: fakeSha('fi-hel-1'),
       last_error: null,
@@ -766,14 +842,15 @@ header {
       region: 'US',
       tags: ['bridge'],
       enabled: true,
+      group_id: null,
       template_id: tplBridgeId,
       format: 'caddyfile',
       override_body: null,
       vars: {},
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.14',
-      agent_version: '0.1.0-rc.6',
+      raddy_version: 'raddy 0.6.0-rc.15',
+      agent_version: '0.1.0-rc.7',
       active_config_sha256: fakeSha('us-nyc-1'),
       last_deployed_sha256: fakeSha('us-nyc-1'),
       last_error: null,
@@ -944,23 +1021,77 @@ header {
     ]),
   );
 
+  function collectDemoSecrets(group?: InternalDemoGroup | null): string[] {
+    const secrets: string[] = [];
+    for (const gv of globalVars) {
+      if (gv.is_secret) {
+        const plain = globalSecretValues.get(gv.key);
+        if (plain) secrets.push(plain);
+      }
+    }
+    if (group) {
+      for (const plain of Object.values(group.secretValues)) {
+        if (plain) secrets.push(plain);
+      }
+    }
+    secrets.sort((a, b) => b.length - a.length);
+    return secrets;
+  }
+
+  function redactDemoText(text: string, secrets: string[]): string {
+    let out = text;
+    for (const s of secrets) {
+      if (s) out = out.split(s).join(SECRET_VAR_MASK);
+    }
+    return out;
+  }
+
+  function buildGlobalPlainMap(): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const gv of globalVars) {
+      m.set(gv.key, gv.is_secret ? (globalSecretValues.get(gv.key) ?? '') : gv.value);
+    }
+    return m;
+  }
+
+  function buildGroupPlainMap(group?: InternalDemoGroup | null): Map<string, string> {
+    const m = new Map<string, string>();
+    if (!group) return m;
+    for (const [k, v] of Object.entries(group.vars)) {
+      if (typeof v === 'string') m.set(k, v);
+      else if (v !== null && v !== undefined) m.set(k, String(v));
+    }
+    for (const [k, v] of Object.entries(group.secretValues)) {
+      m.set(k, v);
+    }
+    return m;
+  }
+
   function renderDemoDesired(n: NodeRow): {
     hasConfig: boolean;
     format: 'caddyfile' | 'json';
     rendered: string;
+    redactedRendered: string;
     sha256: string | null;
     unresolved: string[];
     filesSha256: string;
     attachedFilesMeta: Array<{ rel_path: string; is_secret: boolean; bytes: number; sha256: string }>;
   } {
     const tpl = templates.find((t) => t.id === n.template_id);
+    const grp = n.group_id ? (nodeGroups.find((g) => g.id === n.group_id) ?? null) : null;
     const hasCustom = Boolean(n.override_body?.trim());
     const raw = hasCustom ? (n.override_body ?? '') : (tpl?.body ?? '');
     const fmt: 'caddyfile' | 'json' = hasCustom ? n.format : (tpl?.format ?? n.format);
     const hasConfig = Boolean(hasCustom || tpl);
     const res = hasConfig
-      ? renderTemplateForFormat(fmt, raw, n.name, n.host, n.region, tpl?.default_vars, n.vars)
+      ? renderTemplateForFormat(fmt, raw, n.name, n.host, n.region, tpl?.default_vars, n.vars, false, {
+          globalVars: buildGlobalPlainMap(),
+          groupVars: buildGroupPlainMap(grp),
+          nodeGroup: grp?.name ?? '',
+        })
       : { rendered: '', unresolved: [] };
+    const secrets = collectDemoSecrets(grp);
+    const redactedRendered = redactDemoText(res.rendered, secrets);
 
     const attachedFilesMeta: Array<{
       rel_path: string;
@@ -1006,6 +1137,7 @@ header {
       hasConfig,
       format: fmt,
       rendered: res.rendered,
+      redactedRendered,
       sha256: hasConfig ? fakeSha(res.rendered) : null,
       unresolved: res.unresolved,
       filesSha256: fakeSha(canonical),
@@ -1015,6 +1147,7 @@ header {
 
   function decorateDemoNode(n: NodeRow, includeLinks: boolean): NodeRow {
     const d = renderDemoDesired(n);
+    const grp = n.group_id ? (nodeGroups.find((g) => g.id === n.group_id) ?? null) : null;
     const reasons: string[] = [];
     if (
       n.active_config_sha256 &&
@@ -1042,6 +1175,9 @@ header {
     }
     const base: NodeRow = {
       ...n,
+      group_id: grp ? grp.id : null,
+      group_name: grp ? grp.name : null,
+      group_color: grp ? grp.color : null,
       has_stored_cert: nodeCertsMap.has(n.id),
       drifted: n.enabled && reasons.length > 0,
       drift_reasons: n.enabled ? reasons : [],
@@ -1082,7 +1218,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.8-demo',
+      panel_version: '0.1.0-rc.9-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1160,6 +1296,7 @@ header {
       const host = String(payload.host ?? '203.0.113.50');
       const port = Number(payload.agent_port ?? 8481);
       const region = String(payload.region ?? 'DE');
+      const groupId = (payload.group_id as string | null) ?? null;
       const templateId = (payload.template_id as string | null) ?? null;
       const fmt: 'caddyfile' | 'json' = payload.format === 'json' ? 'json' : 'caddyfile';
       const vars = (payload.vars as Record<string, unknown>) ?? {};
@@ -1184,14 +1321,15 @@ header {
         region,
         tags: [],
         enabled: true,
+        group_id: groupId,
         template_id: templateId,
         format: fmt,
         override_body: null,
         vars,
         status: 'unknown',
         raddy_healthy: true,
-        raddy_version: 'raddy 0.6.0-rc.14',
-        agent_version: '0.1.0-rc.6',
+        raddy_version: 'raddy 0.6.0-rc.15',
+        agent_version: '0.1.0-rc.7',
         active_config_sha256: null,
         last_deployed_sha256: null,
         last_deployed_files_sha256: null,
@@ -1228,6 +1366,7 @@ header {
       if (payload.host !== undefined) node.host = String(payload.host);
       if (payload.agent_port !== undefined) node.agent_port = Number(payload.agent_port);
       if (payload.region !== undefined) node.region = String(payload.region);
+      if (payload.group_id !== undefined) node.group_id = (payload.group_id as string | null) ?? null;
       if (payload.template_id !== undefined) node.template_id = payload.template_id as string | null;
       if (payload.format === 'caddyfile' || payload.format === 'json') node.format = payload.format;
       if (payload.override_body !== undefined) {
@@ -1325,7 +1464,7 @@ header {
       const d = renderDemoDesired(node);
       return {
         format: d.format,
-        rendered: d.rendered,
+        rendered: d.redactedRendered,
         sha256: d.sha256 ?? fakeSha(''),
         unresolved_vars: d.unresolved,
         files: d.attachedFilesMeta.map(({ rel_path, is_secret, bytes }) => ({
@@ -1335,14 +1474,66 @@ header {
         })),
       };
     },
+    nodeEffectiveVars: async (id): Promise<NodeEffectiveVarsResponse> => {
+      await wait(80);
+      const node = nodes.find((n) => n.id === id);
+      if (!node) throw new Error('Node not found');
+      const tpl = templates.find((t) => t.id === node.template_id) ?? null;
+      const grp = node.group_id ? (nodeGroups.find((g) => g.id === node.group_id) ?? null) : null;
+      const hasCustom = Boolean(node.override_body?.trim());
+      const raw = hasCustom ? (node.override_body ?? '') : (tpl?.body ?? '');
+      const nodeVarsList = Object.entries(node.vars ?? {}).map(([k, v]) => ({
+        key: k,
+        value: typeof v === 'string' ? v : String(v),
+      }));
+      const grpView: NodeGroupRow | null = grp
+        ? {
+            id: grp.id,
+            name: grp.name,
+            description: grp.description,
+            color: grp.color,
+            vars: grp.vars,
+            secret_var_keys: grp.secret_var_keys,
+            sort_order: grp.sort_order,
+            node_count: 0,
+            drifted_count: 0,
+            created_at: grp.created_at,
+            updated_at: grp.updated_at,
+          }
+        : null;
+      const computed = computeClientEffectiveVars({
+        templateBody: raw,
+        globalVars,
+        profileDefaults: tpl?.default_vars ?? null,
+        group: grpView,
+        nodeVarsList,
+        nodeName: node.name,
+        nodeHost: node.host,
+        nodeRegion: node.region,
+      });
+      return {
+        node_id: node.id,
+        node_name: node.name,
+        group_id: grp?.id ?? null,
+        group_name: grp?.name ?? null,
+        group_color: grp?.color ?? null,
+        template_id: tpl?.id ?? null,
+        template_name: tpl?.name ?? null,
+        variables: computed.variables,
+        template_placeholders: computed.templatePlaceholders,
+        unresolved_vars: computed.unresolvedVars,
+      };
+    },
     nodeDiff: async (id): Promise<NodeDiffResponse> => {
       await wait(120);
       const node = nodes.find((n) => n.id === id);
       if (!node) throw new Error('Node not found');
       const d = renderDemoDesired(node);
+      const grp = node.group_id ? (nodeGroups.find((g) => g.id === node.group_id) ?? null) : null;
+      const secrets = collectDemoSecrets(grp);
       const decorated = decorateDemoNode(node, true);
       const lastRev = revisions.find((r) => r.node_id === id && r.status === 'applied');
-      const currentText = lastRev?.rendered_content ?? '';
+      const currentText = redactDemoText(lastRev?.rendered_content ?? '', secrets);
       return {
         has_config: d.hasConfig,
         format: d.format,
@@ -1354,7 +1545,7 @@ header {
         drift_reasons: decorated.drift_reasons ?? [],
         files_changed: (decorated.drift_reasons ?? []).includes('files'),
         files: d.attachedFilesMeta,
-        diff: computeSimpleLineDiff(currentText, d.rendered),
+        diff: computeSimpleLineDiff(currentText, d.redactedRendered),
       };
     },
     syncDriftedNodes: async () => {
@@ -1425,13 +1616,16 @@ header {
     liveConfig: async (id) => {
       const lastRev = revisions.find((r) => r.node_id === id && r.status === 'applied');
       const node = nodes.find((n) => n.id === id);
+      const grp = node?.group_id ? (nodeGroups.find((g) => g.id === node.group_id) ?? null) : null;
+      const secrets = collectDemoSecrets(grp);
       const d = node ? renderDemoDesired(node) : null;
-      const content = lastRev?.rendered_content ?? d?.rendered ?? '';
+      const rawContent = lastRev?.rendered_content ?? d?.rendered ?? '';
+      const content = redactDemoText(rawContent, secrets);
       return {
         path: (node?.format ?? 'caddyfile') === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile',
         exists: Boolean(lastRev),
         content,
-        sha256: lastRev?.sha256 ?? (content ? fakeSha(content) : null),
+        sha256: lastRev?.sha256 ?? (rawContent ? fakeSha(rawContent) : null),
       };
     },
     validateNode: async () => {
@@ -1518,7 +1712,14 @@ header {
       }
       return { ok: true, raddy_healthy: true, error: null };
     },
-    revisions: async (id) => revisions.filter((r) => r.node_id === id),
+    revisions: async (id) => {
+      const node = nodes.find((n) => n.id === id);
+      const grp = node?.group_id ? (nodeGroups.find((g) => g.id === node.group_id) ?? null) : null;
+      const secrets = collectDemoSecrets(grp);
+      return revisions
+        .filter((r) => r.node_id === id)
+        .map((r) => ({ ...r, rendered_content: redactDemoText(r.rendered_content, secrets) }));
+    },
     rollback: async (nodeId, revId) => {
       await wait(320);
       const targetRev = revisions.find((r) => r.id === revId && r.node_id === nodeId);
@@ -1625,8 +1826,9 @@ header {
       templates = next;
       return { ok: true };
     },
-    validateTemplate: async ({ format, body, default_vars }) => {
+    validateTemplate: async ({ format, body, default_vars, group_id }) => {
       await wait(240);
+      const grp = group_id ? (nodeGroups.find((g) => g.id === group_id) ?? null) : null;
       const renderedSim = renderTemplateForFormat(
         format,
         body,
@@ -1636,6 +1838,11 @@ header {
         default_vars,
         undefined,
         format === 'json',
+        {
+          globalVars: buildGlobalPlainMap(),
+          groupVars: buildGroupPlainMap(grp),
+          nodeGroup: grp?.name ?? '',
+        },
       );
       const unresolved = renderedSim.unresolved;
       if (format === 'json') {
@@ -2045,5 +2252,1020 @@ header {
       apiTokens = apiTokens.filter((t) => t.id !== id);
       return { ok: true };
     },
+
+    listGlobalVars: async () =>
+      [...globalVars]
+        .sort((a, b) => a.key.localeCompare(b.key))
+        .map((gv) => ({ ...gv, value: gv.is_secret ? SECRET_VAR_MASK : gv.value })),
+
+    upsertGlobalVar: async (rawKey, payload) => {
+      await wait(150);
+      const key = rawKey.trim();
+      if (!/^[a-zA-Z0-9_.-]{1,128}$/.test(key)) {
+        throw new Error('variable key must match [a-zA-Z0-9_.-]{1,128}');
+      }
+      if (key.startsWith('node.')) {
+        throw new Error('variable keys starting with "node." are reserved built-ins');
+      }
+      if (payload.value === SECRET_VAR_MASK) {
+        throw new Error('refusing to overwrite variable with masked secret placeholder');
+      }
+      const existing = globalVars.find((g) => g.key === key);
+      const isSecret = Boolean(payload.is_secret);
+      const hasNewVal = payload.value !== undefined && payload.value !== null && payload.value !== '';
+      if (existing?.is_secret && !isSecret && !hasNewVal) {
+        throw new Error(
+          'cannot convert a secret variable to plaintext without supplying a new value',
+        );
+      }
+      const now = new Date().toISOString();
+      if (existing) {
+        if (isSecret) {
+          if (hasNewVal) globalSecretValues.set(key, String(payload.value));
+          else if (!existing.is_secret) globalSecretValues.set(key, existing.value);
+          existing.value = SECRET_VAR_MASK;
+        } else {
+          globalSecretValues.delete(key);
+          if (payload.value !== undefined && payload.value !== null) {
+            existing.value = String(payload.value);
+          }
+        }
+        existing.is_secret = isSecret;
+        if (payload.description !== undefined) existing.description = payload.description;
+        existing.updated_at = now;
+        return { ...existing };
+      }
+      if (isSecret && !hasNewVal) {
+        throw new Error('value is required when creating a secret global variable');
+      }
+      const plain = String(payload.value ?? '');
+      if (isSecret) globalSecretValues.set(key, plain);
+      const created: GlobalVarRow = {
+        key,
+        value: isSecret ? SECRET_VAR_MASK : plain,
+        is_secret: isSecret,
+        description: payload.description ?? '',
+        updated_at: now,
+      };
+      globalVars = [...globalVars, created];
+      return { ...created };
+    },
+
+    deleteGlobalVar: async (key) => {
+      await wait(120);
+      globalVars = globalVars.filter((g) => g.key !== key);
+      globalSecretValues.delete(key);
+      return { ok: true };
+    },
+
+    listNodeGroups: async () =>
+      [...nodeGroups]
+        .sort((a, b) => a.sort_order - b.sort_order || a.name.localeCompare(b.name))
+        .map((g) => {
+          const members = nodes.filter((n) => n.group_id === g.id);
+          const drifted = members.filter((n) => decorateDemoNode(n, false).drifted).length;
+          return {
+            id: g.id,
+            name: g.name,
+            description: g.description,
+            color: g.color,
+            vars: { ...g.vars },
+            secret_var_keys: [...g.secret_var_keys].sort(),
+            sort_order: g.sort_order,
+            node_count: members.length,
+            drifted_count: drifted,
+            created_at: g.created_at,
+            updated_at: g.updated_at,
+          };
+        }),
+
+    createNodeGroup: async (payload) => {
+      await wait(160);
+      const trimmed = payload.name.trim();
+      if (!trimmed) throw new Error('Group name is required');
+      if (nodeGroups.some((g) => g.name.toLowerCase() === trimmed.toLowerCase())) {
+        throw new Error(`Node group "${trimmed}" already exists`);
+      }
+      const color: NodeGroupColor =
+        payload.color && NODE_GROUP_COLORS.includes(payload.color) ? payload.color : 'indigo';
+      const vars: Record<string, string> = {};
+      for (const [k, v] of Object.entries(payload.vars ?? {})) {
+        const tk = k.trim();
+        if (!tk) continue;
+        if (tk.startsWith('node.')) throw new Error('node.* keys are reserved built-ins');
+        vars[tk] = String(v);
+      }
+      const secretValues: Record<string, string> = {};
+      for (const [k, v] of Object.entries(payload.secret_vars ?? {})) {
+        const tk = k.trim();
+        if (!tk || !v) continue;
+        if (tk.startsWith('node.')) throw new Error('node.* keys are reserved built-ins');
+        delete vars[tk];
+        secretValues[tk] = v;
+      }
+      const now = new Date().toISOString();
+      const g: InternalDemoGroup = {
+        id: uid(),
+        name: trimmed,
+        description: payload.description ?? '',
+        color,
+        vars,
+        secret_var_keys: Object.keys(secretValues).sort(),
+        secretValues,
+        sort_order: nodeGroups.length,
+        created_at: now,
+        updated_at: now,
+      };
+      nodeGroups = [...nodeGroups, g];
+      return {
+        id: g.id,
+        name: g.name,
+        description: g.description,
+        color: g.color,
+        vars: { ...g.vars },
+        secret_var_keys: [...g.secret_var_keys],
+        sort_order: g.sort_order,
+        node_count: 0,
+        drifted_count: 0,
+        created_at: g.created_at,
+        updated_at: g.updated_at,
+      };
+    },
+
+    updateNodeGroup: async (id, payload) => {
+      await wait(160);
+      const g = nodeGroups.find((x) => x.id === id);
+      if (!g) throw new Error('Node group not found');
+      if (payload.name !== undefined) {
+        const trimmed = payload.name.trim();
+        if (!trimmed) throw new Error('Group name is required');
+        if (nodeGroups.some((x) => x.id !== id && x.name.toLowerCase() === trimmed.toLowerCase())) {
+          throw new Error(`Node group "${trimmed}" already exists`);
+        }
+        g.name = trimmed;
+      }
+      if (payload.description !== undefined) g.description = payload.description;
+      if (payload.color && NODE_GROUP_COLORS.includes(payload.color)) g.color = payload.color;
+      if (payload.vars !== undefined) {
+        const nextVars: Record<string, string> = {};
+        for (const [k, v] of Object.entries(payload.vars)) {
+          const tk = k.trim();
+          if (!tk) continue;
+          if (tk.startsWith('node.')) throw new Error('node.* keys are reserved built-ins');
+          const strVal = String(v ?? '');
+          if (g.secretValues[tk] && !strVal && payload.secret_vars?.[tk] !== null) {
+            throw new Error(
+              `cannot convert secret group variable "${tk}" to plaintext without a new value`,
+            );
+          }
+          nextVars[tk] = strVal;
+          delete g.secretValues[tk];
+        }
+        g.vars = nextVars;
+      }
+      if (payload.secret_vars !== undefined) {
+        for (const [k, v] of Object.entries(payload.secret_vars)) {
+          const tk = k.trim();
+          if (!tk) continue;
+          if (v === null) {
+            delete g.secretValues[tk];
+          } else if (v === SECRET_VAR_MASK) {
+            throw new Error('refusing to overwrite secret variable with mask placeholder');
+          } else if (v) {
+            delete g.vars[tk];
+            g.secretValues[tk] = v;
+          }
+        }
+      }
+      g.secret_var_keys = Object.keys(g.secretValues).sort();
+      g.updated_at = new Date().toISOString();
+      const members = nodes.filter((n) => n.group_id === g.id);
+      const drifted = members.filter((n) => decorateDemoNode(n, false).drifted).length;
+      return {
+        id: g.id,
+        name: g.name,
+        description: g.description,
+        color: g.color,
+        vars: { ...g.vars },
+        secret_var_keys: [...g.secret_var_keys],
+        sort_order: g.sort_order,
+        node_count: members.length,
+        drifted_count: drifted,
+        created_at: g.created_at,
+        updated_at: g.updated_at,
+      };
+    },
+
+    deleteNodeGroup: async (id) => {
+      await wait(140);
+      nodeGroups = nodeGroups.filter((g) => g.id !== id);
+      for (const n of nodes) {
+        if (n.group_id === id) n.group_id = null;
+      }
+      return { ok: true };
+    },
+
+    deployNodeGroup: async (id) => {
+      await wait(420);
+      const g = nodeGroups.find((x) => x.id === id);
+      if (!g) throw new Error('Node group not found');
+      const members = nodes.filter((n) => n.group_id === id && n.enabled);
+      const now = new Date().toISOString();
+      for (const node of members) {
+        const d = renderDemoDesired(node);
+        const sha = d.sha256 ?? fakeSha(d.rendered);
+        const nextRevNum =
+          revisions
+            .filter((r) => r.node_id === node.id)
+            .reduce((max, r) => Math.max(max, r.revision_num), 0) + 1;
+        node.active_config_sha256 = sha;
+        node.last_deployed_sha256 = sha;
+        node.last_deployed_files_sha256 = d.filesSha256;
+        node.last_error = null;
+        revisions.unshift({
+          id: uid(),
+          node_id: node.id,
+          revision_num: nextRevNum,
+          format: d.format,
+          rendered_content: d.rendered,
+          sha256: sha,
+          status: 'applied',
+          error_output: null,
+          created_by: 'demo',
+          created_at: now,
+          applied_at: now,
+        });
+      }
+      return {
+        ok: true,
+        group_id: g.id,
+        group_name: g.name,
+        total: members.length,
+        deployed: members.length,
+        failed: 0,
+        results: members.map((n) => ({
+          node_id: n.id,
+          node_name: n.name,
+          ok: true,
+          outcome: { ok: true },
+        })),
+      };
+    },
+
+    statsOverview: async (params = {}): Promise<StatsOverviewResponse> => {
+      await wait(90);
+      return buildDemoStats(params);
+    },
+    statsNodes: async (params = {}) => {
+      await wait(80);
+      const full = buildDemoStats(params);
+      return {
+        range: full.range,
+        from: full.from,
+        to: full.to,
+        granularity: full.granularity,
+        bucket_secs: full.bucket_secs,
+        step_secs: full.step_secs,
+        generated_at: full.generated_at,
+        filters: full.filters,
+        summary: full.summary,
+        groups: full.groups,
+        nodes: full.nodes,
+        series: full.series,
+      };
+    },
+    statsSites: async (params = {}) => {
+      await wait(80);
+      const full = buildDemoStats(params);
+      return {
+        range: full.range,
+        from: full.from,
+        to: full.to,
+        granularity: full.granularity,
+        bucket_secs: full.bucket_secs,
+        step_secs: full.step_secs,
+        generated_at: full.generated_at,
+        filters: full.filters,
+        summary: full.summary,
+        sites: full.sites,
+        selected_site: full.selected_site,
+        series: full.series,
+      };
+    },
+    statsStreams: async (params = {}) => {
+      await wait(80);
+      const full = buildDemoStats(params);
+      return {
+        range: full.range,
+        from: full.from,
+        to: full.to,
+        granularity: full.granularity,
+        bucket_secs: full.bucket_secs,
+        step_secs: full.step_secs,
+        generated_at: full.generated_at,
+        filters: full.filters,
+        summary: full.summary,
+        streams: full.streams,
+        l4_backends: full.l4_backends,
+        series: full.series,
+      };
+    },
   };
+
+  function parseDemoDurationRange(raw?: string | null): { secs: number; label: string } {
+    const trimmed = (raw ?? '').trim().toLowerCase();
+    if (!trimmed) return { secs: 3600, label: '1h' };
+    const m = /^(\d+)([mhd])$/.exec(trimmed);
+    if (!m) {
+      throw new Error(`Invalid range "${raw}"; expected preset or <N>m / <N>h / <N>d`);
+    }
+    const count = Number(m[1]);
+    const unit = m[2];
+    const mult = unit === 'm' ? 60 : unit === 'h' ? 3600 : 86_400;
+    const rawSecs = count * mult;
+    const minS = 60;
+    const maxS = 90 * 86_400;
+    const secs = Math.min(maxS, Math.max(minS, rawSecs));
+    const label = rawSecs < minS ? '1m' : rawSecs > maxS ? '90d' : `${count}${unit}`;
+    return { secs, label };
+  }
+
+  function chooseDemoBucketSecs(spanSecs: number, gran: '1m' | '1h'): number {
+    const span = Math.max(60, spanSecs);
+    const candidates =
+      gran === '1m'
+        ? [60, 120, 180, 300, 600, 900, 1200, 1800, 3600]
+        : [3600, 7200, 10800, 14400, 21600, 28800, 43200, 64800, 86400];
+    for (const step of candidates) {
+      if (Math.ceil(span / step) <= 105) return step;
+    }
+    return candidates[candidates.length - 1];
+  }
+
+  function buildDemoStats(params: {
+    range?: StatsRangeId;
+    from?: string | null;
+    to?: string | null;
+    group_id?: string | null;
+    node_id?: string | null;
+    site?: string | null;
+  }): StatsOverviewResponse {
+    const nowMs = Date.now();
+    const maxSpanSecs = 90 * 86_400;
+    const cutoff1mMs = nowMs - 48 * 3600 * 1000;
+
+    let fromMs: number;
+    let toMs: number;
+    let rangeLabel: string;
+    let explicitBounds = false;
+
+    const fromRaw = params.from?.trim() || null;
+    const toRaw = params.to?.trim() || null;
+
+    if (fromRaw) {
+      const parsedFrom = Date.parse(fromRaw);
+      if (Number.isNaN(parsedFrom)) throw new Error(`Invalid 'from' timestamp "${fromRaw}"`);
+      const parsedTo = toRaw ? Date.parse(toRaw) : nowMs;
+      if (Number.isNaN(parsedTo)) throw new Error(`Invalid 'to' timestamp "${toRaw}"`);
+      if (parsedFrom >= parsedTo) {
+        throw new Error("'from' timestamp must be strictly earlier than 'to'");
+      }
+      if ((parsedTo - parsedFrom) / 1000 > maxSpanSecs) {
+        throw new Error('Requested time span exceeds maximum allowed 90 days');
+      }
+      fromMs = parsedFrom;
+      toMs = parsedTo;
+      rangeLabel = 'custom';
+      explicitBounds = true;
+    } else if (toRaw) {
+      const parsedTo = Date.parse(toRaw);
+      if (Number.isNaN(parsedTo)) throw new Error(`Invalid 'to' timestamp "${toRaw}"`);
+      const dur = parseDemoDurationRange(params.range);
+      toMs = parsedTo;
+      fromMs = toMs - dur.secs * 1000;
+      rangeLabel = dur.label;
+      explicitBounds = true;
+    } else {
+      const dur = parseDemoDurationRange(params.range);
+      toMs = nowMs;
+      fromMs = nowMs - dur.secs * 1000;
+      rangeLabel = dur.label;
+    }
+
+    const windowSecs = Math.max(1, Math.round((toMs - fromMs) / 1000));
+    const gran: '1m' | '1h' =
+      windowSecs <= 48 * 3600 && fromMs >= cutoff1mMs ? '1m' : '1h';
+    const stepSecs = chooseDemoBucketSecs(windowSecs, gran);
+
+    let alignedStartSec: number;
+    let pointCount: number;
+    if (explicitBounds) {
+      alignedStartSec = Math.floor(fromMs / 1000 / stepSecs) * stepSecs;
+      const toSec = Math.floor(toMs / 1000);
+      const exactBoundary = toMs % (stepSecs * 1000) === 0 && toSec > alignedStartSec;
+      const endForGrid = exactBoundary ? toSec - 1 : Math.max(alignedStartSec, toSec);
+      const lastGrid = Math.floor(endForGrid / stepSecs) * stepSecs;
+      pointCount = Math.max(1, Math.floor((lastGrid - alignedStartSec) / stepSecs) + 1);
+    } else {
+      pointCount = Math.max(1, Math.ceil(windowSecs / stepSecs));
+      const alignedEndSec = Math.floor(nowMs / 1000 / stepSecs) * stepSecs;
+      alignedStartSec = alignedEndSec - (pointCount - 1) * stepSecs;
+    }
+    const spec = { stepSecs, count: pointCount, gran };
+
+    const matchingNodes = nodes.filter((n) => {
+      if (params.group_id && n.group_id !== params.group_id) return false;
+      if (params.node_id && n.id !== params.node_id) return false;
+      return true;
+    });
+    const matchIds = new Set(matchingNodes.map((n) => n.id));
+
+    const demoSiteSpecs = [
+      {
+        site: 'cdn.example.com',
+        tls: true,
+        certDays: 12,
+        nodeShares: [
+          { nodeId: nodeFiId, baseRps: 62, avgMs: 2.3, p95Ms: 7.8 },
+          { nodeId: nodeNlId, baseRps: 34, avgMs: 3.1, p95Ms: 9.6 },
+        ],
+        avgRespBytes: 42_000,
+        avgReqBytes: 1_100,
+        r3Ratio: 0.04,
+        r4Ratio: 0.014,
+        r5Ratio: 0.0012,
+        wafRate: 0.002,
+        rlRate: 0.001,
+      },
+      {
+        site: 'fra1.example.com',
+        tls: true,
+        certDays: 78,
+        nodeShares: [{ nodeId: nodeDeId, baseRps: 74, avgMs: 4.4, p95Ms: 15.2 }],
+        avgRespBytes: 28_500,
+        avgReqBytes: 2_400,
+        r3Ratio: 0.02,
+        r4Ratio: 0.018,
+        r5Ratio: 0.0021,
+        wafRate: 0.0045,
+        rlRate: 0.0025,
+      },
+      {
+        site: 'ams2.example.com',
+        tls: true,
+        certDays: 78,
+        nodeShares: [{ nodeId: nodeNlId, baseRps: 51, avgMs: 5.1, p95Ms: 18.4 }],
+        avgRespBytes: 24_200,
+        avgReqBytes: 1_950,
+        r3Ratio: 0.02,
+        r4Ratio: 0.015,
+        r5Ratio: 0.0015,
+        wafRate: 0.003,
+        rlRate: 0.0015,
+      },
+      {
+        site: 'api.example.com',
+        tls: true,
+        certDays: 78,
+        nodeShares: [
+          { nodeId: nodeDeId, baseRps: 21, avgMs: 10.8, p95Ms: 38.5 },
+          { nodeId: nodeNlId, baseRps: 14, avgMs: 12.1, p95Ms: 43.0 },
+        ],
+        avgRespBytes: 8_400,
+        avgReqBytes: 3_200,
+        r3Ratio: 0.005,
+        r4Ratio: 0.036,
+        r5Ratio: 0.0045,
+        wafRate: 0.008,
+        rlRate: 0.012,
+      },
+      {
+        site: ':80',
+        tls: false,
+        certDays: null,
+        nodeShares: [
+          { nodeId: nodeDeId, baseRps: 4.2, avgMs: 0.6, p95Ms: 1.4 },
+          { nodeId: nodeNlId, baseRps: 3.1, avgMs: 0.7, p95Ms: 1.6 },
+          { nodeId: nodeFiId, baseRps: 2.4, avgMs: 0.6, p95Ms: 1.5 },
+        ],
+        avgRespBytes: 420,
+        avgReqBytes: 340,
+        r3Ratio: 0.88,
+        r4Ratio: 0.09,
+        r5Ratio: 0.0,
+        wafRate: 0.015,
+        rlRate: 0.0,
+      },
+    ];
+
+    // Compute per-site and per-node aggregates
+    const nodeHttpTotals = new Map<
+      string,
+      { r2: number; r3: number; r4: number; r5: number; bi: number; bo: number; rps: number; hbiBps: number; hboBps: number; rl: number; wb: number; ue: number }
+    >();
+    const sitesOut: SiteStatsRow[] = [];
+
+    for (const sp of demoSiteSpecs) {
+      const activeShares = sp.nodeShares.filter((ns) => matchIds.has(ns.nodeId));
+      if (activeShares.length === 0) continue;
+
+      let totR2 = 0;
+      let totR3 = 0;
+      let totR4 = 0;
+      let totR5 = 0;
+      let totBi = 0;
+      let totBo = 0;
+      let liveRps = 0;
+      let liveRx = 0;
+      let liveTx = 0;
+      let weightedAvg = 0;
+      let maxP95 = 0;
+      let rl = 0;
+      let wb = 0;
+      let ue = 0;
+
+      const splits = activeShares.map((ns) => {
+        const nd = matchingNodes.find((x) => x.id === ns.nodeId)!;
+        const grp = nd.group_id ? (nodeGroups.find((g) => g.id === nd.group_id) ?? null) : null;
+        const jitter = 1 + Math.sin(tickCounter * 0.35 + ns.baseRps) * 0.06;
+        const curRps = Number((ns.baseRps * jitter).toFixed(2));
+        const reqs = Math.round(ns.baseRps * windowSecs * 0.94);
+        const r5 = Math.round(reqs * sp.r5Ratio);
+        const r4 = Math.round(reqs * sp.r4Ratio);
+        const r3 = Math.round(reqs * sp.r3Ratio);
+        const r2 = Math.max(0, reqs - r3 - r4 - r5);
+        const bi = Math.round(reqs * sp.avgReqBytes);
+        const bo = Math.round(reqs * sp.avgRespBytes);
+        const nRl = Math.round(reqs * sp.rlRate);
+        const nWb = Math.round(reqs * sp.wafRate);
+        const nUe = Math.max(0, Math.round(r5 * 0.65));
+
+        totR2 += r2;
+        totR3 += r3;
+        totR4 += r4;
+        totR5 += r5;
+        totBi += bi;
+        totBo += bo;
+        liveRps += curRps;
+        const rxBps = Math.round(curRps * sp.avgReqBytes);
+        const txBps = Math.round(curRps * sp.avgRespBytes);
+        liveRx += rxBps;
+        liveTx += txBps;
+        weightedAvg += ns.avgMs * reqs;
+        maxP95 = Math.max(maxP95, ns.p95Ms);
+        rl += nRl;
+        wb += nWb;
+        ue += nUe;
+
+        const curNt = nodeHttpTotals.get(nd.id) ?? {
+          r2: 0,
+          r3: 0,
+          r4: 0,
+          r5: 0,
+          bi: 0,
+          bo: 0,
+          rps: 0,
+          hbiBps: 0,
+          hboBps: 0,
+          rl: 0,
+          wb: 0,
+          ue: 0,
+        };
+        curNt.r2 += r2;
+        curNt.r3 += r3;
+        curNt.r4 += r4;
+        curNt.r5 += r5;
+        curNt.bi += bi;
+        curNt.bo += bo;
+        curNt.rps += curRps;
+        curNt.hbiBps += rxBps;
+        curNt.hboBps += txBps;
+        curNt.rl += nRl;
+        curNt.wb += nWb;
+        curNt.ue += nUe;
+        nodeHttpTotals.set(nd.id, curNt);
+
+        return {
+          node_id: nd.id,
+          node_name: nd.name,
+          region: nd.region,
+          status: nd.status,
+          group_id: grp?.id ?? null,
+          group_name: grp?.name ?? null,
+          group_color: grp?.color ?? null,
+          requests: reqs,
+          live_rps: curRps,
+          bytes_in: bi,
+          bytes_out: bo,
+          avg_ms: ns.avgMs,
+          p95_ms: ns.p95Ms,
+          error_5xx: r5,
+          share_pct: 0,
+        };
+      });
+
+      const totReqs = totR2 + totR3 + totR4 + totR5;
+      const totBytes = totBi + totBo;
+      for (const s of splits) {
+        s.share_pct =
+          totBytes > 0 ? Number((((s.bytes_in + s.bytes_out) / totBytes) * 100).toFixed(1)) : 0;
+      }
+      const avgMs = totReqs > 0 ? Number((weightedAvg / totReqs).toFixed(2)) : 0;
+
+      sitesOut.push({
+        site: sp.site,
+        tls: sp.tls,
+        cert_expiry_secs: sp.certDays !== null ? sp.certDays * 86400 : null,
+        telemetry_source: 'native',
+        nodes_serving: splits.length,
+        node_splits: splits,
+        active_requests: Math.max(1, Math.round(liveRps * 0.08)),
+        total_requests: totReqs,
+        req_2xx: totR2,
+        req_3xx: totR3,
+        req_4xx: totR4,
+        req_5xx: totR5,
+        error_5xx_pct: totReqs > 0 ? Number(((totR5 / totReqs) * 100).toFixed(2)) : 0,
+        live_rps: Number(liveRps.toFixed(2)),
+        live_rx_bps: liveRx,
+        live_tx_bps: liveTx,
+        bytes_in: totBi,
+        bytes_out: totBo,
+        total_bytes: totBytes,
+        traffic_share_pct: 0,
+        avg_ms: avgMs,
+        p50_ms: Number((avgMs * 0.78).toFixed(2)),
+        p95_ms: maxP95,
+        p99_ms: Number((maxP95 * 1.55).toFixed(2)),
+        rate_limited: rl,
+        waf_blocked: wb,
+        upstream_errors: ue,
+      });
+    }
+
+    const grandSiteBytes = sitesOut.reduce((acc, s) => acc + s.total_bytes, 0);
+    for (const s of sitesOut) {
+      s.traffic_share_pct =
+        grandSiteBytes > 0 ? Number(((s.total_bytes / grandSiteBytes) * 100).toFixed(1)) : 0;
+    }
+    sitesOut.sort((a, b) => b.total_bytes - a.total_bytes);
+
+    const nodesOut = matchingNodes.map((n) => {
+      const grp = n.group_id ? (nodeGroups.find((g) => g.id === n.group_id) ?? null) : null;
+      const h = n.last_metrics?.host;
+      const r = n.last_metrics?.raddy;
+      const nt = nodeHttpTotals.get(n.id);
+      const memUsed = h?.memory_used_bytes ?? 0;
+      const memTot = h?.memory_total_bytes ?? 4 * 1024 ** 3;
+      const memPct = Number(((memUsed / memTot) * 100).toFixed(1));
+      const cpu = Number((h?.cpu_usage_percent ?? 12).toFixed(1));
+      const stInBps = r?.stream?.bytes_in_per_sec ?? 0;
+      const stOutBps = r?.stream?.bytes_out_per_sec ?? 0;
+      const stIn = Math.round(stInBps * windowSecs * 0.85);
+      const stOut = Math.round(stOutBps * windowSecs * 0.85);
+      const r2 = nt?.r2 ?? 0;
+      const r3 = nt?.r3 ?? 0;
+      const r4 = nt?.r4 ?? 0;
+      const r5 = nt?.r5 ?? 0;
+      const totReq = r2 + r3 + r4 + r5;
+      const hbi = nt?.bi ?? 0;
+      const hbo = nt?.bo ?? 0;
+      const hbiBps = nt?.hbiBps ?? 0;
+      const hboBps = nt?.hboBps ?? 0;
+      const ac =
+        (r?.active_connections?.http ?? 0) +
+        (r?.active_connections?.https ?? 0) +
+        (r?.active_connections?.stream ?? 0) +
+        (r?.active_connections?.websocket ?? 0);
+
+      return {
+        node_id: n.id,
+        name: n.name,
+        host: n.host,
+        region: n.region,
+        status: n.status,
+        raddy_healthy: n.raddy_healthy,
+        raddy_version: n.raddy_version,
+        agent_version: n.agent_version,
+        group_id: grp?.id ?? null,
+        group_name: grp?.name ?? null,
+        group_color: grp?.color ?? null,
+        cpu_pct: cpu,
+        cpu_avg_range_pct: Number((cpu * 0.94).toFixed(1)),
+        mem_used_bytes: memUsed,
+        mem_total_bytes: memTot,
+        mem_pct: memPct,
+        disk_used_bytes: 18 * 1024 ** 3,
+        disk_total_bytes: 80 * 1024 ** 3,
+        load_avg_1m: h?.load_avg_1m ?? 0.42,
+        host_net_rx_bps: hbiBps + stInBps,
+        host_net_tx_bps: hboBps + stOutBps,
+        net_rx_bytes: hbi + stIn,
+        net_tx_bytes: hbo + stOut,
+        total_requests: totReq,
+        req_2xx: r2,
+        req_3xx: r3,
+        req_4xx: r4,
+        req_5xx: r5,
+        error_5xx_pct: totReq > 0 ? Number(((r5 / totReq) * 100).toFixed(2)) : 0,
+        live_rps: Number((nt?.rps ?? 0).toFixed(2)),
+        http_bytes_in: hbi,
+        http_bytes_out: hbo,
+        live_http_bps_in: hbiBps,
+        live_http_bps_out: hboBps,
+        stream_conns: Math.round((r?.stream?.connections ?? 40) * (windowSecs / 3600)),
+        stream_bytes_in: stIn,
+        stream_bytes_out: stOut,
+        live_stream_bps_in: stInBps,
+        live_stream_bps_out: stOutBps,
+        total_bytes_in: hbi + stIn,
+        total_bytes_out: hbo + stOut,
+        live_bps_in: hbiBps + stInBps,
+        live_bps_out: hboBps + stOutBps,
+        upstream_errors: nt?.ue ?? 0,
+        rate_limited: nt?.rl ?? 0,
+        waf_blocked: nt?.wb ?? 0,
+        active_conns: ac,
+        uptime_secs: r?.uptime_seconds ?? 86400,
+        since_reload_secs: r?.since_reload_seconds ?? 86400,
+        has_site_telemetry: true,
+      };
+    });
+
+    const groupsOut = nodeGroups
+      .filter((g) => !params.group_id || g.id === params.group_id)
+      .map((g) => {
+        const members = nodesOut.filter((n) => n.group_id === g.id);
+        const totReq = members.reduce((a, m) => a + m.total_requests, 0);
+        const r5 = members.reduce((a, m) => a + m.req_5xx, 0);
+        const memU = members.reduce((a, m) => a + m.mem_used_bytes, 0);
+        const memT = members.reduce((a, m) => a + m.mem_total_bytes, 0);
+        return {
+          group_id: g.id,
+          name: g.name,
+          color: g.color,
+          node_count: members.length,
+          online_count: members.filter((m) => m.status === 'online').length,
+          cpu_avg_pct: members.length
+            ? Number((members.reduce((a, m) => a + m.cpu_pct, 0) / members.length).toFixed(1))
+            : 0,
+          mem_used_bytes: memU,
+          mem_total_bytes: memT,
+          mem_pct: memT > 0 ? Number(((memU / memT) * 100).toFixed(1)) : 0,
+          total_requests: totReq,
+          live_rps: Number(members.reduce((a, m) => a + m.live_rps, 0).toFixed(2)),
+          error_5xx_pct: totReq > 0 ? Number(((r5 / totReq) * 100).toFixed(2)) : 0,
+          http_bytes_in: members.reduce((a, m) => a + m.http_bytes_in, 0),
+          http_bytes_out: members.reduce((a, m) => a + m.http_bytes_out, 0),
+          stream_bytes_in: members.reduce((a, m) => a + m.stream_bytes_in, 0),
+          stream_bytes_out: members.reduce((a, m) => a + m.stream_bytes_out, 0),
+          total_bytes_in: members.reduce((a, m) => a + m.total_bytes_in, 0),
+          total_bytes_out: members.reduce((a, m) => a + m.total_bytes_out, 0),
+          live_bps_in: members.reduce((a, m) => a + m.live_bps_in, 0),
+          live_bps_out: members.reduce((a, m) => a + m.live_bps_out, 0),
+          active_conns: members.reduce((a, m) => a + m.active_conns, 0),
+        };
+      });
+
+    const selectedSite = params.site
+      ? (sitesOut.find((s) => s.site === params.site) ?? null)
+      : null;
+
+    const baseRps = selectedSite
+      ? selectedSite.live_rps
+      : nodesOut.reduce((a, n) => a + n.live_rps, 0);
+    const baseHttpIn = selectedSite
+      ? selectedSite.live_rx_bps
+      : nodesOut.reduce((a, n) => a + n.live_http_bps_in, 0);
+    const baseHttpOut = selectedSite
+      ? selectedSite.live_tx_bps
+      : nodesOut.reduce((a, n) => a + n.live_http_bps_out, 0);
+    const baseStIn = selectedSite ? 0 : nodesOut.reduce((a, n) => a + n.live_stream_bps_in, 0);
+    const baseStOut = selectedSite ? 0 : nodesOut.reduce((a, n) => a + n.live_stream_bps_out, 0);
+    const baseAvgMs = selectedSite?.avg_ms ?? 4.8;
+    const baseP95Ms = selectedSite?.p95_ms ?? 16.4;
+    const baseCpu = nodesOut.length
+      ? nodesOut.reduce((a, n) => a + n.cpu_pct, 0) / nodesOut.length
+      : 18;
+    const baseMem = nodesOut.length
+      ? nodesOut.reduce((a, n) => a + n.mem_pct, 0) / nodesOut.length
+      : 22;
+    const baseConns = nodesOut.reduce((a, n) => a + n.active_conns, 0);
+
+    const series: StatsSeriesPoint[] = Array.from({ length: spec.count }, (_, idx) => {
+      const tsSec = alignedStartSec + idx * spec.stepSecs;
+      const wave1 = Math.sin(idx * 0.24 + 0.7);
+      const wave2 = Math.cos(idx * 0.15 + 1.4);
+      const factor = Math.max(0.45, 1 + wave1 * 0.18 + wave2 * 0.09);
+
+      const rpsTot = Number((baseRps * factor).toFixed(2));
+      const rps5 = Number((rpsTot * 0.0022 * (1 + Math.max(0, wave2))).toFixed(2));
+      const rps4 = Number((rpsTot * 0.019).toFixed(2));
+      const rps3 = Number((rpsTot * 0.045).toFixed(2));
+      const rps2 = Number(Math.max(0, rpsTot - rps3 - rps4 - rps5).toFixed(2));
+
+      const hIn = Math.round(baseHttpIn * factor);
+      const hOut = Math.round(baseHttpOut * factor);
+      const sIn = Math.round(baseStIn * (0.95 + wave2 * 0.12));
+      const sOut = Math.round(baseStOut * (0.95 + wave1 * 0.12));
+
+      return {
+        ts: new Date(tsSec * 1000).toISOString(),
+        rps_total: rpsTot,
+        rps_2xx: rps2,
+        rps_3xx: rps3,
+        rps_4xx: rps4,
+        rps_5xx: rps5,
+        req_total: Math.round(rpsTot * spec.stepSecs),
+        req_2xx: Math.round(rps2 * spec.stepSecs),
+        req_3xx: Math.round(rps3 * spec.stepSecs),
+        req_4xx: Math.round(rps4 * spec.stepSecs),
+        req_5xx: Math.round(rps5 * spec.stepSecs),
+        http_bps_in: hIn,
+        http_bps_out: hOut,
+        stream_bps_in: sIn,
+        stream_bps_out: sOut,
+        total_bps_in: hIn + sIn,
+        total_bps_out: hOut + sOut,
+        cpu_avg: Number(clamp(baseCpu * (0.92 + wave1 * 0.15), 3, 95).toFixed(1)),
+        cpu_max: Number(clamp(baseCpu * 1.25, 5, 98).toFixed(1)),
+        mem_pct: Number(clamp(baseMem + wave2 * 1.8, 8, 92).toFixed(1)),
+        active_conns: Math.max(4, Math.round(baseConns * factor)),
+        avg_ms: Number((baseAvgMs * (0.94 + Math.abs(wave1) * 0.14)).toFixed(2)),
+        p95_ms: Number((baseP95Ms * (0.92 + Math.abs(wave2) * 0.22)).toFixed(2)),
+        rate_limited: Math.max(0, Math.round(rpsTot * 0.002 * spec.stepSecs)),
+        waf_blocked: Math.max(0, Math.round(rpsTot * 0.003 * spec.stepSecs)),
+        upstream_errors: Math.max(0, Math.round(rps5 * 0.5 * spec.stepSecs)),
+      };
+    });
+
+    const sumR2 = selectedSite
+      ? selectedSite.req_2xx
+      : nodesOut.reduce((a, n) => a + n.req_2xx, 0);
+    const sumR3 = selectedSite
+      ? selectedSite.req_3xx
+      : nodesOut.reduce((a, n) => a + n.req_3xx, 0);
+    const sumR4 = selectedSite
+      ? selectedSite.req_4xx
+      : nodesOut.reduce((a, n) => a + n.req_4xx, 0);
+    const sumR5 = selectedSite
+      ? selectedSite.req_5xx
+      : nodesOut.reduce((a, n) => a + n.req_5xx, 0);
+    const totReqs = sumR2 + sumR3 + sumR4 + sumR5;
+    const sumHIn = selectedSite
+      ? selectedSite.bytes_in
+      : nodesOut.reduce((a, n) => a + n.http_bytes_in, 0);
+    const sumHOut = selectedSite
+      ? selectedSite.bytes_out
+      : nodesOut.reduce((a, n) => a + n.http_bytes_out, 0);
+    const sumSIn = selectedSite ? 0 : nodesOut.reduce((a, n) => a + n.stream_bytes_in, 0);
+    const sumSOut = selectedSite ? 0 : nodesOut.reduce((a, n) => a + n.stream_bytes_out, 0);
+
+    return {
+      range: rangeLabel,
+      from: new Date(fromMs).toISOString(),
+      to: new Date(toMs).toISOString(),
+      granularity: spec.gran,
+      bucket_secs: spec.stepSecs,
+      step_secs: spec.stepSecs,
+      generated_at: new Date().toISOString(),
+      filters: {
+        group_id: params.group_id ?? null,
+        node_id: params.node_id ?? null,
+        site: params.site ?? null,
+      },
+      summary: {
+        total_nodes: matchingNodes.length,
+        online_nodes: matchingNodes.filter((n) => n.status === 'online').length,
+        degraded_nodes: matchingNodes.filter((n) => n.status === 'degraded').length,
+        offline_nodes: matchingNodes.filter((n) => n.status === 'offline').length,
+        total_requests: totReqs,
+        req_2xx: sumR2,
+        req_3xx: sumR3,
+        req_4xx: sumR4,
+        req_5xx: sumR5,
+        error_5xx_pct: totReqs > 0 ? Number(((sumR5 / totReqs) * 100).toFixed(2)) : 0,
+        client_4xx_pct: totReqs > 0 ? Number(((sumR4 / totReqs) * 100).toFixed(2)) : 0,
+        live_rps: Number(baseRps.toFixed(2)),
+        avg_rps: Number((totReqs / Math.max(1, windowSecs)).toFixed(2)),
+        http_bytes_in: sumHIn,
+        http_bytes_out: sumHOut,
+        live_http_bps_in: baseHttpIn,
+        live_http_bps_out: baseHttpOut,
+        stream_conns: nodesOut.reduce((a, n) => a + n.stream_conns, 0),
+        stream_bytes_in: sumSIn,
+        stream_bytes_out: sumSOut,
+        live_stream_bps_in: baseStIn,
+        live_stream_bps_out: baseStOut,
+        total_bytes_in: sumHIn + sumSIn,
+        total_bytes_out: sumHOut + sumSOut,
+        live_bps_in: baseHttpIn + baseStIn,
+        live_bps_out: baseHttpOut + baseStOut,
+        avg_latency_ms: baseAvgMs,
+        p50_latency_ms: Number((baseAvgMs * 0.78).toFixed(2)),
+        p95_latency_ms: baseP95Ms,
+        p99_latency_ms: Number((baseP95Ms * 1.52).toFixed(2)),
+        active_connections: {
+          total: baseConns,
+          http: Math.round(baseConns * 0.08),
+          https: Math.round(baseConns * 0.54),
+          stream: Math.round(baseConns * 0.35),
+          websocket: Math.max(0, baseConns - Math.round(baseConns * 0.97)),
+        },
+        pool: {
+          hits: 56_800,
+          dials: 1_920,
+          hit_rate_pct: 96.7,
+          active_conns: 48,
+          active_streams: Math.round(baseConns * 0.62),
+          waiters: 0,
+          acquire_errors: 0,
+          acquire_timeouts: 0,
+        },
+        static_cache: {
+          hits: 128_400,
+          misses: 9_120,
+          hit_rate_pct: 93.4,
+        },
+        security: {
+          rate_limited: nodesOut.reduce((a, n) => a + n.rate_limited, 0),
+          waf_blocked: nodesOut.reduce((a, n) => a + n.waf_blocked, 0),
+          waf_detected: Math.round(nodesOut.reduce((a, n) => a + n.waf_blocked, 0) * 1.6),
+          per_ip_rejected: 14,
+          upstream_errors: nodesOut.reduce((a, n) => a + n.upstream_errors, 0),
+        },
+      },
+      series,
+      groups: groupsOut,
+      nodes: nodesOut,
+      sites: sitesOut,
+      selected_site: selectedSite,
+      streams: [
+        {
+          listener: '0.0.0.0:443',
+          sni: '*.edge-relay.example',
+          mode: 'tls_passthrough',
+          nodes_serving: matchIds.has(nodeUsId) ? 1 : 0,
+          active_conns: matchIds.has(nodeUsId) ? 88 : 0,
+          total_conns: 14_820,
+          range_conns: Math.round(88 * (windowSecs / 120)),
+          bytes_in: Math.round(sumSIn * 0.62),
+          bytes_out: Math.round(sumSOut * 0.62),
+          total_bytes: Math.round((sumSIn + sumSOut) * 0.62),
+          dial_errors: 2,
+        },
+        {
+          listener: '0.0.0.0:8443',
+          sni: '*',
+          mode: 'tcp',
+          nodes_serving: (matchIds.has(nodeDeId) ? 1 : 0) + (matchIds.has(nodeNlId) ? 1 : 0),
+          active_conns: (matchIds.has(nodeDeId) ? 64 : 0) + (matchIds.has(nodeNlId) ? 42 : 0),
+          total_conns: 21_340,
+          range_conns: Math.round(106 * (windowSecs / 120)),
+          bytes_in: Math.round(sumSIn * 0.38),
+          bytes_out: Math.round(sumSOut * 0.38),
+          total_bytes: Math.round((sumSIn + sumSOut) * 0.38),
+          dial_errors: 0,
+        },
+      ].filter((s) => s.nodes_serving > 0),
+      l4_backends: [
+        {
+          node_id: nodeUsId,
+          node_name: 'US-NYC-1',
+          region: 'US',
+          listener: '0.0.0.0:443',
+          upstream: '185.199.108.14:443',
+          healthy: true,
+          active_conns: 88,
+          total_conns: 14_820,
+          dial_errors: 2,
+          latency_ms: 14.6,
+        },
+        {
+          node_id: nodeDeId,
+          node_name: 'DE-FRA-1',
+          region: 'DE',
+          listener: '0.0.0.0:8443',
+          upstream: '10.20.0.12:8443',
+          healthy: true,
+          active_conns: 64,
+          total_conns: 12_910,
+          dial_errors: 0,
+          latency_ms: 1.35,
+        },
+        {
+          node_id: nodeNlId,
+          node_name: 'NL-AMS-2',
+          region: 'NL',
+          listener: '0.0.0.0:8443',
+          upstream: '10.20.0.14:8443',
+          healthy: true,
+          active_conns: 42,
+          total_conns: 8_430,
+          dial_errors: 0,
+          latency_ms: 1.82,
+        },
+      ].filter((b) => matchIds.has(b.node_id)),
+    };
+  }
 }
