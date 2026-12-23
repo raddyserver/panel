@@ -201,15 +201,17 @@ export default function App() {
     if (liveInFlightRef.current || document.hidden) return;
     liveInFlightRef.current = true;
     try {
-      const [d, n, ng, c] = await Promise.all([
+      const [d, n, ng, gv, c] = await Promise.all([
         api.dashboard(),
         api.listNodes(),
         api.listNodeGroups(),
+        api.listGlobalVars(),
         hasIssuingCertRef.current ? api.listCertificates() : Promise.resolve(null),
       ]);
       setDashboard(d);
       setNodes(n);
       setNodeGroups(ng);
+      setGlobalVars(gv);
       if (c) setCertificates(c);
       setLiveTick((v) => v + 1);
     } catch (e) {
@@ -464,6 +466,7 @@ export default function App() {
             onSelectProfile={(id) => navigate('profiles', id)}
             onReorderProfiles={reorderTemplates}
             onOpenNode={openNodeById}
+            onOpenGlobalVars={(varKey) => openGlobalVarsModal(varKey ?? null)}
             onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}

@@ -4,6 +4,27 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.12] - 2026-12-23
+
+### Changed
+
+- **Bundled stable `raddy v0.6.0` validator & node image defaults (`Dockerfile`, `src/api.rs`, `src/mcp.rs`, `deploy/`, `web/src/demoApi.ts`, `README.md`, `README.ru.md`)**:
+  - Updated the bundled offline validator inside `ghcr.io/raddyserver/panel:v0.1.0-rc.12` / `raddyserver/panel:v0.1.0-rc.12` and the default `RADDY_IMAGE` written into generated node `compose.yaml` snippets to stable `ghcr.io/raddyserver/raddy:v0.6.0`.
+- **Nodes list cleanup (`web/src/pages/NodesPage.tsx`, `README.md`, `README.ru.md`)**:
+  - Removed the redundant quick **Setup / Config** icon button and overflow item from the general nodes list (Cards, Rows, and Table views), leaving the dedicated **Setup** tab inside the node drawer.
+
+### Fixed
+
+- **Statistics time-series rollover, boundary-splitting & multi-node staggered poll normalization (`src/stats.rs`, `src/poller.rs`)**:
+  - Persisted rollup buckets (`record_poll_rollups`) before advancing `nodes.last_seen_at`, eliminating the brief read race between node timestamps and bucket rows.
+  - Added `split_batch_for_granularity` to proportionally distribute boundary-straddling poll deltas across overlapped `1m`/`1h` buckets with exact integer counter conservation (`sum(parts) == total`) and final-bucket gauge isolation.
+  - Added `build_aligned_series_points` to compute tail-bucket rates per node against each fresh node's actual polled coverage (`min(last_seen_at, ep_end) - ep`) with live-rate fallback on newly opened buckets before a node's first poll lands, eliminating `0 bps` cliff drops at minute/hour rollovers, early-poll spikes, and mid-interval dips while still reporting `0` for offline/stale nodes.
+- **Global Variables live sync, Studio `Variables` visibility & `GlobalVarsModal` draft safety (`web/src/App.tsx`, `web/src/pages/ProfilesPage.tsx`, `web/src/components/modals/GlobalVarsModal.tsx`, `web/src/components/modals/NodeGroupsModal.tsx`, `web/src/i18n.tsx`)**:
+  - Added `api.listGlobalVars()` to `refreshLive` so cluster Global Variables stay live-synced every 5s and on tab focus alongside Node Groups.
+  - Excluded Global- and Group-covered placeholders from `missingTemplateVars` on `ProfilesPage`, added a **Global Variables** card in the Profile Studio `Variables` tab, wired clicking unresolved placeholder badges to open `GlobalVarsModal` pre-filled with the key, auto-stripped `{`/`}` when pasting `{{key}}` into variable key inputs, and auto-saved valid pending drafts when clicking **Done** in `GlobalVarsModal`.
+
+**Full Changelog**: https://github.com/raddyserver/panel/compare/v0.1.0-rc.11...v0.1.0-rc.12
+
 ## [0.1.0-rc.11] - 2026-12-23
 
 ### Added

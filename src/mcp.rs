@@ -44,7 +44,7 @@ Key operational rules:
    - Minimal HTTP starter: `:80 { respond \"Hello world from Raddy!\" }`
    - Built-in local/internal PKI (Raddy v0.6+): `tls internal` (or `tls internal { on_demand }` for catchall/dynamic SNI).
    - Panel-managed Self-Signed or ACME DNS-01 certificates: attach the certificate to the node and reference `tls managed/certs/<cert-name>.crt managed/certs/<cert-name>.key` (wildcards `*.example.com` automatically deduplicate single-label subdomains while preserving apex `example.com`).
-   - Layer 4 TCP, TLS, UDP & QUIC SNI (`v0.6.0-rc.17+`): `tcp://`, `tls://`, `udp://:port` (`idle_timeout`, `max_sessions`), `quic://sni:443` (RFC 9000 Initial decryption & SNI passthrough, including multi-packet PQ ClientHello and HTTP/3 coexistence), and port ranges `:10000-10099` (`<= 1024` ports, 1:1 upstream port offset or `{port}`).
+   - Layer 4 TCP, TLS, UDP & QUIC SNI (`v0.6.0+`): `tcp://`, `tls://`, `udp://:port` (`idle_timeout`, `max_sessions`), `quic://sni:443` (RFC 9000 Initial decryption & SNI passthrough, including multi-packet PQ ClientHello and HTTP/3 coexistence), and port ranges `:10000-10099` (`<= 1024` ports, 1:1 upstream port offset or `{port}`).
 4. Safe change workflow:
    - Read `raddy://syntax/reference` before authoring unfamiliar Raddy directives.
    - Always call `validate_template` (which runs offline `raddy validate` on the panel) before `create_profile` or `update_profile`.
@@ -232,7 +232,7 @@ tls://edge.internal:8443 {
 }
 ```
 
-## 7. Layer 4 UDP, QUIC SNI Passthrough & Port Ranges (`udp://`, `quic://`, `:start-end`, `{port}` — Raddy `v0.6.0-rc.17+`)
+## 7. Layer 4 UDP, QUIC SNI Passthrough & Port Ranges (`udp://`, `quic://`, `:start-end`, `{port}` — Raddy `v0.6.0+`)
 
 ### Raw UDP Datagram Proxy (`udp://`)
 ```caddyfile

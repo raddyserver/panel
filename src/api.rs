@@ -1501,7 +1501,7 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.17";
+const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0";
 const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.9";
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {

@@ -58,7 +58,7 @@ function buildDemoComposeYaml(
   const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.17${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.0${raddyEntrypoint}
     restart: unless-stopped
     network_mode: host
     cap_add:
@@ -793,7 +793,7 @@ header {
       vars: { domain: 'fra1.example.com', upstream: 'h2c+unix///run/xray/xhttp.sock' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.17',
+      raddy_version: 'raddy 0.6.0',
       agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('de-fra-1'),
       last_deployed_sha256: fakeSha('de-fra-1'),
@@ -820,7 +820,7 @@ header {
       vars: { domain: 'ams2.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.17',
+      raddy_version: 'raddy 0.6.0',
       agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('nl-ams-2'),
       last_deployed_sha256: fakeSha('nl-ams-2'),
@@ -847,7 +847,7 @@ header {
       vars: { domain: 'cdn.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.17',
+      raddy_version: 'raddy 0.6.0',
       agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('fi-hel-1'),
       last_deployed_sha256: fakeSha('fi-hel-1'),
@@ -874,7 +874,7 @@ header {
       vars: {},
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.17',
+      raddy_version: 'raddy 0.6.0',
       agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('us-nyc-1'),
       last_deployed_sha256: fakeSha('us-nyc-1'),
@@ -1243,7 +1243,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.11-demo',
+      panel_version: '0.1.0-rc.12-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1353,7 +1353,7 @@ header {
         vars,
         status: 'unknown',
         raddy_healthy: true,
-        raddy_version: 'raddy 0.6.0-rc.17',
+        raddy_version: 'raddy 0.6.0',
         agent_version: '0.1.0-rc.9',
         active_config_sha256: null,
         last_deployed_sha256: null,

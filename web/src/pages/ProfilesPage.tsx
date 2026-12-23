@@ -5,6 +5,7 @@ import {
   ChevronRight,
   Code2,
   Copy,
+  Globe,
   GripVertical,
   Layers,
   Loader2,
@@ -134,6 +135,7 @@ export function ProfilesPage({
   onSelectProfile,
   onReorderProfiles,
   onOpenNode,
+  onOpenGlobalVars,
   onRefresh,
   onConfirm,
   notify,
@@ -147,6 +149,7 @@ export function ProfilesPage({
   onSelectProfile: (id: string | null) => void;
   onReorderProfiles: (ids: string[]) => Promise<void>;
   onOpenNode: (nodeId: string) => void;
+  onOpenGlobalVars?: (varKey?: string | null) => void;
   onRefresh: () => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
@@ -266,11 +269,6 @@ export function ProfilesPage({
 
   const detectedVars = useMemo(() => orderedVarEntries.map((e) => e.key), [orderedVarEntries]);
 
-  const missingTemplateVars = useMemo(() => {
-    const existing = new Set(varsList.map((r) => r.key.trim()).filter(Boolean));
-    return detectedVars.filter((v) => !v.startsWith('node.') && !existing.has(v));
-  }, [detectedVars, varsList]);
-
   const definedVarsCount = varsList.filter((r) => r.key.trim()).length;
 
   const selectedValidateGroup = useMemo(
@@ -278,9 +276,27 @@ export function ProfilesPage({
     [nodeGroups, validateGroupId],
   );
 
+  const globalByKey = useMemo(
+    () => new Map(globalVars.map((gv) => [gv.key.trim(), gv])),
+    [globalVars],
+  );
+
+  const missingTemplateVars = useMemo(() => {
+    const existing = new Set(varsList.map((r) => r.key.trim()).filter(Boolean));
+    const groupVars = selectedValidateGroup?.vars ?? {};
+    const groupSecrets = new Set(selectedValidateGroup?.secret_var_keys ?? []);
+    return detectedVars.filter(
+      (v) =>
+        !v.startsWith('node.') &&
+        !existing.has(v) &&
+        !globalByKey.has(v) &&
+        !(selectedValidateGroup && (groupSecrets.has(v) || v in groupVars)),
+    );
+  }, [detectedVars, varsList, globalByKey, selectedValidateGroup]);
+
   const editorCompletionVars = useMemo(() => {
     const keys = new Set<string>(detectedVars);
-    for (const gv of globalVars) keys.add(gv.key);
+    for (const gv of globalVars) keys.add(gv.key.trim());
     for (const row of varsList) {
       if (row.key.trim()) keys.add(row.key.trim());
     }
@@ -298,7 +314,6 @@ export function ProfilesPage({
 
   const detectedCoverage = useMemo(() => {
     const placeholders = extractTemplatePlaceholders(body);
-    const globalByKey = new Map(globalVars.map((gv) => [gv.key, gv]));
     const profileByKey = new Map<string, string>();
     for (const row of varsList) {
       if (row.key.trim()) profileByKey.set(row.key.trim(), row.value);
@@ -330,7 +345,7 @@ export function ProfilesPage({
       }
       return { key, source, isSecret, previewValue };
     });
-  }, [body, globalVars, varsList, selectedValidateGroup]);
+  }, [body, globalByKey, varsList, selectedValidateGroup]);
 
   const handleSave = useCallback(async (): Promise<boolean> => {
     if (!activeProfile) return false;
@@ -737,6 +752,10 @@ export function ProfilesPage({
                                   : `{{${key}}} = ${previewValue}`
                               }
                               onClick={() => {
+                                if (source === 'unresolved' && onOpenGlobalVars) {
+                                  onOpenGlobalVars(key);
+                                  return;
+                                }
                                 if (copyText(`{{${key}}}`)) {
                                   setCopiedVarKey(key);
                                   if (copyVarTimerRef.current !== null) {
@@ -932,6 +951,80 @@ export function ProfilesPage({
                               ) : (
                                 <Copy className="h-3 w-3 text-[#697084]" />
                               )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Cluster Global Variables Card */}
+                  <div className="space-y-3 rounded-2xl border border-white/[0.06] bg-[#11141c] p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-[#eceef2]">
+                        <Globe className="h-3.5 w-3.5 text-sky-300" />
+                        <span>{t('nav.globalVars')}</span>
+                        <span className="ml-0.5 text-[11px] font-normal text-[#697084] tabular-nums">
+                          {globalVars.length}
+                        </span>
+                      </span>
+                      {onOpenGlobalVars && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenGlobalVars(null)}
+                          className="inline-flex items-center gap-1 rounded-lg bg-sky-500/12 px-2.5 py-1 text-[11px] font-medium text-sky-200 transition-colors hover:bg-sky-500/20 hover:text-sky-100"
+                        >
+                          <span>{t('gvars.manageBtn')}</span>
+                        </button>
+                      )}
+                    </div>
+
+                    {globalVars.length === 0 ? (
+                      <p className="text-[11px] text-[#697084]">{t('gvars.empty')}</p>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {globalVars.map((gv) => {
+                          const key = gv.key.trim();
+                          const used = detectedVars.includes(key);
+                          const copied = copiedVarKey === `global:${key}`;
+                          return (
+                            <button
+                              key={gv.key}
+                              type="button"
+                              title={
+                                gv.is_secret
+                                  ? `{{${key}}} = ${SECRET_VAR_MASK}`
+                                  : `{{${key}}} = ${gv.value || '""'}`
+                              }
+                              onClick={() => {
+                                if (copyText(`{{${key}}}`)) {
+                                  setCopiedVarKey(`global:${key}`);
+                                  if (copyVarTimerRef.current !== null) {
+                                    window.clearTimeout(copyVarTimerRef.current);
+                                  }
+                                  copyVarTimerRef.current = window.setTimeout(() => {
+                                    copyVarTimerRef.current = null;
+                                    setCopiedVarKey((cur) =>
+                                      cur === `global:${key}` ? null : cur,
+                                    );
+                                  }, 1400);
+                                }
+                              }}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-2 py-0.5 text-[11px] transition-colors ${
+                                used
+                                  ? SOURCE_BADGE_STYLES.global
+                                  : 'border-white/[0.07] bg-[#0f1218] text-[#98a0b4] hover:border-sky-400/30 hover:text-sky-200'
+                              }`}
+                            >
+                              <span className="code-font font-medium">{`{{${key}}}`}</span>
+                              {gv.is_secret ? (
+                                <Lock className="h-2.5 w-2.5 opacity-80" />
+                              ) : (
+                                <span className="max-w-[140px] truncate opacity-75">
+                                  = {gv.value || '""'}
+                                </span>
+                              )}
+                              {copied && <Check className="h-2.5 w-2.5 text-emerald-300" />}
                             </button>
                           );
                         })}

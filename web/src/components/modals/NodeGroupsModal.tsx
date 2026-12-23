@@ -392,7 +392,9 @@ export function NodeGroupsModal({
                   >
                     <input
                       value={row.key}
-                      onChange={(e) => updateRow(row.id, { key: e.target.value })}
+                      onChange={(e) =>
+                        updateRow(row.id, { key: e.target.value.replace(/[{}]/g, '') })
+                      }
                       placeholder={t('groups.varKeyPlaceholder')}
                       spellCheck={false}
                       autoCorrect="off"

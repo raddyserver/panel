@@ -119,6 +119,14 @@ async fn poll_one_node_inner(
             let mut payload = serde_json::to_value(&metrics).unwrap_or_default();
             let rollup_batch = crate::stats::process_polled_metrics(&mut payload, fresh_prev, now);
 
+            // Persist rollup buckets BEFORE advancing `nodes.last_seen_at` so analytics queries
+            // that read `last_seen_at` always see the corresponding bucket rows already committed.
+            if let Err(err) =
+                crate::stats::record_poll_rollups(&state.db, node_id, &rollup_batch).await
+            {
+                debug!(%node_id, %err, "failed to persist stats rollup buckets");
+            }
+
             let res = sqlx::query(
                 "UPDATE nodes
                  SET status = $2,
@@ -146,11 +154,6 @@ async fn poll_one_node_inner(
             if let Err(err) = res {
                 warn!(%node_id, %err, "failed to update polled node status");
                 return;
-            }
-            if let Err(err) =
-                crate::stats::record_poll_rollups(&state.db, node_id, &rollup_batch).await
-            {
-                debug!(%node_id, %err, "failed to persist stats rollup buckets");
             }
             if record_history
                 && let Err(err) =

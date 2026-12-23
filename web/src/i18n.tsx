@@ -663,6 +663,9 @@ const ru = {
   'gvars.deletedToast': 'Удалена глобальная переменная «{key}»',
   'gvars.deleteTitle': 'Удалить глобальную переменную «{key}»?',
   'gvars.deleteDesc': 'Ноды, использующие {{{key}}} без переопределения в профиле/группе/ноде, станут неразрешёнными.',
+  'gvars.keyInvalidHint': 'Допустимы только буквы, цифры, _, . и - (кроме префикса node.)',
+  'gvars.valueRequiredHint': 'Укажите значение переменной перед сохранением',
+  'gvars.manageBtn': 'Управление',
 
   'groups.title': 'Группы нод',
   'groups.subtitle': 'Объединение нод по окружениям/тирам, общие переменные группы и групповой деплой',
@@ -707,7 +710,7 @@ const ru = {
   'cascade.source.unresolved': 'Не задана',
   'cascade.overrides': 'перекрывает: {layers}',
   'cascade.detectedBarTitle': 'Переменные шаблона',
-  'cascade.needsNodeOrGroup': 'нужна Group/Node',
+  'cascade.needsNodeOrGroup': 'нужна Global/Group/Node',
   'cascade.validateWithGroup': 'Проверка с группой:',
   'cascade.noGroupPreview': 'Без группы (только Global + Profile)',
 
@@ -1517,6 +1520,9 @@ const en: Record<TranslationKey, string> = {
   'gvars.deletedToast': 'Deleted global variable "{key}"',
   'gvars.deleteTitle': 'Delete global variable "{key}"?',
   'gvars.deleteDesc': 'Nodes referencing {{{key}}} without a profile, group, or node override will have an unresolved variable.',
+  'gvars.keyInvalidHint': 'Only letters, digits, _, ., and - are allowed (except reserved node.*)',
+  'gvars.valueRequiredHint': 'Enter a variable value before saving',
+  'gvars.manageBtn': 'Manage',
 
   'groups.title': 'Node Groups',
   'groups.subtitle': 'Organize nodes by tier/environment with shared group variables and 1-click group deploy',
@@ -1561,7 +1567,7 @@ const en: Record<TranslationKey, string> = {
   'cascade.source.unresolved': 'Unresolved',
   'cascade.overrides': 'overrides: {layers}',
   'cascade.detectedBarTitle': 'Detected Placeholders',
-  'cascade.needsNodeOrGroup': 'needs Group/Node',
+  'cascade.needsNodeOrGroup': 'needs Global/Group/Node',
   'cascade.validateWithGroup': 'Validate with group:',
   'cascade.noGroupPreview': 'No group (Global + Profile only)',
 

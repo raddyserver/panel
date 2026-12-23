@@ -82,11 +82,13 @@ export function GlobalVarsModal({
     prevOpenRef.current = open;
     if (!open) return;
     if (initialVarKey) {
-      const found = globalVars.find((gv) => gv.key === initialVarKey);
+      const cleanInitial = initialVarKey.replace(/[{}]/g, '').trim();
+      const found = globalVars.find((gv) => gv.key.trim() === cleanInitial);
       if (found) {
         startEdit(found);
-      } else if (justOpened) {
+      } else {
         resetForm();
+        if (cleanInitial) setKeyInput(cleanInitial);
       }
       setQuery('');
       onClearInitialVar?.();
@@ -104,9 +106,8 @@ export function GlobalVarsModal({
     (hadStoredSecret && !isSecret && valueInput.length === 0);
   const canSubmit = keyValid && !needsValue && !saving;
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!canSubmit) return;
+  const saveGlobalVar = async (): Promise<boolean> => {
+    if (!canSubmit) return false;
     setSaving(true);
     try {
       const payload: {
@@ -124,11 +125,36 @@ export function GlobalVarsModal({
       await onChanged();
       resetForm();
       notify('ok', t('gvars.savedToast', { key: saved.key }));
+      return true;
     } catch (err) {
       notify('err', (err as Error).message);
+      return false;
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveGlobalVar();
+  };
+
+  const handleDoneClick = async () => {
+    const hasDraft =
+      editingKey !== null ||
+      trimmedKey.length > 0 ||
+      valueInput.length > 0 ||
+      description.trim().length > 0;
+    if (!hasDraft) {
+      onClose();
+      return;
+    }
+    if (canSubmit) {
+      const ok = await saveGlobalVar();
+      if (ok) onClose();
+      return;
+    }
+    notify('err', !keyValid ? t('gvars.keyInvalidHint') : t('gvars.valueRequiredHint'));
   };
 
   const handleDelete = (gv: GlobalVarRow) => {
@@ -176,8 +202,14 @@ export function GlobalVarsModal({
       }
       footer={
         <div className="flex w-full justify-end">
-          <button type="button" onClick={onClose} className={btnGhostCls}>
-            {t('common.done')}
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => void handleDoneClick()}
+            className={btnGhostCls}
+          >
+            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+            <span>{t('common.done')}</span>
           </button>
         </div>
       }
@@ -222,13 +254,16 @@ export function GlobalVarsModal({
               <input
                 value={keyInput}
                 disabled={editingKey !== null}
-                onChange={(e) => setKeyInput(e.target.value)}
+                onChange={(e) => setKeyInput(e.target.value.replace(/[{}]/g, ''))}
                 placeholder={t('gvars.keyPlaceholder')}
                 spellCheck={false}
                 autoCorrect="off"
                 autoCapitalize="off"
                 className={`${inputCls} code-font ${editingKey !== null ? 'opacity-65' : ''}`}
               />
+              {trimmedKey.length > 0 && !keyValid && (
+                <p className="mt-1 text-[10.5px] text-rose-300">{t('gvars.keyInvalidHint')}</p>
+              )}
             </div>
 
             <div>

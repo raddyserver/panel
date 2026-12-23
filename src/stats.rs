@@ -150,6 +150,29 @@ pub struct NodeDeltaRecord {
     pub record_gauge_sample: bool,
 }
 
+impl NodeDeltaRecord {
+    #[inline]
+    pub fn has_counter_activity(&self) -> bool {
+        self.req_2xx > 0
+            || self.req_3xx > 0
+            || self.req_4xx > 0
+            || self.req_5xx > 0
+            || self.http_bytes_in > 0
+            || self.http_bytes_out > 0
+            || self.stream_conns > 0
+            || self.stream_bytes_in > 0
+            || self.stream_bytes_out > 0
+            || self.rate_limited > 0
+            || self.waf_blocked > 0
+            || self.waf_detected > 0
+            || self.per_ip_rejected > 0
+            || self.upstream_errors > 0
+            || self.udp_sessions_dropped > 0
+            || self.net_rx_bytes > 0
+            || self.net_tx_bytes > 0
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SiteDeltaRecord {
     pub kind: &'static str, // "http" | "stream"
@@ -188,6 +211,7 @@ impl SiteDeltaRecord {
 
 #[derive(Debug, Clone)]
 pub struct PollRollupBatch {
+    pub prev_ts: Option<DateTime<Utc>>,
     pub ts: DateTime<Utc>,
     pub node: NodeDeltaRecord,
     pub sites: Vec<SiteDeltaRecord>,
@@ -963,6 +987,8 @@ pub fn process_polled_metrics(
         }
     }
 
+    let prev_ts_opt = prev.as_ref().and_then(|(ts, _)| *ts);
+
     let mut sites: Vec<SiteDeltaRecord> = site_deltas_by_name
         .into_values()
         .filter(SiteDeltaRecord::has_activity)
@@ -974,10 +1000,179 @@ pub fn process_polled_metrics(
     );
 
     PollRollupBatch {
+        prev_ts: prev_ts_opt,
         ts: now,
         node: node_delta,
         sites,
     }
+}
+
+/// Splits a single `u64` counter across `overlaps` using cumulative rounding so the returned
+/// shares sum to `total` identically (zero lost or double-counted bytes/requests).
+fn split_counter_across_overlaps(total: u64, overlaps: &[i64], sum_ms: i64) -> Vec<u64> {
+    if total == 0 {
+        return vec![0; overlaps.len()];
+    }
+    let mut out = Vec::with_capacity(overlaps.len());
+    let mut cum_ms = 0_i64;
+    let mut prev_cum = 0_u64;
+    for &ov in overlaps {
+        cum_ms += ov;
+        let next_cum = if cum_ms >= sum_ms {
+            total
+        } else {
+            (((total as f64) * (cum_ms as f64)) / (sum_ms as f64))
+                .round()
+                .clamp(0.0, total as f64) as u64
+        }
+        .max(prev_cum);
+        out.push(next_cum - prev_cum);
+        prev_cum = next_cum;
+    }
+    out
+}
+
+/// Proportionally distributes a `PollRollupBatch` across all `bucket_secs`-aligned buckets
+/// overlapped by `[prev_ts, ts]`, preserving exact integer counter conservation and keeping
+/// point-in-time gauge samples strictly on the final bucket (`ts`).
+fn split_batch_for_granularity(
+    batch: &PollRollupBatch,
+    bucket_secs: i64,
+) -> Vec<(DateTime<Utc>, NodeDeltaRecord, Vec<SiteDeltaRecord>)> {
+    let end_ep = batch.ts.timestamp().div_euclid(bucket_secs) * bucket_secs;
+    let end_ts = Utc.timestamp_opt(end_ep, 0).single().unwrap_or(batch.ts);
+
+    let Some(p_ts) = batch.prev_ts else {
+        return vec![(end_ts, batch.node.clone(), batch.sites.clone())];
+    };
+    let dt_ms = (batch.ts - p_ts).num_milliseconds();
+    if !(1..=600_000).contains(&dt_ms) {
+        return vec![(end_ts, batch.node.clone(), batch.sites.clone())];
+    }
+    let start_ep = p_ts.timestamp().div_euclid(bucket_secs) * bucket_secs;
+    if start_ep >= end_ep {
+        return vec![(end_ts, batch.node.clone(), batch.sites.clone())];
+    }
+
+    let p_ms = p_ts.timestamp_millis();
+    let end_ms = batch.ts.timestamp_millis();
+    let mut bucket_eps = Vec::new();
+    let mut overlaps = Vec::new();
+    let mut b_ep = start_ep;
+    while b_ep <= end_ep {
+        let ov_start = (b_ep * 1000).max(p_ms);
+        let ov_end = ((b_ep + bucket_secs) * 1000).min(end_ms);
+        let ov_ms = (ov_end - ov_start).max(0);
+        if ov_ms > 0 {
+            bucket_eps.push(b_ep);
+            overlaps.push(ov_ms);
+        }
+        b_ep += bucket_secs;
+    }
+    if bucket_eps.len() <= 1 {
+        return vec![(end_ts, batch.node.clone(), batch.sites.clone())];
+    }
+    let sum_ms: i64 = overlaps.iter().sum();
+    if sum_ms <= 0 {
+        return vec![(end_ts, batch.node.clone(), batch.sites.clone())];
+    }
+
+    let n = &batch.node;
+    let r2 = split_counter_across_overlaps(n.req_2xx, &overlaps, sum_ms);
+    let r3 = split_counter_across_overlaps(n.req_3xx, &overlaps, sum_ms);
+    let r4 = split_counter_across_overlaps(n.req_4xx, &overlaps, sum_ms);
+    let r5 = split_counter_across_overlaps(n.req_5xx, &overlaps, sum_ms);
+    let hbi = split_counter_across_overlaps(n.http_bytes_in, &overlaps, sum_ms);
+    let hbo = split_counter_across_overlaps(n.http_bytes_out, &overlaps, sum_ms);
+    let sc = split_counter_across_overlaps(n.stream_conns, &overlaps, sum_ms);
+    let sbi = split_counter_across_overlaps(n.stream_bytes_in, &overlaps, sum_ms);
+    let sbo = split_counter_across_overlaps(n.stream_bytes_out, &overlaps, sum_ms);
+    let rl = split_counter_across_overlaps(n.rate_limited, &overlaps, sum_ms);
+    let wb = split_counter_across_overlaps(n.waf_blocked, &overlaps, sum_ms);
+    let wd = split_counter_across_overlaps(n.waf_detected, &overlaps, sum_ms);
+    let pir = split_counter_across_overlaps(n.per_ip_rejected, &overlaps, sum_ms);
+    let ue = split_counter_across_overlaps(n.upstream_errors, &overlaps, sum_ms);
+    let udp = split_counter_across_overlaps(n.udp_sessions_dropped, &overlaps, sum_ms);
+    let nrx = split_counter_across_overlaps(n.net_rx_bytes, &overlaps, sum_ms);
+    let ntx = split_counter_across_overlaps(n.net_tx_bytes, &overlaps, sum_ms);
+
+    let k = bucket_eps.len();
+    let mut split_sites: Vec<Vec<SiteDeltaRecord>> = (0..k).map(|_| Vec::new()).collect();
+    for s in &batch.sites {
+        if !s.has_activity() {
+            continue;
+        }
+        let sr2 = split_counter_across_overlaps(s.req_2xx, &overlaps, sum_ms);
+        let sr3 = split_counter_across_overlaps(s.req_3xx, &overlaps, sum_ms);
+        let sr4 = split_counter_across_overlaps(s.req_4xx, &overlaps, sum_ms);
+        let sr5 = split_counter_across_overlaps(s.req_5xx, &overlaps, sum_ms);
+        let sconns = split_counter_across_overlaps(s.conns, &overlaps, sum_ms);
+        let s_bi = split_counter_across_overlaps(s.bytes_in, &overlaps, sum_ms);
+        let s_bo = split_counter_across_overlaps(s.bytes_out, &overlaps, sum_ms);
+        let s_ue = split_counter_across_overlaps(s.upstream_errors, &overlaps, sum_ms);
+        let s_rl = split_counter_across_overlaps(s.rate_limited, &overlaps, sum_ms);
+        let s_wb = split_counter_across_overlaps(s.waf_blocked, &overlaps, sum_ms);
+        let s_dsum = split_counter_across_overlaps(s.duration_micros_sum, &overlaps, sum_ms);
+        let s_dcnt = split_counter_across_overlaps(s.duration_count, &overlaps, sum_ms);
+        let s_lat: [Vec<u64>; 7] = std::array::from_fn(|bi| {
+            split_counter_across_overlaps(s.lat_buckets[bi], &overlaps, sum_ms)
+        });
+
+        for idx in 0..k {
+            let sub = SiteDeltaRecord {
+                kind: s.kind,
+                site: s.site.clone(),
+                req_2xx: sr2[idx],
+                req_3xx: sr3[idx],
+                req_4xx: sr4[idx],
+                req_5xx: sr5[idx],
+                conns: sconns[idx],
+                bytes_in: s_bi[idx],
+                bytes_out: s_bo[idx],
+                upstream_errors: s_ue[idx],
+                rate_limited: s_rl[idx],
+                waf_blocked: s_wb[idx],
+                duration_micros_sum: s_dsum[idx],
+                duration_count: s_dcnt[idx],
+                lat_buckets: std::array::from_fn(|bi| s_lat[bi][idx]),
+            };
+            if sub.has_activity() {
+                split_sites[idx].push(sub);
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(k);
+    for (idx, (b_ep, sites_for_b)) in bucket_eps.into_iter().zip(split_sites).enumerate() {
+        let is_final = b_ep == end_ep;
+        let b_ts = Utc.timestamp_opt(b_ep, 0).single().unwrap_or(end_ts);
+        let sub_node = NodeDeltaRecord {
+            req_2xx: r2[idx],
+            req_3xx: r3[idx],
+            req_4xx: r4[idx],
+            req_5xx: r5[idx],
+            http_bytes_in: hbi[idx],
+            http_bytes_out: hbo[idx],
+            stream_conns: sc[idx],
+            stream_bytes_in: sbi[idx],
+            stream_bytes_out: sbo[idx],
+            rate_limited: rl[idx],
+            waf_blocked: wb[idx],
+            waf_detected: wd[idx],
+            per_ip_rejected: pir[idx],
+            upstream_errors: ue[idx],
+            udp_sessions_dropped: udp[idx],
+            active_conns: if is_final { n.active_conns } else { 0 },
+            cpu_pct: if is_final { n.cpu_pct } else { 0.0 },
+            mem_used_bytes: if is_final { n.mem_used_bytes } else { 0 },
+            mem_total_bytes: if is_final { n.mem_total_bytes } else { 0 },
+            net_rx_bytes: nrx[idx],
+            net_tx_bytes: ntx[idx],
+            record_gauge_sample: is_final && n.record_gauge_sample,
+        };
+        out.push((b_ts, sub_node, sites_for_b));
+    }
+    out
 }
 
 /// Persists a `PollRollupBatch` into both `'1m'` and `'1h'` time-bucket rollups.
@@ -986,226 +1181,244 @@ pub async fn record_poll_rollups(
     node_id: Uuid,
     batch: &PollRollupBatch,
 ) -> Result<(), sqlx::Error> {
-    let bucket_1m = trunc_to_minute(batch.ts);
-    let bucket_1h = trunc_to_hour(batch.ts);
-    let n = &batch.node;
+    for (granularity, bucket_secs) in [("1m", 60_i64), ("1h", 3600_i64)] {
+        for (bucket_ts, sub_node, sub_sites) in split_batch_for_granularity(batch, bucket_secs) {
+            let n = &sub_node;
+            let active_sites: Vec<&SiteDeltaRecord> =
+                sub_sites.iter().filter(|s| s.has_activity()).collect();
+            if !n.record_gauge_sample && !n.has_counter_activity() && active_sites.is_empty() {
+                continue;
+            }
 
-    let sample_inc: i64 = if n.record_gauge_sample { 1 } else { 0 };
-    let cpu_add: f64 = if n.record_gauge_sample {
-        n.cpu_pct
-    } else {
-        0.0
-    };
-    let mem_used_add: i64 = if n.record_gauge_sample {
-        n.mem_used_bytes as i64
-    } else {
-        0
-    };
-    let active_add: i64 = if n.record_gauge_sample {
-        n.active_conns as i64
-    } else {
-        0
-    };
+            let sample_inc: i64 = if n.record_gauge_sample { 1 } else { 0 };
+            let cpu_add: f64 = if n.record_gauge_sample {
+                n.cpu_pct
+            } else {
+                0.0
+            };
+            let cpu_max_val: f64 = if n.record_gauge_sample {
+                n.cpu_pct
+            } else {
+                0.0
+            };
+            let mem_used_add: i64 = if n.record_gauge_sample {
+                n.mem_used_bytes as i64
+            } else {
+                0
+            };
+            let mem_total_val: i64 = if n.record_gauge_sample {
+                n.mem_total_bytes as i64
+            } else {
+                0
+            };
+            let active_add: i64 = if n.record_gauge_sample {
+                n.active_conns as i64
+            } else {
+                0
+            };
+            let active_max_val: i64 = if n.record_gauge_sample {
+                n.active_conns as i64
+            } else {
+                0
+            };
 
-    let active_sites: Vec<&SiteDeltaRecord> =
-        batch.sites.iter().filter(|s| s.has_activity()).collect();
-    let mut b_kinds = Vec::with_capacity(active_sites.len());
-    let mut b_names = Vec::with_capacity(active_sites.len());
-    let mut b_r2 = Vec::with_capacity(active_sites.len());
-    let mut b_r3 = Vec::with_capacity(active_sites.len());
-    let mut b_r4 = Vec::with_capacity(active_sites.len());
-    let mut b_r5 = Vec::with_capacity(active_sites.len());
-    let mut b_conns = Vec::with_capacity(active_sites.len());
-    let mut b_bi = Vec::with_capacity(active_sites.len());
-    let mut b_bo = Vec::with_capacity(active_sites.len());
-    let mut b_ue = Vec::with_capacity(active_sites.len());
-    let mut b_rl = Vec::with_capacity(active_sites.len());
-    let mut b_wb = Vec::with_capacity(active_sites.len());
-    let mut b_dsum = Vec::with_capacity(active_sites.len());
-    let mut b_dcnt = Vec::with_capacity(active_sites.len());
-    let mut b_l0 = Vec::with_capacity(active_sites.len());
-    let mut b_l1 = Vec::with_capacity(active_sites.len());
-    let mut b_l2 = Vec::with_capacity(active_sites.len());
-    let mut b_l3 = Vec::with_capacity(active_sites.len());
-    let mut b_l4 = Vec::with_capacity(active_sites.len());
-    let mut b_l5 = Vec::with_capacity(active_sites.len());
-    let mut b_l6 = Vec::with_capacity(active_sites.len());
-    for s in &active_sites {
-        b_kinds.push(s.kind);
-        b_names.push(s.site.as_str());
-        b_r2.push(s.req_2xx as i64);
-        b_r3.push(s.req_3xx as i64);
-        b_r4.push(s.req_4xx as i64);
-        b_r5.push(s.req_5xx as i64);
-        b_conns.push(s.conns as i64);
-        b_bi.push(s.bytes_in as i64);
-        b_bo.push(s.bytes_out as i64);
-        b_ue.push(s.upstream_errors as i64);
-        b_rl.push(s.rate_limited as i64);
-        b_wb.push(s.waf_blocked as i64);
-        b_dsum.push(s.duration_micros_sum as i64);
-        b_dcnt.push(s.duration_count as i64);
-        b_l0.push(s.lat_buckets[0] as i64);
-        b_l1.push(s.lat_buckets[1] as i64);
-        b_l2.push(s.lat_buckets[2] as i64);
-        b_l3.push(s.lat_buckets[3] as i64);
-        b_l4.push(s.lat_buckets[4] as i64);
-        b_l5.push(s.lat_buckets[5] as i64);
-        b_l6.push(s.lat_buckets[6] as i64);
-    }
+            let mut b_kinds = Vec::with_capacity(active_sites.len());
+            let mut b_names = Vec::with_capacity(active_sites.len());
+            let mut b_r2 = Vec::with_capacity(active_sites.len());
+            let mut b_r3 = Vec::with_capacity(active_sites.len());
+            let mut b_r4 = Vec::with_capacity(active_sites.len());
+            let mut b_r5 = Vec::with_capacity(active_sites.len());
+            let mut b_conns = Vec::with_capacity(active_sites.len());
+            let mut b_bi = Vec::with_capacity(active_sites.len());
+            let mut b_bo = Vec::with_capacity(active_sites.len());
+            let mut b_ue = Vec::with_capacity(active_sites.len());
+            let mut b_rl = Vec::with_capacity(active_sites.len());
+            let mut b_wb = Vec::with_capacity(active_sites.len());
+            let mut b_dsum = Vec::with_capacity(active_sites.len());
+            let mut b_dcnt = Vec::with_capacity(active_sites.len());
+            let mut b_l0 = Vec::with_capacity(active_sites.len());
+            let mut b_l1 = Vec::with_capacity(active_sites.len());
+            let mut b_l2 = Vec::with_capacity(active_sites.len());
+            let mut b_l3 = Vec::with_capacity(active_sites.len());
+            let mut b_l4 = Vec::with_capacity(active_sites.len());
+            let mut b_l5 = Vec::with_capacity(active_sites.len());
+            let mut b_l6 = Vec::with_capacity(active_sites.len());
+            for s in &active_sites {
+                b_kinds.push(s.kind);
+                b_names.push(s.site.as_str());
+                b_r2.push(s.req_2xx as i64);
+                b_r3.push(s.req_3xx as i64);
+                b_r4.push(s.req_4xx as i64);
+                b_r5.push(s.req_5xx as i64);
+                b_conns.push(s.conns as i64);
+                b_bi.push(s.bytes_in as i64);
+                b_bo.push(s.bytes_out as i64);
+                b_ue.push(s.upstream_errors as i64);
+                b_rl.push(s.rate_limited as i64);
+                b_wb.push(s.waf_blocked as i64);
+                b_dsum.push(s.duration_micros_sum as i64);
+                b_dcnt.push(s.duration_count as i64);
+                b_l0.push(s.lat_buckets[0] as i64);
+                b_l1.push(s.lat_buckets[1] as i64);
+                b_l2.push(s.lat_buckets[2] as i64);
+                b_l3.push(s.lat_buckets[3] as i64);
+                b_l4.push(s.lat_buckets[4] as i64);
+                b_l5.push(s.lat_buckets[5] as i64);
+                b_l6.push(s.lat_buckets[6] as i64);
+            }
 
-    for (granularity, bucket_ts) in [("1m", bucket_1m), ("1h", bucket_1h)] {
-        sqlx::query(
-            "INSERT INTO stats_node_buckets (
-                granularity, bucket_ts, node_id,
-                req_2xx, req_3xx, req_4xx, req_5xx,
-                http_bytes_in, http_bytes_out,
-                stream_conns, stream_bytes_in, stream_bytes_out,
-                rate_limited, waf_blocked, waf_detected, per_ip_rejected, upstream_errors, udp_sessions_dropped,
-                active_conns_sum, active_conns_max,
-                cpu_sum, cpu_max, mem_used_sum, mem_total_max,
-                net_rx_bytes, net_tx_bytes, samples
-             ) VALUES (
-                $1, $2, $3,
-                $4, $5, $6, $7,
-                $8, $9,
-                $10, $11, $12,
-                $13, $14, $15, $16, $17, $27,
-                $18, $19,
-                $20, $21, $22, $23,
-                $24, $25, $26
-             )
-             ON CONFLICT (granularity, bucket_ts, node_id) DO UPDATE SET
-                req_2xx = stats_node_buckets.req_2xx + EXCLUDED.req_2xx,
-                req_3xx = stats_node_buckets.req_3xx + EXCLUDED.req_3xx,
-                req_4xx = stats_node_buckets.req_4xx + EXCLUDED.req_4xx,
-                req_5xx = stats_node_buckets.req_5xx + EXCLUDED.req_5xx,
-                http_bytes_in = stats_node_buckets.http_bytes_in + EXCLUDED.http_bytes_in,
-                http_bytes_out = stats_node_buckets.http_bytes_out + EXCLUDED.http_bytes_out,
-                stream_conns = stats_node_buckets.stream_conns + EXCLUDED.stream_conns,
-                stream_bytes_in = stats_node_buckets.stream_bytes_in + EXCLUDED.stream_bytes_in,
-                stream_bytes_out = stats_node_buckets.stream_bytes_out + EXCLUDED.stream_bytes_out,
-                rate_limited = stats_node_buckets.rate_limited + EXCLUDED.rate_limited,
-                waf_blocked = stats_node_buckets.waf_blocked + EXCLUDED.waf_blocked,
-                waf_detected = stats_node_buckets.waf_detected + EXCLUDED.waf_detected,
-                per_ip_rejected = stats_node_buckets.per_ip_rejected + EXCLUDED.per_ip_rejected,
-                upstream_errors = stats_node_buckets.upstream_errors + EXCLUDED.upstream_errors,
-                udp_sessions_dropped = stats_node_buckets.udp_sessions_dropped + EXCLUDED.udp_sessions_dropped,
-                active_conns_sum = stats_node_buckets.active_conns_sum + EXCLUDED.active_conns_sum,
-                active_conns_max = GREATEST(stats_node_buckets.active_conns_max, EXCLUDED.active_conns_max),
-                cpu_sum = stats_node_buckets.cpu_sum + EXCLUDED.cpu_sum,
-                cpu_max = GREATEST(stats_node_buckets.cpu_max, EXCLUDED.cpu_max),
-                mem_used_sum = stats_node_buckets.mem_used_sum + EXCLUDED.mem_used_sum,
-                mem_total_max = GREATEST(stats_node_buckets.mem_total_max, EXCLUDED.mem_total_max),
-                net_rx_bytes = stats_node_buckets.net_rx_bytes + EXCLUDED.net_rx_bytes,
-                net_tx_bytes = stats_node_buckets.net_tx_bytes + EXCLUDED.net_tx_bytes,
-                samples = stats_node_buckets.samples + EXCLUDED.samples",
-        )
-        .bind(granularity)
-        .bind(bucket_ts)
-        .bind(node_id)
-        .bind(n.req_2xx as i64)
-        .bind(n.req_3xx as i64)
-        .bind(n.req_4xx as i64)
-        .bind(n.req_5xx as i64)
-        .bind(n.http_bytes_in as i64)
-        .bind(n.http_bytes_out as i64)
-        .bind(n.stream_conns as i64)
-        .bind(n.stream_bytes_in as i64)
-        .bind(n.stream_bytes_out as i64)
-        .bind(n.rate_limited as i64)
-        .bind(n.waf_blocked as i64)
-        .bind(n.waf_detected as i64)
-        .bind(n.per_ip_rejected as i64)
-        .bind(n.upstream_errors as i64)
-        .bind(active_add)
-        .bind(n.active_conns as i64)
-        .bind(cpu_add)
-        .bind(n.cpu_pct)
-        .bind(mem_used_add)
-        .bind(n.mem_total_bytes as i64)
-        .bind(n.net_rx_bytes as i64)
-        .bind(n.net_tx_bytes as i64)
-        .bind(sample_inc)
-        .bind(n.udp_sessions_dropped as i64)
-        .execute(pool)
-        .await?;
-
-        if !active_sites.is_empty() {
             sqlx::query(
-                "INSERT INTO stats_site_buckets (
-                    granularity, bucket_ts, node_id, kind, site,
-                    req_2xx, req_3xx, req_4xx, req_5xx, conns,
-                    bytes_in, bytes_out, upstream_errors, rate_limited, waf_blocked,
-                    duration_micros_sum, duration_count,
-                    lat_le_1, lat_le_5, lat_le_25, lat_le_100, lat_le_500, lat_le_2000, lat_gt_2000
+                "INSERT INTO stats_node_buckets (
+                    granularity, bucket_ts, node_id,
+                    req_2xx, req_3xx, req_4xx, req_5xx,
+                    http_bytes_in, http_bytes_out,
+                    stream_conns, stream_bytes_in, stream_bytes_out,
+                    rate_limited, waf_blocked, waf_detected, per_ip_rejected, upstream_errors, udp_sessions_dropped,
+                    active_conns_sum, active_conns_max,
+                    cpu_sum, cpu_max, mem_used_sum, mem_total_max,
+                    net_rx_bytes, net_tx_bytes, samples
+                 ) VALUES (
+                    $1, $2, $3,
+                    $4, $5, $6, $7,
+                    $8, $9,
+                    $10, $11, $12,
+                    $13, $14, $15, $16, $17, $27,
+                    $18, $19,
+                    $20, $21, $22, $23,
+                    $24, $25, $26
                  )
-                 SELECT
-                    $1, $2, $3, u.kind, u.site,
-                    u.r2, u.r3, u.r4, u.r5, u.conns,
-                    u.bi, u.bo, u.ue, u.rl, u.wb,
-                    u.dsum, u.dcnt,
-                    u.l0, u.l1, u.l2, u.l3, u.l4, u.l5, u.l6
-                 FROM UNNEST(
-                    $4::text[], $5::text[],
-                    $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[],
-                    $11::bigint[], $12::bigint[], $13::bigint[], $14::bigint[], $15::bigint[],
-                    $16::bigint[], $17::bigint[],
-                    $18::bigint[], $19::bigint[], $20::bigint[], $21::bigint[], $22::bigint[], $23::bigint[], $24::bigint[]
-                 ) AS u(
-                    kind, site,
-                    r2, r3, r4, r5, conns,
-                    bi, bo, ue, rl, wb,
-                    dsum, dcnt,
-                    l0, l1, l2, l3, l4, l5, l6
-                 )
-                 ON CONFLICT (granularity, bucket_ts, node_id, kind, site) DO UPDATE SET
-                    req_2xx = stats_site_buckets.req_2xx + EXCLUDED.req_2xx,
-                    req_3xx = stats_site_buckets.req_3xx + EXCLUDED.req_3xx,
-                    req_4xx = stats_site_buckets.req_4xx + EXCLUDED.req_4xx,
-                    req_5xx = stats_site_buckets.req_5xx + EXCLUDED.req_5xx,
-                    conns = stats_site_buckets.conns + EXCLUDED.conns,
-                    bytes_in = stats_site_buckets.bytes_in + EXCLUDED.bytes_in,
-                    bytes_out = stats_site_buckets.bytes_out + EXCLUDED.bytes_out,
-                    upstream_errors = stats_site_buckets.upstream_errors + EXCLUDED.upstream_errors,
-                    rate_limited = stats_site_buckets.rate_limited + EXCLUDED.rate_limited,
-                    waf_blocked = stats_site_buckets.waf_blocked + EXCLUDED.waf_blocked,
-                    duration_micros_sum = stats_site_buckets.duration_micros_sum + EXCLUDED.duration_micros_sum,
-                    duration_count = stats_site_buckets.duration_count + EXCLUDED.duration_count,
-                    lat_le_1 = stats_site_buckets.lat_le_1 + EXCLUDED.lat_le_1,
-                    lat_le_5 = stats_site_buckets.lat_le_5 + EXCLUDED.lat_le_5,
-                    lat_le_25 = stats_site_buckets.lat_le_25 + EXCLUDED.lat_le_25,
-                    lat_le_100 = stats_site_buckets.lat_le_100 + EXCLUDED.lat_le_100,
-                    lat_le_500 = stats_site_buckets.lat_le_500 + EXCLUDED.lat_le_500,
-                    lat_le_2000 = stats_site_buckets.lat_le_2000 + EXCLUDED.lat_le_2000,
-                    lat_gt_2000 = stats_site_buckets.lat_gt_2000 + EXCLUDED.lat_gt_2000",
+                 ON CONFLICT (granularity, bucket_ts, node_id) DO UPDATE SET
+                    req_2xx = stats_node_buckets.req_2xx + EXCLUDED.req_2xx,
+                    req_3xx = stats_node_buckets.req_3xx + EXCLUDED.req_3xx,
+                    req_4xx = stats_node_buckets.req_4xx + EXCLUDED.req_4xx,
+                    req_5xx = stats_node_buckets.req_5xx + EXCLUDED.req_5xx,
+                    http_bytes_in = stats_node_buckets.http_bytes_in + EXCLUDED.http_bytes_in,
+                    http_bytes_out = stats_node_buckets.http_bytes_out + EXCLUDED.http_bytes_out,
+                    stream_conns = stats_node_buckets.stream_conns + EXCLUDED.stream_conns,
+                    stream_bytes_in = stats_node_buckets.stream_bytes_in + EXCLUDED.stream_bytes_in,
+                    stream_bytes_out = stats_node_buckets.stream_bytes_out + EXCLUDED.stream_bytes_out,
+                    rate_limited = stats_node_buckets.rate_limited + EXCLUDED.rate_limited,
+                    waf_blocked = stats_node_buckets.waf_blocked + EXCLUDED.waf_blocked,
+                    waf_detected = stats_node_buckets.waf_detected + EXCLUDED.waf_detected,
+                    per_ip_rejected = stats_node_buckets.per_ip_rejected + EXCLUDED.per_ip_rejected,
+                    upstream_errors = stats_node_buckets.upstream_errors + EXCLUDED.upstream_errors,
+                    udp_sessions_dropped = stats_node_buckets.udp_sessions_dropped + EXCLUDED.udp_sessions_dropped,
+                    active_conns_sum = stats_node_buckets.active_conns_sum + EXCLUDED.active_conns_sum,
+                    active_conns_max = GREATEST(stats_node_buckets.active_conns_max, EXCLUDED.active_conns_max),
+                    cpu_sum = stats_node_buckets.cpu_sum + EXCLUDED.cpu_sum,
+                    cpu_max = GREATEST(stats_node_buckets.cpu_max, EXCLUDED.cpu_max),
+                    mem_used_sum = stats_node_buckets.mem_used_sum + EXCLUDED.mem_used_sum,
+                    mem_total_max = GREATEST(stats_node_buckets.mem_total_max, EXCLUDED.mem_total_max),
+                    net_rx_bytes = stats_node_buckets.net_rx_bytes + EXCLUDED.net_rx_bytes,
+                    net_tx_bytes = stats_node_buckets.net_tx_bytes + EXCLUDED.net_tx_bytes,
+                    samples = stats_node_buckets.samples + EXCLUDED.samples",
             )
             .bind(granularity)
             .bind(bucket_ts)
             .bind(node_id)
-            .bind(&b_kinds)
-            .bind(&b_names)
-            .bind(&b_r2)
-            .bind(&b_r3)
-            .bind(&b_r4)
-            .bind(&b_r5)
-            .bind(&b_conns)
-            .bind(&b_bi)
-            .bind(&b_bo)
-            .bind(&b_ue)
-            .bind(&b_rl)
-            .bind(&b_wb)
-            .bind(&b_dsum)
-            .bind(&b_dcnt)
-            .bind(&b_l0)
-            .bind(&b_l1)
-            .bind(&b_l2)
-            .bind(&b_l3)
-            .bind(&b_l4)
-            .bind(&b_l5)
-            .bind(&b_l6)
+            .bind(n.req_2xx as i64)
+            .bind(n.req_3xx as i64)
+            .bind(n.req_4xx as i64)
+            .bind(n.req_5xx as i64)
+            .bind(n.http_bytes_in as i64)
+            .bind(n.http_bytes_out as i64)
+            .bind(n.stream_conns as i64)
+            .bind(n.stream_bytes_in as i64)
+            .bind(n.stream_bytes_out as i64)
+            .bind(n.rate_limited as i64)
+            .bind(n.waf_blocked as i64)
+            .bind(n.waf_detected as i64)
+            .bind(n.per_ip_rejected as i64)
+            .bind(n.upstream_errors as i64)
+            .bind(active_add)
+            .bind(active_max_val)
+            .bind(cpu_add)
+            .bind(cpu_max_val)
+            .bind(mem_used_add)
+            .bind(mem_total_val)
+            .bind(n.net_rx_bytes as i64)
+            .bind(n.net_tx_bytes as i64)
+            .bind(sample_inc)
+            .bind(n.udp_sessions_dropped as i64)
             .execute(pool)
             .await?;
+
+            if !active_sites.is_empty() {
+                sqlx::query(
+                    "INSERT INTO stats_site_buckets (
+                        granularity, bucket_ts, node_id, kind, site,
+                        req_2xx, req_3xx, req_4xx, req_5xx, conns,
+                        bytes_in, bytes_out, upstream_errors, rate_limited, waf_blocked,
+                        duration_micros_sum, duration_count,
+                        lat_le_1, lat_le_5, lat_le_25, lat_le_100, lat_le_500, lat_le_2000, lat_gt_2000
+                     )
+                     SELECT
+                        $1, $2, $3, u.kind, u.site,
+                        u.r2, u.r3, u.r4, u.r5, u.conns,
+                        u.bi, u.bo, u.ue, u.rl, u.wb,
+                        u.dsum, u.dcnt,
+                        u.l0, u.l1, u.l2, u.l3, u.l4, u.l5, u.l6
+                     FROM UNNEST(
+                        $4::text[], $5::text[],
+                        $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[],
+                        $11::bigint[], $12::bigint[], $13::bigint[], $14::bigint[], $15::bigint[],
+                        $16::bigint[], $17::bigint[],
+                        $18::bigint[], $19::bigint[], $20::bigint[], $21::bigint[], $22::bigint[], $23::bigint[], $24::bigint[]
+                     ) AS u(
+                        kind, site,
+                        r2, r3, r4, r5, conns,
+                        bi, bo, ue, rl, wb,
+                        dsum, dcnt,
+                        l0, l1, l2, l3, l4, l5, l6
+                     )
+                     ON CONFLICT (granularity, bucket_ts, node_id, kind, site) DO UPDATE SET
+                        req_2xx = stats_site_buckets.req_2xx + EXCLUDED.req_2xx,
+                        req_3xx = stats_site_buckets.req_3xx + EXCLUDED.req_3xx,
+                        req_4xx = stats_site_buckets.req_4xx + EXCLUDED.req_4xx,
+                        req_5xx = stats_site_buckets.req_5xx + EXCLUDED.req_5xx,
+                        conns = stats_site_buckets.conns + EXCLUDED.conns,
+                        bytes_in = stats_site_buckets.bytes_in + EXCLUDED.bytes_in,
+                        bytes_out = stats_site_buckets.bytes_out + EXCLUDED.bytes_out,
+                        upstream_errors = stats_site_buckets.upstream_errors + EXCLUDED.upstream_errors,
+                        rate_limited = stats_site_buckets.rate_limited + EXCLUDED.rate_limited,
+                        waf_blocked = stats_site_buckets.waf_blocked + EXCLUDED.waf_blocked,
+                        duration_micros_sum = stats_site_buckets.duration_micros_sum + EXCLUDED.duration_micros_sum,
+                        duration_count = stats_site_buckets.duration_count + EXCLUDED.duration_count,
+                        lat_le_1 = stats_site_buckets.lat_le_1 + EXCLUDED.lat_le_1,
+                        lat_le_5 = stats_site_buckets.lat_le_5 + EXCLUDED.lat_le_5,
+                        lat_le_25 = stats_site_buckets.lat_le_25 + EXCLUDED.lat_le_25,
+                        lat_le_100 = stats_site_buckets.lat_le_100 + EXCLUDED.lat_le_100,
+                        lat_le_500 = stats_site_buckets.lat_le_500 + EXCLUDED.lat_le_500,
+                        lat_le_2000 = stats_site_buckets.lat_le_2000 + EXCLUDED.lat_le_2000,
+                        lat_gt_2000 = stats_site_buckets.lat_gt_2000 + EXCLUDED.lat_gt_2000",
+                )
+                .bind(granularity)
+                .bind(bucket_ts)
+                .bind(node_id)
+                .bind(&b_kinds)
+                .bind(&b_names)
+                .bind(&b_r2)
+                .bind(&b_r3)
+                .bind(&b_r4)
+                .bind(&b_r5)
+                .bind(&b_conns)
+                .bind(&b_bi)
+                .bind(&b_bo)
+                .bind(&b_ue)
+                .bind(&b_rl)
+                .bind(&b_wb)
+                .bind(&b_dsum)
+                .bind(&b_dcnt)
+                .bind(&b_l0)
+                .bind(&b_l1)
+                .bind(&b_l2)
+                .bind(&b_l3)
+                .bind(&b_l4)
+                .bind(&b_l5)
+                .bind(&b_l6)
+                .execute(pool)
+                .await?;
+            }
         }
     }
 
@@ -1950,6 +2163,428 @@ struct SeriesAccum {
     upstream_errors: u64,
 }
 
+#[derive(Debug, Clone, Default)]
+struct NodeSlotAccum {
+    node_polled_in_slot: bool,
+    req_2xx: u64,
+    req_3xx: u64,
+    req_4xx: u64,
+    req_5xx: u64,
+    http_bytes_in: u64,
+    http_bytes_out: u64,
+    stream_bytes_in: u64,
+    stream_bytes_out: u64,
+    cpu_sum: f64,
+    cpu_max: f64,
+    mem_used_sum: u64,
+    mem_total_sum: u64,
+    active_conns_max: u64,
+    samples: u64,
+}
+
+#[derive(Debug, Clone, Default)]
+struct NodeLiveSeriesSnap {
+    node_id: Uuid,
+    is_up: bool,
+    last_seen_at: Option<DateTime<Utc>>,
+    live_rps_2xx: f64,
+    live_rps_3xx: f64,
+    live_rps_4xx: f64,
+    live_rps_5xx: f64,
+    live_http_in: u64,
+    live_http_out: u64,
+    live_stream_in: u64,
+    live_stream_out: u64,
+    cpu_pct: f64,
+    mem_used: u64,
+    mem_total: u64,
+    active_conns: u64,
+    live_avg_ms: f64,
+    live_p95_ms: f64,
+    live_lat_weight: f64,
+}
+
+/// Builds the aligned time-series points for `compute_analytics`.
+///
+/// For completed historical buckets, rates are divided by the full `step_secs` bucket width.
+/// For the currently open (or just-closed within `max_stale`) tail buckets, rates are computed
+/// per-node against each fresh node's actual polled coverage (`min(last_seen_at, ep_end) - ep`)
+/// with live-rate fallback before a node's first poll lands in a newly opened bucket, preventing
+/// minute/hour rollover drops to `0 bps`, early-poll spikes, and mid-interval dips.
+fn build_aligned_series_points(
+    win: &ResolvedStatsWindow,
+    now: DateTime<Utc>,
+    poll_interval_secs: u64,
+    series_acc: &[SeriesAccum],
+    per_node_slots: &HashMap<(Uuid, usize), NodeSlotAccum>,
+    live_nodes: &[NodeLiveSeriesSnap],
+) -> Vec<StatsSeriesPoint> {
+    let step_secs = win.bucket_secs;
+    let step_f = step_secs as f64;
+    let now_sec_f = now.timestamp_millis() as f64 / 1000.0;
+    let poll_iv_f = (poll_interval_secs.max(2)) as f64;
+    let max_stale_f = (poll_iv_f * 3.0).max(25.0);
+    let min_reliable_cov_f = (poll_iv_f * 0.5).clamp(2.0, 10.0);
+
+    let mut series: Vec<StatsSeriesPoint> = Vec::with_capacity(win.bucket_count);
+    for (i, sa) in series_acc.iter().enumerate() {
+        let ep = win.aligned_start + (i as i64) * step_secs;
+        let ts = Utc.timestamp_opt(ep, 0).single().unwrap_or(now);
+        let ep_f = ep as f64;
+        let ep_end_f = (ep + step_secs) as f64;
+        let is_future_slot = ep_f > now_sec_f;
+        let is_open_slot = ep_f <= now_sec_f && now_sec_f < ep_end_f;
+        let is_tail_slot =
+            !is_future_slot && ep_end_f > now_sec_f - max_stale_f && !live_nodes.is_empty();
+
+        let req_tot = sa.req_2xx + sa.req_3xx + sa.req_4xx + sa.req_5xx;
+
+        if !is_tail_slot {
+            let http_in = (sa.http_bytes_in as f64 / step_f).round() as u64;
+            let http_out = (sa.http_bytes_out as f64 / step_f).round() as u64;
+            let st_in = (sa.stream_bytes_in as f64 / step_f).round() as u64;
+            let st_out = (sa.stream_bytes_out as f64 / step_f).round() as u64;
+            let cpu_avg = if sa.samples > 0 {
+                round1(sa.cpu_sum / (sa.samples as f64))
+            } else {
+                0.0
+            };
+            let mem_pct = if sa.mem_total_sum > 0 {
+                round1((sa.mem_used_sum as f64 / sa.mem_total_sum as f64) * 100.0)
+            } else {
+                0.0
+            };
+            let active_conns = if sa.samples > 0 {
+                sa.active_conns_max
+            } else {
+                0
+            };
+            let (avg_ms, p95_ms) = if sa.dur_count > 0 {
+                (
+                    round2((sa.dur_micros_sum as f64 / 1000.0) / (sa.dur_count as f64)),
+                    estimate_histogram_quantile_ms(sa.lat_buckets, 0.95),
+                )
+            } else {
+                (0.0, 0.0)
+            };
+
+            series.push(StatsSeriesPoint {
+                ts,
+                rps_total: round2(req_tot as f64 / step_f),
+                rps_2xx: round2(sa.req_2xx as f64 / step_f),
+                rps_3xx: round2(sa.req_3xx as f64 / step_f),
+                rps_4xx: round2(sa.req_4xx as f64 / step_f),
+                rps_5xx: round2(sa.req_5xx as f64 / step_f),
+                req_total: req_tot,
+                req_2xx: sa.req_2xx,
+                req_3xx: sa.req_3xx,
+                req_4xx: sa.req_4xx,
+                req_5xx: sa.req_5xx,
+                http_bps_in: http_in,
+                http_bps_out: http_out,
+                stream_bps_in: st_in,
+                stream_bps_out: st_out,
+                total_bps_in: http_in + st_in,
+                total_bps_out: http_out + st_out,
+                cpu_avg,
+                cpu_max: round1(sa.cpu_max),
+                mem_pct,
+                active_conns,
+                avg_ms,
+                p95_ms,
+                rate_limited: sa.rate_limited,
+                waf_blocked: sa.waf_blocked,
+                upstream_errors: sa.upstream_errors,
+            });
+            continue;
+        }
+
+        let mut sum_http_in = 0.0_f64;
+        let mut sum_http_out = 0.0_f64;
+        let mut sum_st_in = 0.0_f64;
+        let mut sum_st_out = 0.0_f64;
+        let mut sum_rps_2xx = 0.0_f64;
+        let mut sum_rps_3xx = 0.0_f64;
+        let mut sum_rps_4xx = 0.0_f64;
+        let mut sum_rps_5xx = 0.0_f64;
+
+        let mut sum_cpu = 0.0_f64;
+        let mut max_cpu = 0.0_f64;
+        let mut sum_mem_used = 0_u64;
+        let mut sum_mem_total = 0_u64;
+        let mut max_active_conns = 0_u64;
+        let mut sum_samples = 0_u64;
+
+        let mut live_lat_weighted_avg = 0.0_f64;
+        let mut live_lat_weight_sum = 0.0_f64;
+        let mut live_lat_max_p95 = 0.0_f64;
+
+        let add_slot_counters = |ns: &NodeSlotAccum,
+                                 denom: f64,
+                                 sum_http_in: &mut f64,
+                                 sum_http_out: &mut f64,
+                                 sum_st_in: &mut f64,
+                                 sum_st_out: &mut f64,
+                                 sum_rps_2xx: &mut f64,
+                                 sum_rps_3xx: &mut f64,
+                                 sum_rps_4xx: &mut f64,
+                                 sum_rps_5xx: &mut f64| {
+            *sum_http_in += ns.http_bytes_in as f64 / denom;
+            *sum_http_out += ns.http_bytes_out as f64 / denom;
+            *sum_st_in += ns.stream_bytes_in as f64 / denom;
+            *sum_st_out += ns.stream_bytes_out as f64 / denom;
+            *sum_rps_2xx += ns.req_2xx as f64 / denom;
+            *sum_rps_3xx += ns.req_3xx as f64 / denom;
+            *sum_rps_4xx += ns.req_4xx as f64 / denom;
+            *sum_rps_5xx += ns.req_5xx as f64 / denom;
+        };
+
+        let add_slot_gauges = |ns: &NodeSlotAccum,
+                               sum_cpu: &mut f64,
+                               max_cpu: &mut f64,
+                               sum_mem_used: &mut u64,
+                               sum_mem_total: &mut u64,
+                               max_active_conns: &mut u64,
+                               sum_samples: &mut u64| {
+            if ns.samples > 0 {
+                *sum_cpu += ns.cpu_sum;
+                *max_cpu = max_cpu.max(ns.cpu_max);
+                *sum_mem_used = sum_mem_used.saturating_add(ns.mem_used_sum);
+                *sum_mem_total = sum_mem_total.saturating_add(ns.mem_total_sum);
+                *max_active_conns = (*max_active_conns).max(ns.active_conns_max);
+                *sum_samples = sum_samples.saturating_add(ns.samples);
+            }
+        };
+
+        let add_live_gauges = |snap: &NodeLiveSeriesSnap,
+                               sum_cpu: &mut f64,
+                               max_cpu: &mut f64,
+                               sum_mem_used: &mut u64,
+                               sum_mem_total: &mut u64,
+                               max_active_conns: &mut u64,
+                               sum_samples: &mut u64| {
+            *sum_cpu += snap.cpu_pct;
+            *max_cpu = max_cpu.max(snap.cpu_pct);
+            *sum_mem_used = sum_mem_used.saturating_add(snap.mem_used);
+            *sum_mem_total = sum_mem_total.saturating_add(snap.mem_total);
+            *max_active_conns = (*max_active_conns).max(snap.active_conns);
+            *sum_samples = sum_samples.saturating_add(1);
+        };
+
+        for snap in live_nodes {
+            let ns_opt = per_node_slots.get(&(snap.node_id, i));
+            let ls_opt = snap
+                .last_seen_at
+                .map(|t| t.timestamp_millis() as f64 / 1000.0);
+            let is_fresh = snap.is_up && ls_opt.is_some_and(|ls| now_sec_f - ls <= max_stale_f);
+
+            if is_fresh {
+                if is_open_slot
+                    && snap.live_lat_weight > 0.0
+                    && (snap.live_avg_ms > 0.0 || snap.live_p95_ms > 0.0)
+                {
+                    live_lat_weighted_avg += snap.live_avg_ms * snap.live_lat_weight;
+                    live_lat_weight_sum += snap.live_lat_weight;
+                    live_lat_max_p95 = live_lat_max_p95.max(snap.live_p95_ms);
+                }
+
+                let ls = ls_opt.unwrap_or(now_sec_f);
+                let covered_f = (ls.min(ep_end_f) - ep_f).max(0.0);
+                let has_poll = ns_opt.is_some_and(|x| x.node_polled_in_slot);
+
+                if covered_f >= step_f {
+                    if let Some(ns) = ns_opt {
+                        add_slot_counters(
+                            ns,
+                            step_f,
+                            &mut sum_http_in,
+                            &mut sum_http_out,
+                            &mut sum_st_in,
+                            &mut sum_st_out,
+                            &mut sum_rps_2xx,
+                            &mut sum_rps_3xx,
+                            &mut sum_rps_4xx,
+                            &mut sum_rps_5xx,
+                        );
+                        add_slot_gauges(
+                            ns,
+                            &mut sum_cpu,
+                            &mut max_cpu,
+                            &mut sum_mem_used,
+                            &mut sum_mem_total,
+                            &mut max_active_conns,
+                            &mut sum_samples,
+                        );
+                    }
+                } else if covered_f >= min_reliable_cov_f && has_poll {
+                    if let Some(ns) = ns_opt {
+                        add_slot_counters(
+                            ns,
+                            covered_f,
+                            &mut sum_http_in,
+                            &mut sum_http_out,
+                            &mut sum_st_in,
+                            &mut sum_st_out,
+                            &mut sum_rps_2xx,
+                            &mut sum_rps_3xx,
+                            &mut sum_rps_4xx,
+                            &mut sum_rps_5xx,
+                        );
+                        if ns.samples > 0 {
+                            add_slot_gauges(
+                                ns,
+                                &mut sum_cpu,
+                                &mut max_cpu,
+                                &mut sum_mem_used,
+                                &mut sum_mem_total,
+                                &mut max_active_conns,
+                                &mut sum_samples,
+                            );
+                        } else if is_open_slot {
+                            add_live_gauges(
+                                snap,
+                                &mut sum_cpu,
+                                &mut max_cpu,
+                                &mut sum_mem_used,
+                                &mut sum_mem_total,
+                                &mut max_active_conns,
+                                &mut sum_samples,
+                            );
+                        }
+                    }
+                } else if is_open_slot {
+                    sum_http_in += snap.live_http_in as f64;
+                    sum_http_out += snap.live_http_out as f64;
+                    sum_st_in += snap.live_stream_in as f64;
+                    sum_st_out += snap.live_stream_out as f64;
+                    sum_rps_2xx += snap.live_rps_2xx;
+                    sum_rps_3xx += snap.live_rps_3xx;
+                    sum_rps_4xx += snap.live_rps_4xx;
+                    sum_rps_5xx += snap.live_rps_5xx;
+                    add_live_gauges(
+                        snap,
+                        &mut sum_cpu,
+                        &mut max_cpu,
+                        &mut sum_mem_used,
+                        &mut sum_mem_total,
+                        &mut max_active_conns,
+                        &mut sum_samples,
+                    );
+                } else if has_poll && let Some(ns) = ns_opt {
+                    let denom = covered_f.clamp(2.0, step_f);
+                    add_slot_counters(
+                        ns,
+                        denom,
+                        &mut sum_http_in,
+                        &mut sum_http_out,
+                        &mut sum_st_in,
+                        &mut sum_st_out,
+                        &mut sum_rps_2xx,
+                        &mut sum_rps_3xx,
+                        &mut sum_rps_4xx,
+                        &mut sum_rps_5xx,
+                    );
+                    add_slot_gauges(
+                        ns,
+                        &mut sum_cpu,
+                        &mut max_cpu,
+                        &mut sum_mem_used,
+                        &mut sum_mem_total,
+                        &mut max_active_conns,
+                        &mut sum_samples,
+                    );
+                }
+            } else if let Some(ns) = ns_opt {
+                let denom = if is_open_slot {
+                    (now_sec_f - ep_f).clamp(2.0, step_f)
+                } else {
+                    step_f
+                };
+                add_slot_counters(
+                    ns,
+                    denom,
+                    &mut sum_http_in,
+                    &mut sum_http_out,
+                    &mut sum_st_in,
+                    &mut sum_st_out,
+                    &mut sum_rps_2xx,
+                    &mut sum_rps_3xx,
+                    &mut sum_rps_4xx,
+                    &mut sum_rps_5xx,
+                );
+                add_slot_gauges(
+                    ns,
+                    &mut sum_cpu,
+                    &mut max_cpu,
+                    &mut sum_mem_used,
+                    &mut sum_mem_total,
+                    &mut max_active_conns,
+                    &mut sum_samples,
+                );
+            }
+        }
+
+        let http_in = sum_http_in.round().max(0.0) as u64;
+        let http_out = sum_http_out.round().max(0.0) as u64;
+        let st_in = sum_st_in.round().max(0.0) as u64;
+        let st_out = sum_st_out.round().max(0.0) as u64;
+        let cpu_avg = if sum_samples > 0 {
+            round1(sum_cpu / (sum_samples as f64))
+        } else {
+            0.0
+        };
+        let mem_pct = if sum_mem_total > 0 {
+            round1((sum_mem_used as f64 / sum_mem_total as f64) * 100.0)
+        } else {
+            0.0
+        };
+        let active_conns = if sum_samples > 0 { max_active_conns } else { 0 };
+        let (avg_ms, p95_ms) = if sa.dur_count > 0 {
+            (
+                round2((sa.dur_micros_sum as f64 / 1000.0) / (sa.dur_count as f64)),
+                estimate_histogram_quantile_ms(sa.lat_buckets, 0.95),
+            )
+        } else if is_open_slot && live_lat_weight_sum > 0.0 {
+            (
+                round2(live_lat_weighted_avg / live_lat_weight_sum),
+                round2(live_lat_max_p95),
+            )
+        } else {
+            (0.0, 0.0)
+        };
+
+        series.push(StatsSeriesPoint {
+            ts,
+            rps_total: round2(sum_rps_2xx + sum_rps_3xx + sum_rps_4xx + sum_rps_5xx),
+            rps_2xx: round2(sum_rps_2xx),
+            rps_3xx: round2(sum_rps_3xx),
+            rps_4xx: round2(sum_rps_4xx),
+            rps_5xx: round2(sum_rps_5xx),
+            req_total: req_tot,
+            req_2xx: sa.req_2xx,
+            req_3xx: sa.req_3xx,
+            req_4xx: sa.req_4xx,
+            req_5xx: sa.req_5xx,
+            http_bps_in: http_in,
+            http_bps_out: http_out,
+            stream_bps_in: st_in,
+            stream_bps_out: st_out,
+            total_bps_in: http_in + st_in,
+            total_bps_out: http_out + st_out,
+            cpu_avg,
+            cpu_max: round1(max_cpu),
+            mem_pct,
+            active_conns,
+            avg_ms,
+            p95_ms,
+            rate_limited: sa.rate_limited,
+            waf_blocked: sa.waf_blocked,
+            upstream_errors: sa.upstream_errors,
+        });
+    }
+    series
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct SiteNodeSplit {
     pub node_id: Uuid,
@@ -2314,6 +2949,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
     }
     let mut node_range_map: HashMap<Uuid, NodeRangeAgg> = HashMap::new();
     let mut series_acc = vec![SeriesAccum::default(); bucket_count];
+    let mut per_node_slots: HashMap<(Uuid, usize), NodeSlotAccum> = HashMap::new();
 
     let slot_for_ts = |ts: DateTime<Utc>| -> Option<usize> {
         let ep = ts.timestamp();
@@ -2353,28 +2989,46 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         agg.cpu_sum += nb.cpu_sum.max(0.0);
         agg.samples += nb.samples.max(0) as u64;
 
-        if selected_site_filter.is_none()
-            && let Some(slot) = slot_for_ts(nb.bucket_ts)
-        {
-            let sa = &mut series_acc[slot];
-            sa.req_2xx += nb.req_2xx.max(0) as u64;
-            sa.req_3xx += nb.req_3xx.max(0) as u64;
-            sa.req_4xx += nb.req_4xx.max(0) as u64;
-            sa.req_5xx += nb.req_5xx.max(0) as u64;
-            sa.http_bytes_in += nb.http_bytes_in.max(0) as u64;
-            sa.http_bytes_out += nb.http_bytes_out.max(0) as u64;
-            sa.stream_bytes_in += nb.stream_bytes_in.max(0) as u64;
-            sa.stream_bytes_out += nb.stream_bytes_out.max(0) as u64;
-            sa.cpu_sum += nb.cpu_sum.max(0.0);
-            sa.cpu_max = sa.cpu_max.max(nb.cpu_max);
-            sa.mem_used_sum += nb.mem_used_sum.max(0) as u64;
-            sa.mem_total_sum += (nb.mem_total_max.max(0) as u64) * (nb.samples.max(0) as u64);
-            sa.active_conns_sum += nb.active_conns_sum.max(0) as u64;
-            sa.active_conns_max = sa.active_conns_max.max(nb.active_conns_max.max(0) as u64);
-            sa.samples += nb.samples.max(0) as u64;
-            sa.rate_limited += nb.rate_limited.max(0) as u64;
-            sa.waf_blocked += nb.waf_blocked.max(0) as u64;
-            sa.upstream_errors += nb.upstream_errors.max(0) as u64;
+        if let Some(slot) = slot_for_ts(nb.bucket_ts) {
+            let ns = per_node_slots.entry((nb.node_id, slot)).or_default();
+            ns.node_polled_in_slot = true;
+            ns.cpu_sum += nb.cpu_sum.max(0.0);
+            ns.cpu_max = ns.cpu_max.max(nb.cpu_max);
+            ns.mem_used_sum += nb.mem_used_sum.max(0) as u64;
+            ns.mem_total_sum += (nb.mem_total_max.max(0) as u64) * (nb.samples.max(0) as u64);
+            ns.active_conns_max = ns.active_conns_max.max(nb.active_conns_max.max(0) as u64);
+            ns.samples += nb.samples.max(0) as u64;
+
+            if selected_site_filter.is_none() {
+                ns.req_2xx += nb.req_2xx.max(0) as u64;
+                ns.req_3xx += nb.req_3xx.max(0) as u64;
+                ns.req_4xx += nb.req_4xx.max(0) as u64;
+                ns.req_5xx += nb.req_5xx.max(0) as u64;
+                ns.http_bytes_in += nb.http_bytes_in.max(0) as u64;
+                ns.http_bytes_out += nb.http_bytes_out.max(0) as u64;
+                ns.stream_bytes_in += nb.stream_bytes_in.max(0) as u64;
+                ns.stream_bytes_out += nb.stream_bytes_out.max(0) as u64;
+
+                let sa = &mut series_acc[slot];
+                sa.req_2xx += nb.req_2xx.max(0) as u64;
+                sa.req_3xx += nb.req_3xx.max(0) as u64;
+                sa.req_4xx += nb.req_4xx.max(0) as u64;
+                sa.req_5xx += nb.req_5xx.max(0) as u64;
+                sa.http_bytes_in += nb.http_bytes_in.max(0) as u64;
+                sa.http_bytes_out += nb.http_bytes_out.max(0) as u64;
+                sa.stream_bytes_in += nb.stream_bytes_in.max(0) as u64;
+                sa.stream_bytes_out += nb.stream_bytes_out.max(0) as u64;
+                sa.cpu_sum += nb.cpu_sum.max(0.0);
+                sa.cpu_max = sa.cpu_max.max(nb.cpu_max);
+                sa.mem_used_sum += nb.mem_used_sum.max(0) as u64;
+                sa.mem_total_sum += (nb.mem_total_max.max(0) as u64) * (nb.samples.max(0) as u64);
+                sa.active_conns_sum += nb.active_conns_sum.max(0) as u64;
+                sa.active_conns_max = sa.active_conns_max.max(nb.active_conns_max.max(0) as u64);
+                sa.samples += nb.samples.max(0) as u64;
+                sa.rate_limited += nb.rate_limited.max(0) as u64;
+                sa.waf_blocked += nb.waf_blocked.max(0) as u64;
+                sa.upstream_errors += nb.upstream_errors.max(0) as u64;
+            }
         }
     }
 
@@ -2459,6 +3113,14 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
                     sa.rate_limited += sb.rate_limited.max(0) as u64;
                     sa.waf_blocked += sb.waf_blocked.max(0) as u64;
                     sa.upstream_errors += sb.upstream_errors.max(0) as u64;
+
+                    let ns = per_node_slots.entry((sb.node_id, slot)).or_default();
+                    ns.req_2xx += sb.req_2xx.max(0) as u64;
+                    ns.req_3xx += sb.req_3xx.max(0) as u64;
+                    ns.req_4xx += sb.req_4xx.max(0) as u64;
+                    ns.req_5xx += sb.req_5xx.max(0) as u64;
+                    ns.http_bytes_in += sb.bytes_in.max(0) as u64;
+                    ns.http_bytes_out += sb.bytes_out.max(0) as u64;
                 }
             }
         }
@@ -2532,6 +3194,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
     }
     let mut live_streams_map: BTreeMap<String, LiveStreamMeta> = BTreeMap::new();
     let mut l4_backends_rows: Vec<L4BackendStatsRow> = Vec::new();
+    let mut live_series_nodes: Vec<NodeLiveSeriesSnap> = Vec::with_capacity(matching_nodes.len());
 
     for n in &matching_nodes {
         let is_up = matches!(n.status.as_str(), "online" | "degraded");
@@ -2576,6 +3239,31 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         } else {
             0.0
         };
+        let mut n_live_2xx_rps = if is_up {
+            read_f64(rates_v, "http_2xx_rps")
+        } else {
+            0.0
+        };
+        let n_live_3xx_rps = if is_up {
+            read_f64(rates_v, "http_3xx_rps")
+        } else {
+            0.0
+        };
+        let n_live_4xx_rps = if is_up {
+            read_f64(rates_v, "http_4xx_rps")
+        } else {
+            0.0
+        };
+        let n_live_5xx_rps = if is_up {
+            read_f64(rates_v, "http_5xx_rps")
+        } else {
+            0.0
+        };
+        if (n_live_2xx_rps + n_live_3xx_rps + n_live_4xx_rps + n_live_5xx_rps) == 0.0
+            && n_live_rps > 0.0
+        {
+            n_live_2xx_rps = n_live_rps;
+        }
         let n_live_http_in = if is_up {
             read_u64(rates_v, "http_rx_bps")
         } else {
@@ -2979,6 +3667,104 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
             since_reload_secs: since_reload,
             has_site_telemetry: has_native_sites || nodes_with_http_site_rows.contains(&n.id),
         });
+
+        let (
+            snap_rps_2,
+            snap_rps_3,
+            snap_rps_4,
+            snap_rps_5,
+            snap_http_in,
+            snap_http_out,
+            snap_st_in,
+            snap_st_out,
+            snap_avg_ms,
+            snap_p95_ms,
+            snap_lat_weight,
+        ) = if let Some(sf) = selected_site_filter {
+            if let Some(meta) = live_site_meta.get(&(sf.to_owned(), n.id)) {
+                let (r2, r3, r4, r5) =
+                    if let Some(sa) = http_site_node_agg.get(&(sf.to_owned(), n.id)) {
+                        let tot = sa.req_2xx + sa.req_3xx + sa.req_4xx + sa.req_5xx;
+                        if tot > 0 && meta.live_rps > 0.0 {
+                            let tot_f = tot as f64;
+                            (
+                                meta.live_rps * (sa.req_2xx as f64 / tot_f),
+                                meta.live_rps * (sa.req_3xx as f64 / tot_f),
+                                meta.live_rps * (sa.req_4xx as f64 / tot_f),
+                                meta.live_rps * (sa.req_5xx as f64 / tot_f),
+                            )
+                        } else {
+                            (meta.live_rps, 0.0, 0.0, 0.0)
+                        }
+                    } else {
+                        (meta.live_rps, 0.0, 0.0, 0.0)
+                    };
+                (
+                    r2,
+                    r3,
+                    r4,
+                    r5,
+                    meta.live_rx_bps,
+                    meta.live_tx_bps,
+                    0,
+                    0,
+                    meta.cum_avg_ms,
+                    meta.cum_p95_ms,
+                    meta.live_rps,
+                )
+            } else {
+                (0.0, 0.0, 0.0, 0.0, 0, 0, 0, 0, 0.0, 0.0, 0.0)
+            }
+        } else {
+            let mut w_avg = 0.0_f64;
+            let mut w_sum = 0.0_f64;
+            let mut m_p95 = 0.0_f64;
+            for ((_, nid), meta) in &live_site_meta {
+                if *nid == n.id
+                    && meta.live_rps > 0.0
+                    && (meta.cum_avg_ms > 0.0 || meta.cum_p95_ms > 0.0)
+                {
+                    w_avg += meta.cum_avg_ms * meta.live_rps;
+                    w_sum += meta.live_rps;
+                    m_p95 = m_p95.max(meta.cum_p95_ms);
+                }
+            }
+            let avg = if w_sum > 0.0 { w_avg / w_sum } else { 0.0 };
+            (
+                n_live_2xx_rps,
+                n_live_3xx_rps,
+                n_live_4xx_rps,
+                n_live_5xx_rps,
+                n_live_http_in,
+                n_live_http_out,
+                n_live_stream_in,
+                n_live_stream_out,
+                avg,
+                m_p95,
+                w_sum,
+            )
+        };
+
+        live_series_nodes.push(NodeLiveSeriesSnap {
+            node_id: n.id,
+            is_up,
+            last_seen_at: n.last_seen_at,
+            live_rps_2xx: snap_rps_2,
+            live_rps_3xx: snap_rps_3,
+            live_rps_4xx: snap_rps_4,
+            live_rps_5xx: snap_rps_5,
+            live_http_in: snap_http_in,
+            live_http_out: snap_http_out,
+            live_stream_in: snap_st_in,
+            live_stream_out: snap_st_out,
+            cpu_pct,
+            mem_used,
+            mem_total,
+            active_conns: n_ac_total,
+            live_avg_ms: snap_avg_ms,
+            live_p95_ms: snap_p95_ms,
+            live_lat_weight: snap_lat_weight,
+        });
     }
 
     // Sort node leaderboard by total traffic + requests descending, then name
@@ -3293,81 +4079,15 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
             .then_with(|| a.listener.cmp(&b.listener))
     });
 
-    // Build aligned time-series points
-    let step_f = step_secs as f64;
-    let now_sec_f = now.timestamp_millis() as f64 / 1000.0;
-    let mut series: Vec<StatsSeriesPoint> = Vec::with_capacity(bucket_count);
-    for (i, sa) in series_acc.iter().enumerate() {
-        let ep = aligned_start + (i as i64) * step_secs;
-        let ts = Utc.timestamp_opt(ep, 0).single().unwrap_or(now);
-        // For the currently in-progress live bucket, divide accumulated bytes/requests by the
-        // actual elapsed seconds in that bucket (clamped to `>= 2s`) instead of the full future
-        // bucket width (`60s` / `3600s`), preventing sawtooth under-reporting at minute rollovers.
-        let ep_f = ep as f64;
-        let eff_step_f = if ep_f <= now_sec_f && now_sec_f < ep_f + step_f {
-            (now_sec_f - ep_f).clamp(2.0, step_f)
-        } else {
-            step_f
-        };
-        let req_tot = sa.req_2xx + sa.req_3xx + sa.req_4xx + sa.req_5xx;
-        let http_in = (sa.http_bytes_in as f64 / eff_step_f).round() as u64;
-        let http_out = (sa.http_bytes_out as f64 / eff_step_f).round() as u64;
-        let st_in = (sa.stream_bytes_in as f64 / eff_step_f).round() as u64;
-        let st_out = (sa.stream_bytes_out as f64 / eff_step_f).round() as u64;
-
-        let cpu_avg = if sa.samples > 0 {
-            round1(sa.cpu_sum / (sa.samples as f64))
-        } else {
-            0.0
-        };
-        let mem_pct = if sa.mem_total_sum > 0 {
-            round1((sa.mem_used_sum as f64 / sa.mem_total_sum as f64) * 100.0)
-        } else {
-            0.0
-        };
-        let active_conns = if sa.samples > 0 {
-            sa.active_conns_max
-        } else {
-            0
-        };
-        let (avg_ms, p95_ms) = if sa.dur_count > 0 {
-            (
-                round2((sa.dur_micros_sum as f64 / 1000.0) / (sa.dur_count as f64)),
-                estimate_histogram_quantile_ms(sa.lat_buckets, 0.95),
-            )
-        } else {
-            (0.0, 0.0)
-        };
-
-        series.push(StatsSeriesPoint {
-            ts,
-            rps_total: round2(req_tot as f64 / eff_step_f),
-            rps_2xx: round2(sa.req_2xx as f64 / eff_step_f),
-            rps_3xx: round2(sa.req_3xx as f64 / eff_step_f),
-            rps_4xx: round2(sa.req_4xx as f64 / eff_step_f),
-            rps_5xx: round2(sa.req_5xx as f64 / eff_step_f),
-            req_total: req_tot,
-            req_2xx: sa.req_2xx,
-            req_3xx: sa.req_3xx,
-            req_4xx: sa.req_4xx,
-            req_5xx: sa.req_5xx,
-            http_bps_in: http_in,
-            http_bps_out: http_out,
-            stream_bps_in: st_in,
-            stream_bps_out: st_out,
-            total_bps_in: http_in + st_in,
-            total_bps_out: http_out + st_out,
-            cpu_avg,
-            cpu_max: round1(sa.cpu_max),
-            mem_pct,
-            active_conns,
-            avg_ms,
-            p95_ms,
-            rate_limited: sa.rate_limited,
-            waf_blocked: sa.waf_blocked,
-            upstream_errors: sa.upstream_errors,
-        });
-    }
+    // Build aligned time-series points with per-node polled coverage and live tail fallback
+    let series = build_aligned_series_points(
+        &win,
+        now,
+        state.config.poll_interval_secs,
+        &series_acc,
+        &per_node_slots,
+        &live_series_nodes,
+    );
 
     // Build fleet / filtered summary KPIs
     let online_nodes = matching_nodes
@@ -3825,5 +4545,250 @@ quic://hysteria.example.com:443 {
         assert_eq!(p1["raddy"]["stream"]["bytes_out_per_sec"], 10_000_000);
         assert_eq!(p1["raddy"]["streams"][0]["rx_bps"], 2_000_000);
         assert_eq!(p1["raddy"]["streams"][0]["tx_bps"], 10_000_000);
+    }
+
+    #[test]
+    fn split_batch_for_granularity_conserves_counters_and_isolates_gauges() {
+        use super::{NodeDeltaRecord, PollRollupBatch};
+        use chrono::{TimeZone, Utc};
+
+        let prev_ts = Utc.with_ymd_and_hms(2026, 12, 23, 22, 47, 52).unwrap();
+        let ts = Utc.with_ymd_and_hms(2026, 12, 23, 22, 48, 2).unwrap();
+        let batch = PollRollupBatch {
+            prev_ts: Some(prev_ts),
+            ts,
+            node: NodeDeltaRecord {
+                req_2xx: 101,
+                http_bytes_in: 10_000,
+                http_bytes_out: 50_003,
+                stream_bytes_in: 70_000_000,
+                stream_bytes_out: 700_000_000,
+                active_conns: 23_000,
+                cpu_pct: 28.5,
+                mem_used_bytes: 3_000_000_000,
+                mem_total_bytes: 10_000_000_000,
+                record_gauge_sample: true,
+                ..Default::default()
+            },
+            sites: vec![SiteDeltaRecord {
+                kind: "http",
+                site: "edge.example.com".into(),
+                req_2xx: 101,
+                bytes_in: 10_000,
+                bytes_out: 50_003,
+                duration_micros_sum: 250_000,
+                duration_count: 101,
+                lat_buckets: [10, 40, 30, 15, 5, 1, 0],
+                ..Default::default()
+            }],
+        };
+
+        let parts = super::split_batch_for_granularity(&batch, 60);
+        assert_eq!(parts.len(), 2);
+        assert_eq!(
+            parts[0].0,
+            Utc.with_ymd_and_hms(2026, 12, 23, 22, 47, 0).unwrap()
+        );
+        assert_eq!(
+            parts[1].0,
+            Utc.with_ymd_and_hms(2026, 12, 23, 22, 48, 0).unwrap()
+        );
+
+        // Exact conservation across the 80% / 20% split
+        assert_eq!(parts[0].1.stream_bytes_out, 560_000_000);
+        assert_eq!(parts[1].1.stream_bytes_out, 140_000_000);
+        assert_eq!(parts[0].1.req_2xx + parts[1].1.req_2xx, batch.node.req_2xx);
+        assert_eq!(
+            parts[0].1.http_bytes_out + parts[1].1.http_bytes_out,
+            batch.node.http_bytes_out
+        );
+        assert_eq!(
+            parts[0].2[0].bytes_out + parts[1].2[0].bytes_out,
+            batch.sites[0].bytes_out
+        );
+        for bi in 0..7 {
+            assert_eq!(
+                parts[0].2[0].lat_buckets[bi] + parts[1].2[0].lat_buckets[bi],
+                batch.sites[0].lat_buckets[bi]
+            );
+        }
+
+        // Gauge sample belongs strictly to the final bucket
+        assert!(!parts[0].1.record_gauge_sample);
+        assert_eq!(parts[0].1.cpu_pct, 0.0);
+        assert_eq!(parts[0].1.active_conns, 0);
+        assert!(parts[1].1.record_gauge_sample);
+        assert_eq!(parts[1].1.cpu_pct, 28.5);
+        assert_eq!(parts[1].1.active_conns, 23_000);
+    }
+
+    #[test]
+    fn build_aligned_series_points_prevents_rollover_zero_drop_spikes_and_mid_interval_dips() {
+        use super::{
+            NodeLiveSeriesSnap, NodeSlotAccum, ResolvedStatsWindow, SeriesAccum, StatsQuery,
+        };
+        use chrono::{TimeZone, Utc};
+        use std::collections::HashMap;
+        use uuid::Uuid;
+
+        let n1 = Uuid::new_v4();
+        let n2 = Uuid::new_v4();
+        let rate_in = 6_775_000_u64; // ~54.2 Mbps
+        let rate_out = 70_800_000_u64; // ~566.4 Mbps
+
+        // Scenario 1: Minute rollover at 22:48:04 before first 10s poll in 22:48 lands (last_seen = 22:47:58).
+        let now_rollover = Utc.with_ymd_and_hms(2026, 12, 23, 22, 48, 4).unwrap();
+        let win = ResolvedStatsWindow::resolve(
+            &StatsQuery {
+                range: Some("5m".into()),
+                ..Default::default()
+            },
+            now_rollover,
+        )
+        .unwrap();
+        assert_eq!(win.bucket_count, 5);
+        let mut series_acc = vec![SeriesAccum::default(); win.bucket_count];
+        let mut per_node = HashMap::new();
+        // Slot 3 (22:47:00) has 58s of polled traffic so far; Slot 4 (22:48:00) has 0 rows yet!
+        series_acc[3].stream_bytes_in = rate_in * 58;
+        series_acc[3].stream_bytes_out = rate_out * 58;
+        series_acc[3].samples = 6;
+        series_acc[3].cpu_sum = 30.0 * 6.0;
+        series_acc[3].cpu_max = 30.0;
+        series_acc[3].mem_used_sum = 3_000 * 6;
+        series_acc[3].mem_total_sum = 10_000 * 6;
+        per_node.insert(
+            (n1, 3),
+            NodeSlotAccum {
+                node_polled_in_slot: true,
+                stream_bytes_in: rate_in * 58,
+                stream_bytes_out: rate_out * 58,
+                cpu_sum: 30.0 * 6.0,
+                cpu_max: 30.0,
+                mem_used_sum: 3_000 * 6,
+                mem_total_sum: 10_000 * 6,
+                active_conns_max: 23_000,
+                samples: 6,
+                ..Default::default()
+            },
+        );
+        let live_nodes = vec![NodeLiveSeriesSnap {
+            node_id: n1,
+            is_up: true,
+            last_seen_at: Some(Utc.with_ymd_and_hms(2026, 12, 23, 22, 47, 58).unwrap()),
+            live_stream_in: rate_in,
+            live_stream_out: rate_out,
+            live_rps_2xx: 120.0,
+            cpu_pct: 30.0,
+            mem_used: 3_000,
+            mem_total: 10_000,
+            active_conns: 23_000,
+            live_avg_ms: 12.5,
+            live_p95_ms: 35.0,
+            live_lat_weight: 120.0,
+            ..Default::default()
+        }];
+        let pts = super::build_aligned_series_points(
+            &win,
+            now_rollover,
+            10,
+            &series_acc,
+            &per_node,
+            &live_nodes,
+        );
+        // Neither 22:47 nor 22:48 drops!
+        assert_eq!(pts[3].total_bps_in, rate_in);
+        assert_eq!(pts[3].total_bps_out, rate_out);
+        assert_eq!(pts[4].total_bps_in, rate_in);
+        assert_eq!(pts[4].total_bps_out, rate_out);
+        assert_eq!(pts[4].rps_total, 120.0);
+        assert_eq!(pts[4].cpu_avg, 30.0);
+        assert_eq!(pts[4].mem_pct, 30.0);
+        assert_eq!(pts[4].avg_ms, 12.5);
+        assert_eq!(pts[4].p95_ms, 35.0);
+
+        // Scenario 2: Mid-interval query at 22:48:17 when last poll was 22:48:08 (8s of bytes in slot 4).
+        // Must divide by 8.0s (polled coverage), NOT 17.0s (wall clock), and staggered Node 2
+        // (last_seen = 22:47:59, still fresh) must contribute its live rate without dropping out.
+        let now_mid = Utc.with_ymd_and_hms(2026, 12, 23, 22, 48, 17).unwrap();
+        let win_mid = ResolvedStatsWindow::resolve(
+            &StatsQuery {
+                range: Some("5m".into()),
+                ..Default::default()
+            },
+            now_mid,
+        )
+        .unwrap();
+        per_node.insert(
+            (n1, 4),
+            NodeSlotAccum {
+                node_polled_in_slot: true,
+                stream_bytes_in: rate_in * 8,
+                stream_bytes_out: rate_out * 8,
+                cpu_sum: 30.0,
+                cpu_max: 30.0,
+                mem_used_sum: 3_000,
+                mem_total_sum: 10_000,
+                active_conns_max: 23_000,
+                samples: 1,
+                ..Default::default()
+            },
+        );
+        let two_nodes = vec![
+            NodeLiveSeriesSnap {
+                node_id: n1,
+                is_up: true,
+                last_seen_at: Some(Utc.with_ymd_and_hms(2026, 12, 23, 22, 48, 8).unwrap()),
+                live_stream_in: rate_in,
+                live_stream_out: rate_out,
+                cpu_pct: 30.0,
+                mem_used: 3_000,
+                mem_total: 10_000,
+                active_conns: 23_000,
+                ..Default::default()
+            },
+            NodeLiveSeriesSnap {
+                node_id: n2,
+                is_up: true,
+                last_seen_at: Some(Utc.with_ymd_and_hms(2026, 12, 23, 22, 47, 59).unwrap()),
+                live_stream_in: rate_in,
+                live_stream_out: rate_out,
+                cpu_pct: 20.0,
+                mem_used: 2_000,
+                mem_total: 10_000,
+                active_conns: 10_000,
+                ..Default::default()
+            },
+        ];
+        let pts_mid = super::build_aligned_series_points(
+            &win_mid,
+            now_mid,
+            10,
+            &series_acc,
+            &per_node,
+            &two_nodes,
+        );
+        assert_eq!(pts_mid[4].total_bps_in, rate_in * 2);
+        assert_eq!(pts_mid[4].total_bps_out, rate_out * 2);
+
+        // Scenario 3: Offline / stale node must report 0 in the new bucket (no ghost live rate).
+        let offline_nodes = vec![NodeLiveSeriesSnap {
+            node_id: n2,
+            is_up: false,
+            last_seen_at: Some(Utc.with_ymd_and_hms(2026, 12, 23, 22, 47, 59).unwrap()),
+            live_stream_in: rate_in,
+            live_stream_out: rate_out,
+            ..Default::default()
+        }];
+        let pts_off = super::build_aligned_series_points(
+            &win_mid,
+            now_mid,
+            10,
+            &series_acc,
+            &per_node,
+            &offline_nodes,
+        );
+        assert_eq!(pts_off[4].total_bps_in, 0);
+        assert_eq!(pts_off[4].total_bps_out, 0);
     }
 }
