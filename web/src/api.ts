@@ -163,6 +163,7 @@ export interface NodeRow {
   } | null;
   file_ids?: string[];
   cert_ids?: string[];
+  sort_order?: number;
   created_at: string;
   updated_at: string;
 }
@@ -447,6 +448,11 @@ const realApi = {
       },
     ),
   deleteNode: (id: string) => request<{ ok: boolean }>(`/api/v1/nodes/${id}`, { method: 'DELETE' }),
+  reorderNodes: (ids: string[]) =>
+    request<{ ok: boolean }>('/api/v1/nodes/reorder', {
+      method: 'PUT',
+      body: JSON.stringify({ ids }),
+    }),
   rotateCert: (id: string) =>
     request<NodeSetupSnippets & { cert_sha256?: string; has_stored_cert?: boolean }>(
       `/api/v1/nodes/${id}/rotate-cert`,

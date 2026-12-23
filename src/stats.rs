@@ -2840,7 +2840,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
     );
     let (all_nodes, groups, templates, node_buckets, http_site_buckets, stream_agg_rows): AnalyticsQueryRows =
         tokio::try_join!(
-            sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
+            sqlx::query_as("SELECT * FROM nodes ORDER BY sort_order ASC, name ASC").fetch_all(&state.db),
             sqlx::query_as("SELECT * FROM node_groups ORDER BY sort_order ASC, name ASC")
                 .fetch_all(&state.db),
             sqlx::query_as("SELECT * FROM templates").fetch_all(&state.db),

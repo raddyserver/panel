@@ -4,6 +4,16 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.13] - 2026-12-23
+
+### Added
+
+- **Persistent Drag-and-Drop Reordering for Nodes (`migrations/0014_nodes_sort_order.sql`, `src/models.rs`, `src/api.rs`, `src/mcp.rs`, `src/stats.rs`, `web/src/components/useSortableGrid.ts`, `web/src/pages/NodesPage.tsx`, `web/src/App.tsx`, `web/src/api.ts`, `web/src/demoApi.ts`, `web/src/i18n.tsx`)**:
+  - Added `nodes.sort_order` (`idx_nodes_sort_order`) and `PUT /api/v1/nodes/reorder` (`node.reorder` audit log), appending newly enrolled nodes at `MAX(sort_order) + 1` and ordering fleet queries (`list_nodes`, `dashboard`, `sync_drifted_nodes`, profile/group deploys, certificate pushes, MCP node resources, and statistics queries) by `sort_order ASC, name ASC`.
+  - Added `useSortableGrid` and `<GripVertical>` drag handles across all three **Nodes** views (**Cards** 2-column grid with hysteresis deadband, **Rows**, and **Table**) with viewport auto-scroll, `Escape` cancel, `Alt + Arrow` keyboard reordering, mobile touch-scroll safety (touch drag restricted to `<GripVertical>` handles), in-place reordering within active Node Group filter pills, and optimistic live-poll race protection in `App.tsx`.
+
+**Full Changelog**: https://github.com/raddyserver/panel/compare/v0.1.0-rc.12...v0.1.0-rc.13
+
 ## [0.1.0-rc.12] - 2026-12-23
 
 ### Changed

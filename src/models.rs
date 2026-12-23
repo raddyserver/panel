@@ -59,6 +59,7 @@ pub struct NodeRow {
     pub cert_sha256: Option<String>,
     #[serde(skip_serializing)]
     pub node_cert_enc: Option<String>,
+    pub sort_order: i32,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }

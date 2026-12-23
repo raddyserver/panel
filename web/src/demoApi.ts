@@ -1243,7 +1243,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.12-demo',
+      panel_version: '0.1.0-rc.13-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1431,6 +1431,21 @@ header {
         c.node_ids = c.node_ids.filter((x) => x !== id);
         c.node_states = c.node_states.filter((s) => s.node_id !== id);
       }
+      return { ok: true };
+    },
+    reorderNodes: async (ids) => {
+      await wait(80);
+      const byId = new Map(nodes.map((n) => [n.id, n]));
+      const next: NodeRow[] = [];
+      for (const id of ids) {
+        const item = byId.get(id);
+        if (item) {
+          next.push(item);
+          byId.delete(id);
+        }
+      }
+      for (const rest of byId.values()) next.push(rest);
+      nodes = next;
       return { ok: true };
     },
     rotateCert: async (id) => {

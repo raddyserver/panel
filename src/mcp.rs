@@ -739,7 +739,7 @@ async fn handle_resources_list(state: &Arc<AppState>) -> std::result::Result<Val
     ];
 
     if let Ok(nodes) = sqlx::query_as::<_, (Uuid, String, String, String)>(
-        "SELECT id, name, host, status FROM nodes ORDER BY name ASC",
+        "SELECT id, name, host, status FROM nodes ORDER BY sort_order ASC, name ASC",
     )
     .fetch_all(&state.db)
     .await

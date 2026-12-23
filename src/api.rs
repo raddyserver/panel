@@ -148,6 +148,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/audit", get(list_audit))
         // Nodes
         .route("/api/v1/nodes", get(list_nodes).post(create_node))
+        .route("/api/v1/nodes/reorder", put(reorder_nodes))
         .route("/api/v1/nodes/sync-drifted", post(sync_drifted_nodes))
         .route(
             "/api/v1/nodes/{id}",
@@ -1167,7 +1168,8 @@ pub(crate) async fn dashboard(
     _user: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let (nodes, recent_audit, drift_ctx): (Vec<NodeRow>, Vec<AuditRow>, FleetDriftContext) = tokio::try_join!(
-        sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
+        sqlx::query_as("SELECT * FROM nodes ORDER BY sort_order ASC, name ASC")
+            .fetch_all(&state.db),
         sqlx::query_as("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 20")
             .fetch_all(&state.db),
         FleetDriftContext::load(&state),
@@ -1318,7 +1320,8 @@ pub(crate) async fn list_nodes(
     _user: AuthUser,
 ) -> ApiResult<Json<Vec<NodeView>>> {
     let (rows, drift_ctx): (Vec<NodeRow>, FleetDriftContext) = tokio::try_join!(
-        sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
+        sqlx::query_as("SELECT * FROM nodes ORDER BY sort_order ASC, name ASC")
+            .fetch_all(&state.db),
         FleetDriftContext::load(&state),
     )?;
     let out = rows
@@ -1329,6 +1332,59 @@ pub(crate) async fn list_nodes(
         })
         .collect();
     Ok(Json(out))
+}
+
+async fn reorder_nodes(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    Json(req): Json<ReorderReq>,
+) -> ApiResult<Json<Value>> {
+    let ids = dedup_uuids(&req.ids);
+    if ids.is_empty() || ids.len() > MAX_REORDER_ITEMS {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            format!("ids must contain between 1 and {MAX_REORDER_ITEMS} items"),
+        ));
+    }
+    let mut tx = state.db.begin().await?;
+    sqlx::query(
+        "UPDATE nodes AS n
+         SET sort_order = (u.ord - 1)::INT
+         FROM UNNEST($1::UUID[]) WITH ORDINALITY AS u(id, ord)
+         WHERE n.id = u.id",
+    )
+    .bind(&ids)
+    .execute(&mut *tx)
+    .await?;
+
+    let offset = ids.len() as i32;
+    sqlx::query(
+        "WITH rest AS (
+             SELECT id, (ROW_NUMBER() OVER (ORDER BY sort_order ASC, name ASC) - 1)::INT AS rn
+             FROM nodes
+             WHERE NOT (id = ANY($1::UUID[]))
+         )
+         UPDATE nodes AS n
+         SET sort_order = $2 + rest.rn
+         FROM rest
+         WHERE n.id = rest.id",
+    )
+    .bind(&ids)
+    .bind(offset)
+    .execute(&mut *tx)
+    .await?;
+    tx.commit().await?;
+
+    record_audit(
+        &state,
+        &user.username,
+        "node.reorder",
+        "node",
+        "list",
+        json!({ "count": ids.len() }),
+    )
+    .await;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub(crate) async fn get_node(
@@ -1689,8 +1745,8 @@ pub(crate) async fn create_node(
 
     let mut tx = state.db.begin().await?;
     let node: NodeRow = sqlx::query_as(
-        "INSERT INTO nodes (id, name, host, agent_port, region, tags, group_id, template_id, format, override_body, vars, cert_sha256, node_cert_enc)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+        "INSERT INTO nodes (id, name, host, agent_port, region, tags, group_id, template_id, format, override_body, vars, cert_sha256, node_cert_enc, sort_order)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, COALESCE((SELECT MAX(sort_order) + 1 FROM nodes), 0))
          RETURNING *",
     )
     .bind(id)
@@ -2419,8 +2475,10 @@ pub(crate) async fn sync_drifted_nodes(
     user: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let (nodes, drift_ctx): (Vec<NodeRow>, FleetDriftContext) = tokio::try_join!(
-        sqlx::query_as("SELECT * FROM nodes WHERE enabled = TRUE ORDER BY name ASC")
-            .fetch_all(&state.db),
+        sqlx::query_as(
+            "SELECT * FROM nodes WHERE enabled = TRUE ORDER BY sort_order ASC, name ASC"
+        )
+        .fetch_all(&state.db),
         FleetDriftContext::load(&state),
     )?;
 
@@ -3371,7 +3429,7 @@ async fn deploy_template_nodes(
     Path(id): Path<Uuid>,
 ) -> ApiResult<Json<Value>> {
     let nodes: Vec<NodeRow> = sqlx::query_as(
-        "SELECT * FROM nodes WHERE template_id = $1 AND enabled = TRUE ORDER BY name ASC",
+        "SELECT * FROM nodes WHERE template_id = $1 AND enabled = TRUE ORDER BY sort_order ASC, name ASC",
     )
     .bind(id)
     .fetch_all(&state.db)
@@ -4843,7 +4901,7 @@ pub(crate) async fn push_certificate_to_nodes(
          INNER JOIN node_certificates nc ON nc.node_id = n.id
          WHERE nc.cert_id = $1
            AND n.enabled = TRUE
-         ORDER BY n.name ASC",
+         ORDER BY n.sort_order ASC, n.name ASC",
     )
     .bind(cert_id)
     .fetch_all(&state.db)
@@ -5870,7 +5928,7 @@ pub(crate) async fn deploy_node_group(
         .fetch_one(&state.db)
         .await?;
     let nodes: Vec<NodeRow> = sqlx::query_as(
-        "SELECT * FROM nodes WHERE group_id = $1 AND enabled = TRUE ORDER BY name ASC",
+        "SELECT * FROM nodes WHERE group_id = $1 AND enabled = TRUE ORDER BY sort_order ASC, name ASC",
     )
     .bind(id)
     .fetch_all(&state.db)

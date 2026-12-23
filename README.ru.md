@@ -9,7 +9,7 @@ Raddy Panel (`raddy-panel`) — централизованная панель у
 - **Единый бинарный файл на Rust (`~20 МиБ` ОЗУ)**:
   - **Бэкенд**: Rust (`axum` + `sqlx`) и **PostgreSQL 17** (`JSONB`), образы `linux/amd64` и `linux/arm64` без требования AVX, сжатие ответов gzip.
   - **Встроенный веб-интерфейс**: React 19 + TypeScript + Vite + Tailwind CSS встроены непосредственно в бинарный файл `raddy-panel` (`rust-embed`) с поддержкой русского и английского языков.
-  - **Локальная валидация конфигураций**: официальный Docker-образ (`ghcr.io/raddyserver/panel:v0.1.0-rc.12`) включает бинарный файл `raddy` (`v0.6.0`, `/usr/local/bin/raddy`), что позволяет проверять профили (включая нативный Layer 4 `tls_terminate` ACME `tls acme` / `tls { dns cloudflare|hostup }`, `tls internal` и `tls managed/...`) на стороне панели до выкатки на боевые узлы.
+  - **Локальная валидация конфигураций**: официальный Docker-образ (`ghcr.io/raddyserver/panel:v0.1.0-rc.13`) включает бинарный файл `raddy` (`v0.6.0`, `/usr/local/bin/raddy`), что позволяет проверять профили (включая нативный Layer 4 `tls_terminate` ACME `tls acme` / `tls { dns cloudflare|hostup }`, `tls internal` и `tls managed/...`) на стороне панели до выкатки на боевые узлы.
 - **Глобальные переменные, группы нод и 4-уровневый каскад `{{var}}`**:
   - Группируйте серверы по тирам и окружениям (**Другое → Группы нод**) и задавайте общие параметры кластера (**Другое → Глобальные переменные**) с детерминированным приоритетом: `Global -> Profile -> Node Group -> Node -> Built-ins` (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`).
   - Глобальные и групповые переменные поддерживают **зашифрованные write-only секреты ChaCha20-Poly1305** (`is_secret`), маскируемые (`••••••••`) во всех ответах API, MCP, Diff и истории ревизий, с автоматическим отслеживанием дрейфа и выкаткой группы в 1 клик (**Деплой группы**).
@@ -41,7 +41,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-1. **Проверка готовности контейнеров**: сервисы `postgres` (`postgres:17-alpine`) и `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.12`) оснащены встроенными Docker `healthcheck` (`raddy-panel --healthcheck` проверяет `GET /api/v1/readyz`).
+1. **Проверка готовности контейнеров**: сервисы `postgres` (`postgres:17-alpine`) и `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.13`) оснащены встроенными Docker `healthcheck` (`raddy-panel --healthcheck` проверяет `GET /api/v1/readyz`).
 2. **Первичная настройка администратора**:
    - По умолчанию `deploy/docker-compose.yml` публикует порт только на локальном интерфейсе `127.0.0.1:8480:8480`.
    - При первом запуске (если таблица `admins` пуста и `ADMIN_PASSWORD` не задан) панель генерирует одноразовый 24-символьный пароль и выводит его в `docker compose logs panel`.
@@ -198,7 +198,7 @@ PANEL_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
 
 ## Проверки здоровья (Health / Readiness) и операции PKI
 
-- `GET /api/v1/healthz` — публичная проверка liveness (`{"ok": true, "version": "0.1.0-rc.12", "git_commit": "..."}`).
+- `GET /api/v1/healthz` — публичная проверка liveness (`{"ok": true, "version": "0.1.0-rc.13", "git_commit": "..."}`).
 - `GET /api/v1/readyz` — публичная проверка readiness: запрос `SELECT 1` к PostgreSQL (таймаут 3 с) и проверка срока действия сертификатов `panel_pki` (`200 OK` или `503 Service Unavailable`).
 - `GET /api/v1/pki/status` — сводка по отпечаткам и оставшемуся сроку действия корневого УЦ и клиентского mTLS-сертификата панели.
 - `POST /api/v1/pki/rotate-client-cert` — выпуск нового клиентского mTLS-сертификата и горячая замена активного `AgentClient` без простоя.

@@ -94,6 +94,7 @@ export default function App() {
   }, [certificates]);
   const [liveTick, setLiveTick] = useState(0);
   const liveInFlightRef = useRef(false);
+  const nodeOrderEpochRef = useRef(0);
   const [toast, setToast] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
 
   const notify = useCallback((kind: 'ok' | 'err', text: string) => {
@@ -200,6 +201,7 @@ export default function App() {
   const refreshLive = useCallback(async () => {
     if (liveInFlightRef.current || document.hidden) return;
     liveInFlightRef.current = true;
+    const orderEpochBefore = nodeOrderEpochRef.current;
     try {
       const [d, n, ng, gv, c] = await Promise.all([
         api.dashboard(),
@@ -209,7 +211,15 @@ export default function App() {
         hasIssuingCertRef.current ? api.listCertificates() : Promise.resolve(null),
       ]);
       setDashboard(d);
-      setNodes(n);
+      setNodes((curr) => {
+        if (nodeOrderEpochRef.current === orderEpochBefore) return n;
+        const byId = new Map(n.map((item) => [item.id, item]));
+        const merged = curr.map((item) => byId.get(item.id) ?? item);
+        for (const item of n) {
+          if (!curr.some((c) => c.id === item.id)) merged.push(item);
+        }
+        return merged;
+      });
       setNodeGroups(ng);
       setGlobalVars(gv);
       if (c) setCertificates(c);
@@ -256,6 +266,27 @@ export default function App() {
     for (const rest of byId.values()) next.push(rest);
     return next;
   };
+
+  const reorderNodes = useCallback(
+    async (ids: string[]) => {
+      nodeOrderEpochRef.current += 1;
+      let prev: NodeRow[] = [];
+      setNodes((curr) => {
+        prev = curr;
+        return reorderByIds(curr, ids);
+      });
+      try {
+        await api.reorderNodes(ids);
+      } catch (e) {
+        nodeOrderEpochRef.current += 1;
+        setNodes(prev);
+        notify('err', (e as Error).message);
+      } finally {
+        nodeOrderEpochRef.current += 1;
+      }
+    },
+    [notify],
+  );
 
   const reorderTemplates = useCallback(
     async (ids: string[]) => {
@@ -439,6 +470,7 @@ export default function App() {
             onOpenProfileEditor={(pid) => navigate('profiles', pid)}
             onOpenNodeGroups={() => openNodeGroupsModal(null)}
             onOpenStats={openNodeStats}
+            onReorderNodes={reorderNodes}
             onRefresh={() => refreshAll()}
             onConfirm={setConfirmOpts}
             notify={notify}

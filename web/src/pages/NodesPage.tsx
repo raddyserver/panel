@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   BarChart3,
+  GripVertical,
   Layers,
   LayoutGrid,
   Loader2,
@@ -30,6 +31,7 @@ import {
 } from '../api';
 import { getGroupColorStyle } from '../cascade';
 import { NodeGroupBadge } from '../components/CascadeUi';
+import { useSortableGrid } from '../components/useSortableGrid';
 import { CreateNodeModal } from '../components/modals/CreateNodeModal';
 import { EditNodeModal, type NodeDrawerTab } from '../components/modals/EditNodeModal';
 import {
@@ -88,6 +90,7 @@ export function NodesPage({
   onOpenProfileEditor,
   onOpenNodeGroups,
   onOpenStats,
+  onReorderNodes,
   onRefresh,
   onConfirm,
   notify,
@@ -107,6 +110,7 @@ export function NodesPage({
   onOpenProfileEditor: (profileId: string) => void;
   onOpenNodeGroups?: () => void;
   onOpenStats?: (nodeId: string) => void;
+  onReorderNodes?: (ids: string[]) => Promise<void>;
   onRefresh: () => Promise<void>;
   onConfirm: (opts: ConfirmOptions) => void;
   notify: (kind: 'ok' | 'err', text: string) => void;
@@ -377,6 +381,43 @@ export function NodesPage({
     return nodes.filter((n) => matchesNodeSearch(n, queryTokens)).length;
   }, [filtered.length, queryTokens, groupFilter, nodes, matchesNodeSearch]);
 
+  const canReorder = Boolean(onReorderNodes) && queryTokens.length === 0 && filtered.length > 1;
+
+  const handleCommitReorder = useCallback(
+    (orderedSubsetIds: string[]) => {
+      if (!onReorderNodes) return;
+      if (orderedSubsetIds.length === nodes.length) {
+        void onReorderNodes(orderedSubsetIds);
+        return;
+      }
+      const subsetSet = new Set(orderedSubsetIds);
+      let cursor = 0;
+      const fullIds = nodes.map((n) =>
+        subsetSet.has(n.id) ? orderedSubsetIds[cursor++] : n.id,
+      );
+      void onReorderNodes(fullIds);
+    },
+    [nodes, onReorderNodes],
+  );
+
+  const {
+    displayItems,
+    draggingId,
+    dragOffset,
+    registerItem,
+    getItemHandlers,
+    getHandleProps,
+  } = useSortableGrid({
+    items: filtered,
+    enabled: canReorder,
+    mode: view === 'cards' ? 'grid' : 'vertical',
+    onCommit: handleCommitReorder,
+  });
+
+  useEffect(() => {
+    if (draggingId) closeRowMenu();
+  }, [draggingId, closeRowMenu]);
+
   const editingNode = nodes.find((n) => n.id === editingNodeId) ?? null;
   const fleet = dashboard?.fleet;
 
@@ -522,12 +563,24 @@ export function NodesPage({
     );
   };
 
-  const handleRowKeyDown = (e: React.KeyboardEvent, nodeId: string) => {
-    if (e.target !== e.currentTarget) return;
-    if (e.key === 'Enter' || e.key === ' ') {
-      e.preventDefault();
-      openNode(nodeId, 'overview');
-    }
+  const renderDragHandle = (nodeId: string, isDragging: boolean) => {
+    if (!canReorder) return null;
+    return (
+      <span
+        {...getHandleProps(nodeId)}
+        title={t('nodes.dragToReorder')}
+        aria-hidden="true"
+        className="-ml-1.5 inline-flex h-7 w-6 shrink-0 touch-none items-center justify-center rounded-lg text-[#555c70] transition-colors hover:bg-white/[0.05] hover:text-[#aeb6c9]"
+      >
+        <GripVertical
+          className={`h-3.5 w-3.5 transition-opacity ${
+            isDragging
+              ? 'text-indigo-300 opacity-100'
+              : 'opacity-55 md:opacity-35 md:group-hover:opacity-90'
+          }`}
+        />
+      </span>
+    );
   };
 
   return (
@@ -738,24 +791,34 @@ export function NodesPage({
       ) : view === 'cards' ? (
         /* VIEW 1: 2-Column Mist Glass Cards */
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-          {filtered.map((node) => {
+          {displayItems.map((node, index) => {
             const m = getNodeMetrics(node);
             const selected = editingNodeId === node.id;
+            const isDragging = draggingId === node.id;
+            const handlers = getItemHandlers(node.id, index, () => openNode(node.id, 'overview'));
             return (
               <div
                 key={node.id}
+                ref={registerItem(node.id)}
                 role="button"
                 tabIndex={0}
-                onClick={() => openNode(node.id, 'overview')}
-                onKeyDown={(e) => handleRowKeyDown(e, node.id)}
-                className={`group flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border p-5 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
-                  selected
-                    ? 'border-indigo-400/50 bg-[#1b1f2b]'
-                    : 'border-white/[0.06] bg-[#171a21] hover:border-indigo-400/35 hover:bg-[#1a1e27]'
+                {...handlers}
+                style={
+                  isDragging
+                    ? { transform: `translate3d(${dragOffset.x}px, ${dragOffset.y}px, 0)` }
+                    : undefined
+                }
+                className={`group flex flex-col justify-between gap-4 rounded-2xl border p-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+                  isDragging
+                    ? 'relative z-30 cursor-grabbing select-none border-indigo-400/55 bg-[#1c202c] shadow-[0_18px_42px_rgba(0,0,0,0.62)]'
+                    : selected
+                      ? 'cursor-pointer border-indigo-400/50 bg-[#1b1f2b] transition-all duration-150'
+                      : 'cursor-pointer border-white/[0.06] bg-[#171a21] transition-all duration-150 hover:border-indigo-400/35 hover:bg-[#1a1e27]'
                 }`}
               >
                 <div className="flex items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    {renderDragHandle(node.id, isDragging)}
                     <StatusDot status={node.status} glow={node.status === 'online'} />
                     <span className="truncate text-[15px] font-medium tracking-tight text-[#f4f5f8]">
                       {m.flag ? `${m.flag} ` : ''}
@@ -860,26 +923,36 @@ export function NodesPage({
       ) : view === 'rows' ? (
         /* VIEW 2: Full-width Balanced Mist Glass Rows */
         <div className="space-y-2.5">
-          {filtered.map((node) => {
+          {displayItems.map((node, index) => {
             const m = getNodeMetrics(node);
             const selected = editingNodeId === node.id;
+            const isDragging = draggingId === node.id;
+            const handlers = getItemHandlers(node.id, index, () => openNode(node.id, 'overview'));
             return (
               <div
                 key={node.id}
+                ref={registerItem(node.id)}
                 role="button"
                 tabIndex={0}
-                onClick={() => openNode(node.id, 'overview')}
-                onKeyDown={(e) => handleRowKeyDown(e, node.id)}
-                className={`cursor-pointer rounded-2xl border px-5 py-4 transition-all duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
-                  selected
-                    ? 'border-indigo-400/50 bg-[#1b1f2b]'
-                    : 'border-white/[0.06] bg-[#171a21] hover:border-indigo-400/35 hover:bg-[#1a1e27]'
+                {...handlers}
+                style={
+                  isDragging
+                    ? { transform: `translate3d(0, ${dragOffset.y}px, 0)` }
+                    : undefined
+                }
+                className={`group rounded-2xl border px-5 py-4 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400/60 ${
+                  isDragging
+                    ? 'relative z-30 cursor-grabbing select-none border-indigo-400/55 bg-[#1c202c] shadow-[0_16px_38px_rgba(0,0,0,0.58)]'
+                    : selected
+                      ? 'cursor-pointer border-indigo-400/50 bg-[#1b1f2b] transition-all duration-150'
+                      : 'cursor-pointer border-white/[0.06] bg-[#171a21] transition-all duration-150 hover:border-indigo-400/35 hover:bg-[#1a1e27]'
                 }`}
               >
                 <div className="grid grid-cols-1 items-center gap-4 lg:grid-cols-[minmax(210px,1.7fr)_minmax(88px,0.7fr)_minmax(180px,1.35fr)_minmax(156px,1.15fr)_minmax(96px,0.75fr)_auto] lg:gap-6">
                   {/* 1. Identity: status, flag, name, profile · version */}
                   <div className="flex min-w-0 items-center justify-between gap-3">
-                    <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      {renderDragHandle(node.id, isDragging)}
                       <StatusDot status={node.status} glow={node.status === 'online'} />
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 truncate text-[14.5px] font-medium tracking-tight text-[#f4f5f8]">
@@ -1031,21 +1104,33 @@ export function NodesPage({
               </tr>
             </thead>
             <tbody className="divide-y divide-white/[0.05] text-[13px] tabular-nums">
-              {filtered.map((node) => {
+              {displayItems.map((node, index) => {
                 const m = getNodeMetrics(node);
                 const selected = editingNodeId === node.id;
+                const isDragging = draggingId === node.id;
+                const handlers = getItemHandlers(node.id, index, () => openNode(node.id, 'overview'));
                 return (
                   <tr
                     key={node.id}
+                    ref={registerItem(node.id)}
                     tabIndex={0}
-                    onClick={() => openNode(node.id, 'overview')}
-                    onKeyDown={(e) => handleRowKeyDown(e, node.id)}
-                    className={`cursor-pointer transition-colors hover:bg-white/[0.025] focus:outline-none focus-visible:bg-indigo-500/[0.08] ${
-                      selected ? 'bg-indigo-500/[0.07]' : ''
+                    {...handlers}
+                    style={
+                      isDragging
+                        ? { transform: `translate3d(0, ${dragOffset.y}px, 0)` }
+                        : undefined
+                    }
+                    className={`group focus:outline-none focus-visible:bg-indigo-500/[0.08] ${
+                      isDragging
+                        ? 'relative z-30 cursor-grabbing select-none bg-[#1d2230] shadow-[0_10px_28px_rgba(0,0,0,0.55)]'
+                        : selected
+                          ? 'cursor-pointer bg-indigo-500/[0.07] transition-colors hover:bg-white/[0.025]'
+                          : 'cursor-pointer transition-colors hover:bg-white/[0.025]'
                     }`}
                   >
                     <td className="px-5 py-3.5">
                       <div className="flex items-center gap-2.5">
+                        {renderDragHandle(node.id, isDragging)}
                         <StatusDot status={node.status} glow={node.status === 'online'} />
                         <span className="font-medium text-[#f3f4f6]">
                           {m.flag ? `${m.flag} ` : ''}
