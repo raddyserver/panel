@@ -9,10 +9,10 @@ Raddy Panel (`raddy-panel`) is the centralized fleet control plane and embedded 
 - **Single-binary Rust control plane (`~20 MiB` RAM)**:
   - **Backend**: Rust (`axum` + `sqlx`) backed by **PostgreSQL 17** (`JSONB`), compiled for `linux/amd64` and `linux/arm64` with zero AVX requirements and gzip-compressed responses.
   - **Embedded Web UI**: React 19 + TypeScript + Vite + Tailwind CSS compiled directly into the `raddy-panel` binary (`rust-embed`) with English and Russian localization.
-  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.10`) bundles `raddy` (`v0.6.0-rc.16`) at `/usr/local/bin/raddy` so profile edits (including Layer 4 `tls_terminate` ACME `tls acme` / `tls { dns cloudflare|hostup }`, `tls internal`, and `tls managed/...`) are validated locally before touching any production node.
+  - **Bundled offline validator**: The official Docker image (`ghcr.io/raddyserver/panel:v0.1.0-rc.11`) bundles `raddy` (`v0.6.0-rc.17`) at `/usr/local/bin/raddy` so profile edits (including Layer 4 `tls_terminate` ACME `tls acme` / `tls { dns cloudflare|hostup }`, `tls internal`, and `tls managed/...`) are validated locally before touching any production node.
 - **Global Variables, Node Groups & 4-Layer `{{var}}` Cascade**:
   - Organize nodes by tier or region (**Other → Node Groups**) and define cluster-wide defaults (**Other → Global Variables**) resolved in deterministic order: `Global -> Profile -> Node Group -> Node -> Built-ins` (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`).
-  - Both Global and Node Group variables support **AES-256-GCM encrypted write-only secrets** (`is_secret`), masked (`••••••••`) across all API responses, MCP tools, diffs, and stored revision history, with automatic fleet drift detection and 1-click **Deploy group**.
+  - Both Global and Node Group variables support **ChaCha20-Poly1305 encrypted write-only secrets** (`is_secret`), masked (`••••••••`) across all API responses, MCP tools, diffs, and stored revision history, with automatic fleet drift detection and 1-click **Deploy group**.
 - **Historical Statistics & Per-Site / L4 Analytics**:
   - Persistent PostgreSQL 1-minute (`14d`) and 1-hour (`90d`) rollup buckets (`stats_node_buckets`, `stats_site_buckets`) with restart-safe counter deltas across **Overview**, **Nodes & Groups**, **Sites** (with interactive **Site Detail Drawer**), and **Layer 4 & Security** (WAF, 429 rate limits, H2C/TCP upstream pool hit rate, static cache, and L4 EWMA backend health).
   - Includes Mist Glass searchable **Node** / **Group** selectors and a Grafana-style **Time Range Picker** (`5m..90d` presets, custom `<N>m|h|d` durations, calendar shortcuts, custom date/time windows, `‹`/`›` time-shift arrows, and auto-paused Historical mode).
@@ -25,7 +25,7 @@ Raddy Panel (`raddy-panel`) is the centralized fleet control plane and embedded 
   - Adding a node issues a CA-signed, SHA-256-fingerprint-pinned server certificate (`NODE_CERT`) decoupled from the node's IP, domain, and name (`CN = raddy-node`, `SAN = raddy-agent.internal`). Changing a node's `host`, `name`, `agent_port`, or `region` (`PATCH /api/v1/nodes/{id}`) requires **zero** certificate rotation on the node, and you can reopen a node's **Setup** (`compose.yaml` / `agent.env` / `systemd`) snippets anytime (`GET /api/v1/nodes/{id}/setup`).
   - The panel client certificate automatically renews on startup when `< 30 days` remain and can be rotated live with zero downtime via `POST /api/v1/pki/rotate-client-cert`.
 - **Write-only secret storage at rest (`PANEL_MASTER_KEY`)**:
-  - Cloudflare API tokens, ACME/self-signed private keys, encrypted `NODE_CERT` setup bundles, `is_secret` managed files, and secret Global / Node Group variables are encrypted in PostgreSQL with **HKDF-SHA256 + row-bound AES-256-GCM** (`v2:` envelope).
+  - Cloudflare API tokens, ACME/self-signed private keys, encrypted `NODE_CERT` setup bundles, `is_secret` managed files, and secret Global / Node Group variables are encrypted in PostgreSQL with **HKDF-SHA256 + row-bound ChaCha20-Poly1305** (`v2:` envelope).
   - Secret managed files (`0600` on nodes) are strictly write-only: API reads redact content, and downgrading `is_secret: true -> false` without supplying new replacement content is rejected (`400 Bad Request`).
 - **Continuous Fleet Drift, Live Config Diff Preview & 1-Click Sync**:
   - Tracks desired rendered config SHA-256, attached managed-file + issued-certificate bundle SHA-256, and live on-disk node config SHA-256 (`drift_reasons`: `disk`, `config`, `files`).
@@ -41,7 +41,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.10`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
+1. **Verify container health**: Both `postgres` (`postgres:17-alpine`) and `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.11`) include native Docker healthchecks (`raddy-panel --healthcheck` probes `GET /api/v1/readyz`).
 2. **First-deploy bootstrap onboarding**:
    - By default, `deploy/docker-compose.yml` binds `127.0.0.1:8480:8480`.
    - On first start (when `admins` is empty and `ADMIN_PASSWORD` is unset), the panel generates a one-time 24-character bootstrap password and prints it once in `docker compose logs panel`.
@@ -76,7 +76,7 @@ All settings can be passed as environment variables or CLI flags (`raddy-panel -
 | --- | --- | --- | --- |
 | `DATABASE_URL` | `--database-url` | *(required)* | PostgreSQL 17 connection URL (`postgres://user:pass@host:5432/db`) |
 | `JWT_SECRET` | `--jwt-secret` | *(ephemeral in dev; required in prod)* | 32+ byte secret used to sign admin session JWTs (`openssl rand -hex 32`) |
-| `PANEL_MASTER_KEY` | `--panel-master-key` | *(HKDF fallback; recommended in prod)* | 32+ byte master key for row-bound AES-256-GCM secret encryption at rest |
+| `PANEL_MASTER_KEY` | `--panel-master-key` | *(HKDF fallback; recommended in prod)* | 32+ byte master key for row-bound ChaCha20-Poly1305 secret encryption at rest |
 | `PANEL_LISTEN` | `--listen` | `0.0.0.0:8480` | HTTP bind address for the API and embedded Web UI |
 | `COOKIE_SECURE` | `--cookie-secure` | `false` | Adds the `Secure` attribute to `HttpOnly; SameSite=Lax` session cookies |
 | `LOGIN_RATE_LIMIT_PER_MIN` | `--login-rate-limit-per-min` | `30` | Maximum failed login attempts per `(IP, username)` per minute (`0` disables) |
@@ -84,8 +84,8 @@ All settings can be passed as environment variables or CLI flags (`raddy-panel -
 | `ADMIN_USERNAME` | `--admin-username` | `admin` | Username created on initial bootstrap when no administrator exists |
 | `ADMIN_PASSWORD` | `--admin-password` | *(random 24-char)* | Optional initial one-time password; logged once on first boot if omitted |
 | `RADDY_BIN` | `--raddy-bin` | `raddy` | Local `raddy` binary path for offline profile validation (`/usr/local/bin/raddy` in Docker) |
-| `RADDY_IMAGE` | *(env only)* | `ghcr.io/raddyserver/raddy:v0.6.0-rc.16` | Raddy image tag written into generated node `compose.yaml` snippets |
-| `AGENT_IMAGE` | *(env only)* | `ghcr.io/raddyserver/agent:v0.1.0-rc.8` | Agent image tag written into generated node `compose.yaml` snippets |
+| `RADDY_IMAGE` | *(env only)* | `ghcr.io/raddyserver/raddy:v0.6.0-rc.17` | Raddy image tag written into generated node `compose.yaml` snippets |
+| `AGENT_IMAGE` | *(env only)* | `ghcr.io/raddyserver/agent:v0.1.0-rc.9` | Agent image tag written into generated node `compose.yaml` snippets |
 | `POLL_INTERVAL_SECS` | `--poll-interval-secs` | `10` | Background node telemetry and health polling interval in seconds |
 | `METRICS_RETENTION_DAYS` | `--metrics-retention-days` | `14` | Historical `node_metrics` and 1-minute rollup retention window in days (`90d` minimum for hourly stats rollups) |
 | *(CLI only)* | `--healthcheck` | `false` | Runs a one-shot HTTP probe against local `/api/v1/readyz` and exits `0` when healthy |
@@ -95,7 +95,7 @@ All settings can be passed as environment variables or CLI flags (`raddy-panel -
 When you add a node in the Web UI (**Nodes → Add node**), the panel issues a pinned `NODE_CERT` and generates ready-to-run setup snippets across three tabs:
 
 1. **Docker Compose (`compose.yaml`)**:
-   - Runs `raddy` (`v0.6.0-rc.16`) and `raddy-agent` (`v0.1.0-rc.8`) with `network_mode: host`, `pid: "service:raddy"` (for zero-root `SIGUSR1` reloads), and shared named volumes (`raddy_etc:/etc/raddy`, `raddy_data:/data`) communicating telemetry over a private Unix domain socket (`/etc/raddy/metrics.sock`).
+   - Runs `raddy` (`v0.6.0-rc.17`) and `raddy-agent` (`v0.1.0-rc.9`) with `network_mode: host`, `pid: "service:raddy"` (for zero-root `SIGUSR1` reloads), and shared named volumes (`raddy_etc:/etc/raddy`, `raddy_data:/data`) communicating telemetry over a private Unix domain socket (`/etc/raddy/metrics.sock`).
 2. **`agent.env`**:
    - Standalone environment file (`AGENT_PORT`, `NODE_CERT`, `RADDY_BIN`, `RADDY_CONFIG_PATH`) compatible with [`raddyserver/agent`'s `deploy/docker-compose.yml`](https://github.com/raddyserver/agent) (including `raddy-init` empty-volume bootstrap).
 3. **`systemd (Linux)`**:
@@ -113,7 +113,7 @@ When you add a node in the Web UI (**Nodes → Add node**), the panel issues a p
 
 Profiles support both **`Raddyfile`** and **`raddy.json`** formats and start with a minimal, immediately runnable template (`:80 { respond "Hello world from Raddy!" }`):
 
-- **Native Layer 4 `tls_terminate` ACME & `tls internal` support**: Profiles can use Raddy's native Layer 4 ACME directives (`tls acme`, `tls <email@domain>`, `tls { dns cloudflare|hostup {{cf_token}} }`, `tls_alpn`, `{ layer4 { ... } }`, and JSON `"tls_acme": true` — `raddy v0.6.0-rc.16+`) for automatic HTTP-01/DNS-01 certificate issuance and zero-drop hot auto-renewal on raw TCP/VLESS/Trojan TLS listeners, as well as built-in `tls internal` (`raddy v0.6.0-rc.14+`) alongside panel-managed self-signed and ACME certificates.
+- **Native Layer 4 `tls_terminate` ACME & `tls internal` support**: Profiles can use Raddy's native Layer 4 ACME directives (`tls acme`, `tls <email@domain>`, `tls { dns cloudflare|hostup {{cf_token}} }`, `tls_alpn`, `{ layer4 { ... } }`, and JSON `"tls_acme": true` — `raddy v0.6.0-rc.17+`) for automatic HTTP-01/DNS-01 certificate issuance and zero-drop hot auto-renewal on raw TCP/VLESS/Trojan TLS listeners, as well as built-in `tls internal` (`raddy v0.6.0-rc.14+`) alongside panel-managed self-signed and ACME certificates.
 - **4-layer `{{var}}` cascade**: Template variables resolve deterministically in precedence order **`Global → Profile → Node Group → Node → Built-in`**, while preserving Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`).
   - **Global Variables (`Other → Global Variables`)**: Cluster-wide `{{key}}` defaults and encrypted write-only secrets (`is_secret`), automatically flagging dependent nodes as drifted when updated.
   - **Node Groups (`Other → Node Groups`)**: Color-coded environment/tier groups (e.g. `EU Edge`, `Relay Tier`) with shared plaintext and encrypted secret group variables, group filter pills on **Nodes**, and 1-click **Deploy group** (`POST /api/v1/node-groups/{id}/deploy`).
@@ -198,7 +198,7 @@ Open **Other → API & MCP** in the top navigation capsule (or press `⌘K` / `C
 
 ## Health, Readiness & PKI Operations
 
-- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.10", "git_commit": "..."}`.
+- `GET /api/v1/healthz` — Unauthenticated liveness probe returning `{"ok": true, "version": "0.1.0-rc.11", "git_commit": "..."}`.
 - `GET /api/v1/readyz` — Unauthenticated readiness probe verifying PostgreSQL connectivity (`SELECT 1` with 3s timeout) and `panel_pki` CA/client certificate validity (`200 OK` or `503 Service Unavailable`).
 - `GET /api/v1/pki/status` — Authenticated summary of Root CA and mTLS client certificate fingerprints and remaining lifetimes.
 - `POST /api/v1/pki/rotate-client-cert` — Issues a fresh CA-signed mTLS client certificate and hot-swaps the active `AgentClient` with zero downtime.

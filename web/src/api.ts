@@ -984,6 +984,8 @@ export interface StreamStatsRow {
   bytes_in: number;
   bytes_out: number;
   total_bytes: number;
+  live_bps_in?: number;
+  live_bps_out?: number;
   dial_errors: number;
 }
 
@@ -1059,6 +1061,7 @@ export interface StatsSummaryKpis {
     waf_detected: number;
     per_ip_rejected: number;
     upstream_errors: number;
+    udp_sessions_dropped?: number;
   };
 }
 

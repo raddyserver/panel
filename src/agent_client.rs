@@ -20,9 +20,10 @@ use x509_parser::{extensions::GeneralName, parse_x509_certificate};
 
 use crate::pki::{NODE_INTERNAL_SAN, PanelPki, cert_der_sha256};
 
-/// Hard upper bound (4 MiB) on any HTTP response body read from a `raddy-agent` node
-/// so a compromised or malfunctioning node cannot exhaust panel memory.
-pub const MAX_AGENT_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+/// Hard upper bound (18 MiB, above `raddy-agent`'s 16 MiB metrics cap) on any HTTP response body
+/// read from a `raddy-agent` node so multi-range 1024-port metrics succeed while preventing OOM.
+pub const MAX_AGENT_RESPONSE_BYTES: usize = 18 * 1024 * 1024;
+const AGENT_DEPLOY_TIMEOUT: Duration = Duration::from_secs(95);
 
 pub(crate) async fn read_bounded_bytes(
     mut resp: reqwest::Response,
@@ -417,6 +418,7 @@ impl AgentClient {
         let http = self.client_for(expected_cert_sha256)?;
         let resp = http
             .post(&url)
+            .timeout(AGENT_DEPLOY_TIMEOUT)
             .json(req)
             .send()
             .await
@@ -446,6 +448,7 @@ impl AgentClient {
         let http = self.client_for(expected_cert_sha256)?;
         let resp = http
             .post(&url)
+            .timeout(AGENT_DEPLOY_TIMEOUT)
             .send()
             .await
             .with_context(|| format!("mTLS reload to {url} failed"))?;

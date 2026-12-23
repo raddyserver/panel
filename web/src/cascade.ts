@@ -132,6 +132,7 @@ export function computeClientEffectiveVars({
   profileDefaults,
   group,
   nodeVarsList,
+  skipEmptyNodeVars = false,
   nodeName,
   nodeHost,
   nodeRegion,
@@ -141,6 +142,7 @@ export function computeClientEffectiveVars({
   profileDefaults?: Record<string, unknown> | null;
   group?: NodeGroupRow | null;
   nodeVarsList?: Array<{ key: string; value: string }>;
+  skipEmptyNodeVars?: boolean;
   nodeName?: string;
   nodeHost?: string;
   nodeRegion?: string;
@@ -195,19 +197,14 @@ export function computeClientEffectiveVars({
     }
   }
 
-  // 4. Node vars (skip empty-string rows only when they merely mirror an unset placeholder? No:
-  // in CreateNodeModal/EditNodeModal, only non-empty or explicitly entered node vars override; wait:
-  // on the backend `flatten_json_vars(&node.vars)` applies every key present in `node.vars`!
-  // Note CreateNodeModal pre-populates empty `{ key, value: '' }` for non-default placeholders; if a
-  // Global or Group var covers `key`, we should NOT shadow Global/Group with an untouched blank `''`
-  // unless the user actually set a value on the node!).
+  // 4. Node vars: on existing nodes (`skipEmptyNodeVars === false`), an explicit empty-string
+  // override `vars[k] = ""` overrides lower layers identically to `src/template.rs`. During
+  // initial node creation (`skipEmptyNodeVars === true`), untouched blank placeholder rows are skipped.
   if (nodeVarsList) {
     for (const row of nodeVarsList) {
       const k = row.key.trim();
       if (!k) continue;
-      // Only treat empty string as unset if a lower layer already provides a non-empty value?
-      // Wait: if `node.vars` in backend has `k: "val"`, it overrides. If `row.value !== ''` or `!tracked.has(k)`, apply it when non-empty!
-      if (row.value !== '') {
+      if (!skipEmptyNodeVars || row.value !== '') {
         apply(k, row.value, false, 'node');
       }
     }

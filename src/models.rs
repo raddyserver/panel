@@ -127,6 +127,12 @@ pub struct CompleteSetupReq {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct ChangePasswordReq {
+    pub current_password: String,
+    pub new_password: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct CreateNodeReq {
     pub name: String,
     pub host: String,

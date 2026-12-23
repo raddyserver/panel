@@ -9,14 +9,7 @@ use uuid::Uuid;
 
 use crate::AppState;
 
-type PollNodeRow = (
-    Uuid,
-    String,
-    i32,
-    Option<String>,
-    Option<DateTime<Utc>>,
-    Option<Value>,
-);
+type PollNodeRow = (Uuid, String, i32, Option<String>);
 
 /// Periodically polls enabled nodes over mTLS (`GET /v1/metrics`), persists snapshots to
 /// PostgreSQL `node_metrics`, updates live node status, and prunes expired metric history.
@@ -32,7 +25,7 @@ pub fn spawn_poller(state: Arc<AppState>) {
             tick.tick().await;
             let record_history = tick_counter.is_multiple_of(history_every);
             let nodes: Vec<PollNodeRow> = match sqlx::query_as(
-                "SELECT id, host, agent_port, cert_sha256, last_seen_at, last_metrics
+                "SELECT id, host, agent_port, cert_sha256
                  FROM nodes
                  WHERE enabled = TRUE",
             )
@@ -47,24 +40,21 @@ pub fn spawn_poller(state: Arc<AppState>) {
             };
 
             stream::iter(nodes)
-                .for_each_concurrent(
-                    12,
-                    |(id, host, port, cert_sha256, last_seen_at, last_metrics)| {
-                        let state = state.clone();
-                        async move {
-                            poll_one_node_inner(
-                                &state,
-                                id,
-                                &host,
-                                port,
-                                cert_sha256.as_deref(),
-                                Some((last_seen_at, last_metrics)),
-                                record_history,
-                            )
-                            .await;
-                        }
-                    },
-                )
+                .for_each_concurrent(12, |(id, host, port, cert_sha256)| {
+                    let state = state.clone();
+                    async move {
+                        poll_one_node_inner(
+                            &state,
+                            id,
+                            &host,
+                            port,
+                            cert_sha256.as_deref(),
+                            None,
+                            record_history,
+                        )
+                        .await;
+                    }
+                })
                 .await;
 
             tick_counter = tick_counter.wrapping_add(1);

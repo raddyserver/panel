@@ -58,21 +58,43 @@ function buildDemoComposeYaml(
   const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.16${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.0-rc.17${raddyEntrypoint}
     restart: unless-stopped
     network_mode: host
+    cap_add:
+      - NET_BIND_SERVICE
+    ulimits:
+      nofile:
+        soft: 1000000
+        hard: 1000000
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      RADDY_DATA_DIR: /data
     volumes:
       - raddy_etc:/etc/raddy
       - raddy_data:/data
 
   agent:
-    image: ghcr.io/raddyserver/agent:v0.1.0-rc.8
+    image: ghcr.io/raddyserver/agent:v0.1.0-rc.9
     restart: unless-stopped
     depends_on:
       raddy:
         condition: service_started
     network_mode: host
     pid: "service:raddy"
+    ulimits:
+      nofile:
+        soft: 1000000
+        hard: 1000000
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       AGENT_PORT: "${agentPort}"
       NODE_CERT: "${nodeCert}"${agentConfigEnv}
@@ -100,7 +122,8 @@ function buildDemoSystemdSnippet(
   format: 'caddyfile' | 'json' = 'caddyfile',
 ): string {
   const cfgPath = format === 'json' ? '/etc/raddy/raddy.json' : '/etc/raddy/Raddyfile';
-  return `# 1. Write /etc/raddy/agent.env (0600, owned by raddy:raddy)
+  return `# 1. Ensure system user exists & write /etc/raddy/agent.env (0600, owned by raddy:raddy)
+id -u raddy >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin raddy
 sudo install -d -m 0750 -o raddy -g raddy /etc/raddy /etc/raddy/managed
 sudo tee /etc/raddy/agent.env > /dev/null <<'EOF'
 AGENT_PORT=${agentPort}
@@ -128,8 +151,10 @@ ExecStart=/usr/local/bin/raddy-agent
 Restart=on-failure
 RestartSec=3s
 KillMode=process
+LimitNOFILE=262144
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectHome=true
 ProtectSystem=strict
 MemoryDenyWriteExecute=true
@@ -768,8 +793,8 @@ header {
       vars: { domain: 'fra1.example.com', upstream: 'h2c+unix///run/xray/xhttp.sock' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.16',
-      agent_version: '0.1.0-rc.8',
+      raddy_version: 'raddy 0.6.0-rc.17',
+      agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('de-fra-1'),
       last_deployed_sha256: fakeSha('de-fra-1'),
       last_error: null,
@@ -795,8 +820,8 @@ header {
       vars: { domain: 'ams2.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.16',
-      agent_version: '0.1.0-rc.8',
+      raddy_version: 'raddy 0.6.0-rc.17',
+      agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('nl-ams-2'),
       last_deployed_sha256: fakeSha('nl-ams-2'),
       last_error: null,
@@ -822,8 +847,8 @@ header {
       vars: { domain: 'cdn.example.com' },
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.16',
-      agent_version: '0.1.0-rc.8',
+      raddy_version: 'raddy 0.6.0-rc.17',
+      agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('fi-hel-1'),
       last_deployed_sha256: fakeSha('fi-hel-1'),
       last_error: null,
@@ -849,8 +874,8 @@ header {
       vars: {},
       status: 'online',
       raddy_healthy: true,
-      raddy_version: 'raddy 0.6.0-rc.16',
-      agent_version: '0.1.0-rc.8',
+      raddy_version: 'raddy 0.6.0-rc.17',
+      agent_version: '0.1.0-rc.9',
       active_config_sha256: fakeSha('us-nyc-1'),
       last_deployed_sha256: fakeSha('us-nyc-1'),
       last_error: null,
@@ -1218,7 +1243,7 @@ header {
       authenticated: true,
       username: 'demo',
       must_change_credentials: false,
-      panel_version: '0.1.0-rc.10-demo',
+      panel_version: '0.1.0-rc.11-demo',
       git_commit: 'demo',
     }),
     setup: async (username) => ({ ok: true, username }),
@@ -1328,8 +1353,8 @@ header {
         vars,
         status: 'unknown',
         raddy_healthy: true,
-        raddy_version: 'raddy 0.6.0-rc.16',
-        agent_version: '0.1.0-rc.8',
+        raddy_version: 'raddy 0.6.0-rc.17',
+        agent_version: '0.1.0-rc.9',
         active_config_sha256: null,
         last_deployed_sha256: null,
         last_deployed_files_sha256: null,
@@ -1871,9 +1896,9 @@ header {
         const msg = 'unexpected EOF: unbalanced braces { } in Raddyfile';
         return { ok: false, unresolved_vars: unresolved, stdout: '', stderr: msg, error: msg };
       }
-      const streams = (body.match(/^\s*(?:tcp|tls):\/\//gm) ?? []).length;
+      const streams = (body.match(/^\s*(?:tcp|tls|udp|quic):\/\//gm) ?? []).length;
       const topBlocks = (
-        body.match(/^(?!\s*(?:\{|(?:tcp|tls):\/\/|#))\s*[a-zA-Z0-9*:._-][^{\n]*\{/gm) ?? []
+        body.match(/^(?!\s*(?:\{|(?:tcp|tls|udp|quic):\/\/|#))\s*[a-zA-Z0-9*:._-][^{\n]*\{/gm) ?? []
       ).length;
       const sites = Math.max(topBlocks, (body.match(/^\s*https?:\/\//gm) ?? []).length);
       return {
@@ -3193,6 +3218,7 @@ header {
           waf_detected: Math.round(nodesOut.reduce((a, n) => a + n.waf_blocked, 0) * 1.6),
           per_ip_rejected: 14,
           upstream_errors: nodesOut.reduce((a, n) => a + n.upstream_errors, 0),
+          udp_sessions_dropped: 0,
         },
       },
       series,
@@ -3213,6 +3239,19 @@ header {
           bytes_out: Math.round(sumSOut * 0.62),
           total_bytes: Math.round((sumSIn + sumSOut) * 0.62),
           dial_errors: 2,
+        },
+        {
+          listener: '0.0.0.0:443/udp',
+          sni: 'hysteria.edge-relay.example',
+          mode: 'quic_passthrough',
+          nodes_serving: matchIds.has(nodeDeId) ? 1 : 0,
+          active_conns: matchIds.has(nodeDeId) ? 36 : 0,
+          total_conns: 9_410,
+          range_conns: Math.round(36 * (windowSecs / 120)),
+          bytes_in: Math.round(sumSIn * 0.18),
+          bytes_out: Math.round(sumSOut * 0.18),
+          total_bytes: Math.round((sumSIn + sumSOut) * 0.18),
+          dial_errors: 0,
         },
         {
           listener: '0.0.0.0:8443',

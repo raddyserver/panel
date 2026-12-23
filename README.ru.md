@@ -9,10 +9,10 @@ Raddy Panel (`raddy-panel`) — централизованная панель у
 - **Единый бинарный файл на Rust (`~20 МиБ` ОЗУ)**:
   - **Бэкенд**: Rust (`axum` + `sqlx`) и **PostgreSQL 17** (`JSONB`), образы `linux/amd64` и `linux/arm64` без требования AVX, сжатие ответов gzip.
   - **Встроенный веб-интерфейс**: React 19 + TypeScript + Vite + Tailwind CSS встроены непосредственно в бинарный файл `raddy-panel` (`rust-embed`) с поддержкой русского и английского языков.
-  - **Локальная валидация конфигураций**: официальный Docker-образ (`ghcr.io/raddyserver/panel:v0.1.0-rc.10`) включает бинарный файл `raddy` (`v0.6.0-rc.16`, `/usr/local/bin/raddy`), что позволяет проверять профили (включая нативный Layer 4 `tls_terminate` ACME `tls acme` / `tls { dns cloudflare|hostup }`, `tls internal` и `tls managed/...`) на стороне панели до выкатки на боевые узлы.
+  - **Локальная валидация конфигураций**: официальный Docker-образ (`ghcr.io/raddyserver/panel:v0.1.0-rc.11`) включает бинарный файл `raddy` (`v0.6.0-rc.17`, `/usr/local/bin/raddy`), что позволяет проверять профили (включая нативный Layer 4 `tls_terminate` ACME `tls acme` / `tls { dns cloudflare|hostup }`, `tls internal` и `tls managed/...`) на стороне панели до выкатки на боевые узлы.
 - **Глобальные переменные, группы нод и 4-уровневый каскад `{{var}}`**:
   - Группируйте серверы по тирам и окружениям (**Другое → Группы нод**) и задавайте общие параметры кластера (**Другое → Глобальные переменные**) с детерминированным приоритетом: `Global -> Profile -> Node Group -> Node -> Built-ins` (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`).
-  - Глобальные и групповые переменные поддерживают **зашифрованные write-only секреты AES-256-GCM** (`is_secret`), маскируемые (`••••••••`) во всех ответах API, MCP, Diff и истории ревизий, с автоматическим отслеживанием дрейфа и выкаткой группы в 1 клик (**Деплой группы**).
+  - Глобальные и групповые переменные поддерживают **зашифрованные write-only секреты ChaCha20-Poly1305** (`is_secret`), маскируемые (`••••••••`) во всех ответах API, MCP, Diff и истории ревизий, с автоматическим отслеживанием дрейфа и выкаткой группы в 1 клик (**Деплой группы**).
 - **Историческая статистика и аналитика сайтов / Layer 4**:
   - Долгосрочные агрегаты в PostgreSQL с шагом 1 минута (`14` суток) и 1 час (`90` суток) в таблицах `stats_node_buckets` и `stats_site_buckets` с защитой дельт счётчиков при перезапусках: вкладки **Обзор**, **Ноды и группы**, **Сайты** (с интерактивной панелью детализации сайта) и **Layer 4 и защита** (блокировки WAF, `429` rate limit, hit rate пула H2C/TCP апстримов, кэш статики и EWMA-здоровье L4-бэкендов).
   - Селекторы **Групп** и **Нод** с мгновенным поиском в стиле Mist Glass и гибкий **выбор периода** в стиле Grafana (13 быстрых пресетов `5m..90d`, произвольные интервалы `<N>m|h|d`, календарные ярлыки, точный выбор дат `from`/`to`, стрелки сдвига `‹`/`›` и авто-пауза в режиме `История`).
@@ -25,7 +25,7 @@ Raddy Panel (`raddy-panel`) — централизованная панель у
   - При добавлении узла выпускается подписанный УЦ сертификат `NODE_CERT`, закреплённый по отпечатку SHA-256 и не зависящий от IP, домена или имени узла (`CN = raddy-node`, `SAN = raddy-agent.internal`). Смена `host`, `name`, `agent_port` или `region` (`PATCH /api/v1/nodes/{id}`) не требует перевыпуска сертификата на агенте, а актуальные сниппеты установки (`compose.yaml`, `agent.env`, `systemd`) доступны в любой момент во вкладке **Установка** (`GET /api/v1/nodes/{id}/setup`).
   - Клиентский mTLS-сертификат панели автоматически продлевается при старте, если до истечения осталось `< 30 дней`, а также поддерживает бесшовную ротацию без простоя через `POST /api/v1/pki/rotate-client-cert`.
 - **Шифрование секретов write-only на диске (`PANEL_MASTER_KEY`)**:
-  - API-токены Cloudflare, закрытые ключи ACME и самоподписанных сертификатов, сохранённые бандлы `NODE_CERT`, секретные управляемые файлы (`is_secret`), а также секретные глобальные и групповые переменные шифруются в PostgreSQL с помощью **HKDF-SHA256 + AES-256-GCM** (`v2:` с криптографической привязкой AAD к таблице, колонке и идентификатору записи).
+  - API-токены Cloudflare, закрытые ключи ACME и самоподписанных сертификатов, сохранённые бандлы `NODE_CERT`, секретные управляемые файлы (`is_secret`), а также секретные глобальные и групповые переменные шифруются в PostgreSQL с помощью **HKDF-SHA256 + ChaCha20-Poly1305** (`v2:` с криптографической привязкой AAD к таблице, колонке и идентификатору записи).
   - Секретные файлы (`0600` на узлах) работают строго в режиме write-only: API редактирует их содержимое при чтении, а попытка снять флаг `is_secret: true -> false` без передачи нового содержимого блокируется (`400 Bad Request`).
 - **Контроль дрейфа (Fleet Drift), предпросмотр Diff и синхронизация в 1 клик**:
   - Непрерывно сверяет SHA-256 целевого отрендеренного конфига, SHA-256 пакета прикреплённых файлов и выпущенных сертификатов, а также SHA-256 фактического конфига на диске узла (`drift_reasons`: `disk`, `config`, `files`).
@@ -41,7 +41,7 @@ cp -n .env.example .env
 docker compose up -d
 ```
 
-1. **Проверка готовности контейнеров**: сервисы `postgres` (`postgres:17-alpine`) и `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.10`) оснащены встроенными Docker `healthcheck` (`raddy-panel --healthcheck` проверяет `GET /api/v1/readyz`).
+1. **Проверка готовности контейнеров**: сервисы `postgres` (`postgres:17-alpine`) и `panel` (`ghcr.io/raddyserver/panel:v0.1.0-rc.11`) оснащены встроенными Docker `healthcheck` (`raddy-panel --healthcheck` проверяет `GET /api/v1/readyz`).
 2. **Первичная настройка администратора**:
    - По умолчанию `deploy/docker-compose.yml` публикует порт только на локальном интерфейсе `127.0.0.1:8480:8480`.
    - При первом запуске (если таблица `admins` пуста и `ADMIN_PASSWORD` не задан) панель генерирует одноразовый 24-символьный пароль и выводит его в `docker compose logs panel`.
@@ -76,7 +76,7 @@ PANEL_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
 | --- | --- | --- | --- |
 | `DATABASE_URL` | `--database-url` | *(обязательно)* | Строка подключения к PostgreSQL 17 (`postgres://user:pass@host:5432/db`) |
 | `JWT_SECRET` | `--jwt-secret` | *(эпемерный в dev; обязателен в prod)* | Секрет от 32 байт для подписи сессионных JWT (`openssl rand -hex 32`) |
-| `PANEL_MASTER_KEY` | `--panel-master-key` | *(HKDF fallback; рекомендуется в prod)* | Мастер-ключ от 32 байт для шифрования секретов AES-256-GCM в PostgreSQL |
+| `PANEL_MASTER_KEY` | `--panel-master-key` | *(HKDF fallback; рекомендуется в prod)* | Мастер-ключ от 32 байт для шифрования секретов ChaCha20-Poly1305 в PostgreSQL |
 | `PANEL_LISTEN` | `--listen` | `0.0.0.0:8480` | Адрес и порт HTTP-сервера API и встроенного веб-интерфейса |
 | `COOKIE_SECURE` | `--cookie-secure` | `false` | Добавляет атрибут `Secure` к cookie `HttpOnly; SameSite=Lax` |
 | `LOGIN_RATE_LIMIT_PER_MIN` | `--login-rate-limit-per-min` | `30` | Лимит неудачных попыток входа на `(IP, username)` в минуту (`0` — выкл.) |
@@ -84,8 +84,8 @@ PANEL_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
 | `ADMIN_USERNAME` | `--admin-username` | `admin` | Имя первичного администратора при начальной инициализации БД |
 | `ADMIN_PASSWORD` | `--admin-password` | *(случайный 24 симв.)* | Одноразовый пароль первого входа; если не задан — генерируется и пишется в лог |
 | `RADDY_BIN` | `--raddy-bin` | `raddy` | Путь к локальному бинарному файлу `raddy` для проверки профилей (`/usr/local/bin/raddy` в Docker) |
-| `RADDY_IMAGE` | *(только env)* | `ghcr.io/raddyserver/raddy:v0.6.0-rc.16` | Docker-образ Raddy, подставляемый в генерируемый `compose.yaml` узла |
-| `AGENT_IMAGE` | *(только env)* | `ghcr.io/raddyserver/agent:v0.1.0-rc.8` | Docker-образ агента, подставляемый в генерируемый `compose.yaml` узла |
+| `RADDY_IMAGE` | *(только env)* | `ghcr.io/raddyserver/raddy:v0.6.0-rc.17` | Docker-образ Raddy, подставляемый в генерируемый `compose.yaml` узла |
+| `AGENT_IMAGE` | *(только env)* | `ghcr.io/raddyserver/agent:v0.1.0-rc.9` | Docker-образ агента, подставляемый в генерируемый `compose.yaml` узла |
 | `POLL_INTERVAL_SECS` | `--poll-interval-secs` | `10` | Интервал фонового опроса метрик и состояния узлов в секундах |
 | `METRICS_RETENTION_DAYS` | `--metrics-retention-days` | `14` | Срок хранения `node_metrics` и минутных агрегатов статистики в сутках (для часовых агрегатов — не менее `90` суток) |
 | *(только CLI)* | `--healthcheck` | `false` | Однократная проверка локального `/api/v1/readyz` (код выхода `0`, если сервис готов) |
@@ -95,7 +95,7 @@ PANEL_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
 При создании узла (**Узлы → Добавить узел**) панель выпускает закреплённый сертификат `NODE_CERT` и формирует инструкции в трёх вкладках:
 
 1. **Docker Compose (`compose.yaml`)**:
-   - Запускает `raddy` (`v0.6.0-rc.16`) и `raddy-agent` (`v0.1.0-rc.8`) с `network_mode: host`, `pid: "service:raddy"` (горячая перезагрузка `SIGUSR1` без `root`) и общими именованными томами (`raddy_etc:/etc/raddy`, `raddy_data:/data`), собирая метрики через приватный Unix-сокет `/etc/raddy/metrics.sock`.
+   - Запускает `raddy` (`v0.6.0-rc.17`) и `raddy-agent` (`v0.1.0-rc.9`) с `network_mode: host`, `pid: "service:raddy"` (горячая перезагрузка `SIGUSR1` без `root`) и общими именованными томами (`raddy_etc:/etc/raddy`, `raddy_data:/data`), собирая метрики через приватный Unix-сокет `/etc/raddy/metrics.sock`.
 2. **`agent.env`**:
    - Готовый env-файл (`AGENT_PORT`, `NODE_CERT`, `RADDY_BIN`, `RADDY_CONFIG_PATH`), совместимый со штатным [`deploy/docker-compose.yml` репозитория `raddyserver/agent`](https://github.com/raddyserver/agent) (включая init-контейнер `raddy-init` для чистых томов).
 3. **`systemd (Linux)`**:
@@ -113,7 +113,7 @@ PANEL_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
 
 Профили поддерживают оба формата конфигурации — **`Raddyfile`** и **`raddy.json`** — и по умолчанию создаются с минимальным готовым шаблоном (`:80 { respond "Hello world from Raddy!" }`):
 
-- **Нативный Layer 4 `tls_terminate` ACME и `tls internal`**: профили поддерживают автоматический выпуск и бесшовное автопродление ACME-сертификатов на уровне Layer 4 (`tls acme`, `tls <email@domain>`, `tls { dns cloudflare|hostup {{cf_token}} }`, `tls_alpn`, `{ layer4 { ... } }` и JSON `"tls_acme": true` — `raddy v0.6.0-rc.16+`) для VLESS/Trojan/TCP TLS-слушателей без разрыва соединений, а также встроенный локальный УЦ `tls internal` (`raddy v0.6.0-rc.14+`) наряду с управляемыми самоподписанными и ACME-сертификатами панели.
+- **Нативный Layer 4 `tls_terminate` ACME и `tls internal`**: профили поддерживают автоматический выпуск и бесшовное автопродление ACME-сертификатов на уровне Layer 4 (`tls acme`, `tls <email@domain>`, `tls { dns cloudflare|hostup {{cf_token}} }`, `tls_alpn`, `{ layer4 { ... } }` и JSON `"tls_acme": true` — `raddy v0.6.0-rc.17+`) для VLESS/Trojan/TCP TLS-слушателей без разрыва соединений, а также встроенный локальный УЦ `tls internal` (`raddy v0.6.0-rc.14+`) наряду с управляемыми самоподписанными и ACME-сертификатами панели.
 - **4-уровневый каскад переменных `{{var}}`**: шаблонные переменные разрешаются строго по приоритету **`Global → Profile → Node Group → Node → Built-in`**, сохраняя одинарные runtime-плейсхолдеры Raddy (`{client_ip}`, `{request_id}`).
   - **Глобальные переменные (`Другое → Глобальные переменные`)**: общие значения `{{key}}` кластера и зашифрованные write-only секреты (`is_secret`), изменение которых автоматически помечает зависимые ноды как «Отличающиеся» (`drifted`).
   - **Группы нод (`Другое → Группы нод`)**: цветовые группы окружений/тиров (например, `EU Edge`, `Relay Tier`) с общими открытыми и секретными переменными, быстрыми фильтрами на странице **Ноды** и выкаткой всей группы в 1 клик (**Деплой группы** / `POST /api/v1/node-groups/{id}/deploy`).
@@ -198,7 +198,7 @@ PANEL_TRUSTED_PROXIES=127.0.0.1,::1,172.16.0.0/12
 
 ## Проверки здоровья (Health / Readiness) и операции PKI
 
-- `GET /api/v1/healthz` — публичная проверка liveness (`{"ok": true, "version": "0.1.0-rc.10", "git_commit": "..."}`).
+- `GET /api/v1/healthz` — публичная проверка liveness (`{"ok": true, "version": "0.1.0-rc.11", "git_commit": "..."}`).
 - `GET /api/v1/readyz` — публичная проверка readiness: запрос `SELECT 1` к PostgreSQL (таймаут 3 с) и проверка срока действия сертификатов `panel_pki` (`200 OK` или `503 Service Unavailable`).
 - `GET /api/v1/pki/status` — сводка по отпечаткам и оставшемуся сроку действия корневого УЦ и клиентского mTLS-сертификата панели.
 - `POST /api/v1/pki/rotate-client-cert` — выпуск нового клиентского mTLS-сертификата и горячая замена активного `AgentClient` без простоя.

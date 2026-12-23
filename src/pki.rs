@@ -101,6 +101,7 @@ pub fn generate_ephemeral_dummy_cert(extra_sans: &[String]) -> Result<(String, S
     let now = OffsetDateTime::now_utc();
     let mut params = CertificateParams::new(Vec::<String>::new())?;
     params.is_ca = IsCa::ExplicitNoCa;
+    params.use_authority_key_identifier_extension = true;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::hours(1);
@@ -164,6 +165,7 @@ pub fn generate_self_signed_tls_cert(
     let now = OffsetDateTime::now_utc();
     let mut params = CertificateParams::new(Vec::<String>::new())?;
     params.is_ca = IsCa::ExplicitNoCa;
+    params.use_authority_key_identifier_extension = true;
     params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
     params.not_before = now - Duration::minutes(5);
@@ -195,13 +197,71 @@ impl PanelPki {
     /// Loads the singleton Panel Root CA & client identity from PostgreSQL,
     /// generating a fresh ECDSA P-256 PKI on first startup.
     pub async fn load_or_create(pool: &PgPool) -> Result<Self> {
+        Self::load_or_create_with_master_key(pool, None).await
+    }
+
+    /// Loads or creates the Panel Root CA & mTLS client identity, encrypting `ca_key_pem` and
+    /// `client_key_pem` at rest when `panel_master_key` (`PANEL_MASTER_KEY`) is configured and
+    /// transparently upgrading legacy plaintext rows.
+    pub async fn load_or_create_with_master_key(
+        pool: &PgPool,
+        panel_master_key: Option<&str>,
+    ) -> Result<Self> {
+        let master_cipher = panel_master_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(crate::crypto::SecretCipher::from_seed);
+
         let existing: Option<(String, String, String, String)> = sqlx::query_as(
             "SELECT ca_cert_pem, ca_key_pem, client_cert_pem, client_key_pem FROM panel_pki WHERE id = 1",
         )
         .fetch_optional(pool)
         .await?;
 
-        if let Some((ca_cert_pem, ca_key_pem, client_cert_pem, client_key_pem)) = existing {
+        if let Some((ca_cert_pem, raw_ca_key, client_cert_pem, raw_client_key)) = existing {
+            let ca_was_enc = crate::crypto::SecretCipher::is_encrypted(&raw_ca_key);
+            let cli_was_enc = crate::crypto::SecretCipher::is_encrypted(&raw_client_key);
+
+            let ca_key_pem = if ca_was_enc {
+                let cipher = master_cipher.as_ref().context(
+                    "panel_pki CA private key is encrypted at rest; PANEL_MASTER_KEY must be set",
+                )?;
+                cipher
+                    .decrypt_with_aad(&raw_ca_key, b"panel_pki:ca_key")
+                    .context("failed to decrypt panel_pki.ca_key_pem with PANEL_MASTER_KEY")?
+            } else {
+                raw_ca_key
+            };
+            let client_key_pem = if cli_was_enc {
+                let cipher = master_cipher.as_ref().context(
+                    "panel_pki client private key is encrypted at rest; PANEL_MASTER_KEY must be set",
+                )?;
+                cipher
+                    .decrypt_with_aad(&raw_client_key, b"panel_pki:client_key")
+                    .context("failed to decrypt panel_pki.client_key_pem with PANEL_MASTER_KEY")?
+            } else {
+                raw_client_key
+            };
+
+            // Transparently upgrade plaintext DB keys to encrypted-at-rest when PANEL_MASTER_KEY is set.
+            if let Some(cipher) = &master_cipher
+                && (!ca_was_enc || !cli_was_enc)
+            {
+                let enc_ca = cipher.encrypt_with_aad(&ca_key_pem, b"panel_pki:ca_key")?;
+                let enc_cli = cipher.encrypt_with_aad(&client_key_pem, b"panel_pki:client_key")?;
+                sqlx::query(
+                    "UPDATE panel_pki SET ca_key_pem = $1, client_key_pem = $2 WHERE id = 1",
+                )
+                .bind(&enc_ca)
+                .bind(&enc_cli)
+                .execute(pool)
+                .await
+                .context("failed to upgrade panel_pki private keys to encrypted storage")?;
+                tracing::info!(
+                    "encrypted panel_pki CA and client private keys at rest with PANEL_MASTER_KEY"
+                );
+            }
+
             let pki = Self {
                 ca_cert_pem,
                 ca_key_pem,
@@ -217,21 +277,34 @@ impl PanelPki {
                     remaining_secs = ?summary.client_remaining_secs,
                     "panel mTLS client certificate expires in < 30 days (or is expired); rotating automatically"
                 );
-                return pki.rotate_client_cert(pool).await;
+                return pki
+                    .rotate_client_cert_with_master_key(pool, panel_master_key)
+                    .await;
             }
             return Ok(pki);
         }
 
         let generated = Self::generate()?;
+        let (stored_ca_key, stored_cli_key) = if let Some(cipher) = &master_cipher {
+            (
+                cipher.encrypt_with_aad(&generated.ca_key_pem, b"panel_pki:ca_key")?,
+                cipher.encrypt_with_aad(&generated.client_key_pem, b"panel_pki:client_key")?,
+            )
+        } else {
+            (
+                generated.ca_key_pem.clone(),
+                generated.client_key_pem.clone(),
+            )
+        };
         sqlx::query(
             "INSERT INTO panel_pki (id, ca_cert_pem, ca_key_pem, client_cert_pem, client_key_pem)
              VALUES (1, $1, $2, $3, $4)
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(&generated.ca_cert_pem)
-        .bind(&generated.ca_key_pem)
+        .bind(&stored_ca_key)
         .bind(&generated.client_cert_pem)
-        .bind(&generated.client_key_pem)
+        .bind(&stored_cli_key)
         .execute(pool)
         .await?;
 
@@ -241,11 +314,27 @@ impl PanelPki {
         )
         .fetch_one(pool)
         .await?;
+        let ca_key_pem = if crate::crypto::SecretCipher::is_encrypted(&row.1) {
+            let cipher = master_cipher
+                .as_ref()
+                .context("PANEL_MASTER_KEY required to decrypt panel_pki.ca_key_pem")?;
+            cipher.decrypt_with_aad(&row.1, b"panel_pki:ca_key")?
+        } else {
+            row.1
+        };
+        let client_key_pem = if crate::crypto::SecretCipher::is_encrypted(&row.3) {
+            let cipher = master_cipher
+                .as_ref()
+                .context("PANEL_MASTER_KEY required to decrypt panel_pki.client_key_pem")?;
+            cipher.decrypt_with_aad(&row.3, b"panel_pki:client_key")?
+        } else {
+            row.3
+        };
         Ok(Self {
             ca_cert_pem: row.0,
-            ca_key_pem: row.1,
+            ca_key_pem,
             client_cert_pem: row.2,
-            client_key_pem: row.3,
+            client_key_pem,
         })
     }
 
@@ -253,6 +342,7 @@ impl PanelPki {
         let now = OffsetDateTime::now_utc();
         let mut ca_params = CertificateParams::new(Vec::<String>::new())?;
         ca_params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
+        ca_params.use_authority_key_identifier_extension = true;
         ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
         ca_params.not_before = now - Duration::hours(1);
         ca_params.not_after = now + Duration::days(365 * 10);
@@ -285,6 +375,9 @@ impl PanelPki {
 
         let now = OffsetDateTime::now_utc();
         let mut client_params = CertificateParams::new(vec!["raddy-panel.internal".to_owned()])?;
+        client_params.is_ca = IsCa::ExplicitNoCa;
+        client_params.use_authority_key_identifier_extension = true;
+        client_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         client_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ClientAuth];
         client_params.not_before = now - Duration::hours(1);
         client_params.not_after = now + Duration::days(365 * 2);
@@ -316,14 +409,29 @@ impl PanelPki {
     /// Rotates the Panel mTLS client certificate in PostgreSQL (`panel_pki` row `id = 1`)
     /// without altering the Panel Root CA or invalidating any deployed node `NODE_CERT`s.
     pub async fn rotate_client_cert(&self, pool: &PgPool) -> Result<Self> {
+        self.rotate_client_cert_with_master_key(pool, None).await
+    }
+
+    pub async fn rotate_client_cert_with_master_key(
+        &self,
+        pool: &PgPool,
+        panel_master_key: Option<&str>,
+    ) -> Result<Self> {
         let rotated = self.with_rotated_client_cert()?;
+        let stored_cli_key =
+            if let Some(mk) = panel_master_key.map(str::trim).filter(|s| !s.is_empty()) {
+                crate::crypto::SecretCipher::from_seed(mk)
+                    .encrypt_with_aad(&rotated.client_key_pem, b"panel_pki:client_key")?
+            } else {
+                rotated.client_key_pem.clone()
+            };
         sqlx::query(
             "UPDATE panel_pki
              SET client_cert_pem = $1, client_key_pem = $2
              WHERE id = 1",
         )
         .bind(&rotated.client_cert_pem)
-        .bind(&rotated.client_key_pem)
+        .bind(&stored_cli_key)
         .execute(pool)
         .await
         .context("failed to persist rotated panel client certificate")?;
@@ -369,6 +477,7 @@ impl PanelPki {
         let now = OffsetDateTime::now_utc();
         let mut params = CertificateParams::new(Vec::<String>::new())?;
         params.is_ca = IsCa::ExplicitNoCa;
+        params.use_authority_key_identifier_extension = true;
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
         params.not_before = now - Duration::hours(1);

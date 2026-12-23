@@ -39,11 +39,12 @@ Raddy Panel MCP Server manages fleets of Raddy reverse-proxy & Layer 4 edge node
 
 Key operational rules:
 1. Configuration formats: Nodes and shared profiles use either `caddyfile` (Raddyfile) or `json` (raddy.json).
-2. Templating (4-layer cascade, lowest -> highest): `Global Variables` -> `Profile default_vars` -> `Node Group (vars + secret_vars)` -> `Node vars` -> Built-ins (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`). Use double braces `{{var_name}}` for panel template variables and preserve Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`) verbatim.
-3. TLS options in Raddyfile:
+2. Templating (4-layer cascade, lowest -> highest): `Global Variables` -> `Profile default_vars` -> `Node Group (vars + secret_vars)` -> `Node vars` -> Built-ins (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`). Use double braces `{{var_name}}` for panel template variables and preserve Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`, `{port}`) verbatim.
+3. TLS & Layer 4 options in Raddyfile:
    - Minimal HTTP starter: `:80 { respond \"Hello world from Raddy!\" }`
    - Built-in local/internal PKI (Raddy v0.6+): `tls internal` (or `tls internal { on_demand }` for catchall/dynamic SNI).
-   - Panel-managed Self-Signed or ACME DNS-01 certificates: attach the certificate to the node and reference `tls managed/certs/<cert-name>.crt managed/certs/<cert-name>.key`.
+   - Panel-managed Self-Signed or ACME DNS-01 certificates: attach the certificate to the node and reference `tls managed/certs/<cert-name>.crt managed/certs/<cert-name>.key` (wildcards `*.example.com` automatically deduplicate single-label subdomains while preserving apex `example.com`).
+   - Layer 4 TCP, TLS, UDP & QUIC SNI (`v0.6.0-rc.17+`): `tcp://`, `tls://`, `udp://:port` (`idle_timeout`, `max_sessions`), `quic://sni:443` (RFC 9000 Initial decryption & SNI passthrough, including multi-packet PQ ClientHello and HTTP/3 coexistence), and port ranges `:10000-10099` (`<= 1024` ports, 1:1 upstream port offset or `{port}`).
 4. Safe change workflow:
    - Read `raddy://syntax/reference` before authoring unfamiliar Raddy directives.
    - Always call `validate_template` (which runs offline `raddy validate` on the panel) before `create_profile` or `update_profile`.
@@ -82,10 +83,10 @@ const RADDY_SYNTAX_REFERENCE_MD: &str = r#"# Raddy Configuration & Directive Ref
 ## 2. Panel Variables (`{{var}}`) vs Runtime Placeholders (`{placeholder}`)
 
 - **Panel template variables** use double braces and are expanded by `raddy-panel` across a deterministic 4-layer cascade (`Global -> Profile -> Node Group -> Node -> Built-ins`) before validation/deployment:
-  - Custom global, profile, node-group, or per-node variables: `{{domain}}`, `{{upstream}}`, `{{xhttp_path}}`, `{{cf_token}}` (including AES-256-GCM encrypted write-only secrets)
+  - Custom global, profile, node-group, or per-node variables: `{{domain}}`, `{{upstream}}`, `{{xhttp_path}}`, `{{cf_token}}` (including ChaCha20-Poly1305 encrypted write-only secrets)
   - Built-in node variables: `{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`
-- **Raddy runtime placeholders** use single braces and are evaluated per request by `raddy`:
-  - `{client_ip}`, `{request_id}`, `{host}`, `{path}`, `{scheme}`
+- **Raddy runtime placeholders** use single braces and are evaluated per request/packet by `raddy`:
+  - `{client_ip}`, `{request_id}`, `{host}`, `{path}`, `{scheme}`, `{port}`
 
 ## 3. TLS Modes (`tls internal`, Self-Signed, and ACME Managed Certificates)
 
@@ -230,6 +231,46 @@ tls://edge.internal:8443 {
     proxy 127.0.0.1:9000
 }
 ```
+
+## 7. Layer 4 UDP, QUIC SNI Passthrough & Port Ranges (`udp://`, `quic://`, `:start-end`, `{port}` — Raddy `v0.6.0-rc.17+`)
+
+### Raw UDP Datagram Proxy (`udp://`)
+```caddyfile
+udp://:51820 {
+    proxy 10.0.0.2:51820 {
+        idle_timeout 120s
+        max_sessions 4096
+    }
+}
+```
+
+### QUIC SNI Inspection & Passthrough (`quic://`)
+Decrypts RFC 9000 QUIC v1 / RFC 9369 QUIC v2 Client Initial packets (including multi-packet post-quantum ML-KEM ClientHello CRYPTO frames and reordered early `0-RTT` packets), routes by SNI without terminating QUIC, and can coexist on `:443/udp` alongside `https://` HTTP/3 sites or a `udp://:443` fallback:
+```caddyfile
+quic://hysteria.{{domain}}:443, quic://tuic.{{domain}}:443 {
+    proxy 127.0.0.1:18443 {
+        idle_timeout 60s
+        max_sessions 8192
+    }
+}
+```
+
+### Listener & Upstream Port Ranges (`<= 1024` ports per range)
+Supported across `tcp://`, `tls://`, `udp://`, `quic://`, and `{ layer4 { ... } }`. Map ports 1:1 onto an upstream port range or inject `{port}` explicitly:
+```caddyfile
+udp://:20000-20099 {
+    proxy 127.0.0.1:30000-30099 {
+        idle_timeout 90s
+    }
+}
+
+tcp://:21000-21049 {
+    proxy 10.10.0.5:{port}
+}
+```
+
+### Wildcard ACME DNS-01 SAN Deduplication
+When a wildcard domain (`*.example.com`) and single-label subdomains (`a.example.com`, `b.example.com`) appear together in an ACME DNS-01 certificate or site block, redundant single-label subdomains are automatically pruned from the ACME order while apex (`example.com`) and multi-level subdomains (`a.b.example.com`) are preserved.
 "#;
 
 // ---------------------------------------------------------------------------
@@ -332,10 +373,15 @@ async fn authenticate_mcp_request(
         .login_limiter
         .release_on_success(client_ip, "__mcp_bearer__");
 
-    let _ = sqlx::query("UPDATE api_tokens SET last_used_at = NOW() WHERE id = $1")
-        .bind(id)
-        .execute(&state.db)
-        .await;
+    let _ = sqlx::query(
+        "UPDATE api_tokens
+         SET last_used_at = NOW()
+         WHERE id = $1
+           AND (last_used_at IS NULL OR last_used_at < NOW() - INTERVAL '60 seconds')",
+    )
+    .bind(id)
+    .execute(&state.db)
+    .await;
 
     Ok(ApiTokenPrincipal {
         id,
@@ -949,7 +995,7 @@ fn handle_prompts_get(params: &Value) -> std::result::Result<Value, (i64, String
                                 "Goal: {goal}\nPreferred format: `{format}`\n\n\
                                  Follow this safe workflow:\n\
                                  1. Read `raddy://syntax/reference` (and `list_files` / `list_certificates` if referencing `managed/...` assets).\n\
-                                 2. Draft the `{format}` configuration using `{{{{var}}}}` for node-specific parameters while keeping single-brace Raddy runtime placeholders like `{{client_ip}}` intact, then verify syntax with `validate_template`.\n\
+                                 2. Draft the `{format}` configuration using `{{{{var}}}}` for node-specific parameters while keeping single-brace Raddy runtime placeholders like `{{client_ip}}` and `{{port}}` intact, then verify syntax with `validate_template`.\n\
                                  3. Once `validate_template` returns `ok: true`, save the profile with `create_profile` (or `update_profile`).\n\
                                  {target_step}"
                             )
@@ -1586,7 +1632,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         tool_def(
             "upsert_file",
             "Create or Update Managed File",
-            "Requires 'admin' scope. Creates or updates a managed file (`managed/<rel_path>`). Preserves write-only AES-256-GCM encryption and blocks secret-to-plaintext downgrades without new content.",
+            "Requires 'admin' scope. Creates or updates a managed file (`managed/<rel_path>`). Preserves write-only ChaCha20-Poly1305 encryption and blocks secret-to-plaintext downgrades without new content.",
             false,
             false,
             true,
@@ -1772,7 +1818,7 @@ pub(crate) fn tool_definitions() -> Vec<Value> {
         tool_def(
             "set_global_var",
             "Set Global Variable",
-            "Requires 'admin' scope. Creates or updates a cluster-wide global variable (`[a-zA-Z0-9_.-]{1,128}`). When `is_secret: true`, value is encrypted at rest with AES-256-GCM / AEAD and masked in all API/MCP outputs; updating any global var automatically flags dependent nodes as drifted.",
+            "Requires 'admin' scope. Creates or updates a cluster-wide global variable (`[a-zA-Z0-9_.-]{1,128}`). When `is_secret: true`, value is encrypted at rest with ChaCha20-Poly1305 AEAD and masked in all API/MCP outputs; updating any global var automatically flags dependent nodes as drifted.",
             false,
             false,
             true,

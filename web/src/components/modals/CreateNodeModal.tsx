@@ -190,6 +190,7 @@ export function CreateNodeModal({
         profileDefaults: selectedTemplate?.default_vars ?? null,
         group: selectedGroup,
         nodeVarsList: varsList,
+        skipEmptyNodeVars: true,
         nodeName: name,
         nodeHost: host,
         nodeRegion: region,

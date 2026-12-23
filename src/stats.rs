@@ -140,6 +140,7 @@ pub struct NodeDeltaRecord {
     pub waf_detected: u64,
     pub per_ip_rejected: u64,
     pub upstream_errors: u64,
+    pub udp_sessions_dropped: u64,
     pub active_conns: u64,
     pub cpu_pct: f64,
     pub mem_used_bytes: u64,
@@ -166,6 +167,23 @@ pub struct SiteDeltaRecord {
     pub duration_micros_sum: u64,
     pub duration_count: u64,
     pub lat_buckets: [u64; 7],
+}
+
+impl SiteDeltaRecord {
+    #[inline]
+    pub fn has_activity(&self) -> bool {
+        self.req_2xx > 0
+            || self.req_3xx > 0
+            || self.req_4xx > 0
+            || self.req_5xx > 0
+            || self.conns > 0
+            || self.bytes_in > 0
+            || self.bytes_out > 0
+            || self.upstream_errors > 0
+            || self.rate_limited > 0
+            || self.waf_blocked > 0
+            || self.duration_count > 0
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -201,6 +219,8 @@ struct ParsedStreamSnap {
     bytes_in: u64,
     bytes_out: u64,
     dial_errors: u64,
+    prev_rx_bps: u64,
+    prev_tx_bps: u64,
 }
 
 fn read_u64(v: Option<&Value>, key: &str) -> u64 {
@@ -309,6 +329,12 @@ fn parse_streams_map(raddy: Option<&Value>) -> HashMap<String, ParsedStreamSnap>
         entry.dial_errors = entry
             .dial_errors
             .saturating_add(read_u64(Some(item), "dial_errors"));
+        entry.prev_rx_bps = entry
+            .prev_rx_bps
+            .saturating_add(read_u64(Some(item), "rx_bps"));
+        entry.prev_tx_bps = entry
+            .prev_tx_bps
+            .saturating_add(read_u64(Some(item), "tx_bps"));
     }
     out
 }
@@ -367,6 +393,14 @@ pub fn process_polled_metrics(
     let cur_wd = read_u64(cur_raddy, "waf_detected_total");
     let cur_pir = read_u64(cur_raddy, "per_ip_rejected_total");
     let cur_ue = read_u64(cur_raddy, "upstream_errors_total");
+    let cur_udp_drop = {
+        let top = read_u64(cur_raddy, "udp_sessions_dropped_total");
+        if top > 0 {
+            top
+        } else {
+            read_u64(cur_stream, "udp_sessions_dropped")
+        }
+    };
 
     let cur_ac = cur_raddy.and_then(|r| r.get("active_connections"));
     let active_conns = read_u64(cur_ac, "http")
@@ -405,6 +439,7 @@ pub fn process_polled_metrics(
 
     type PerSiteLiveRates = (f64, u64, u64, f64, f64);
     let mut per_site_live: HashMap<(String, bool), PerSiteLiveRates> = HashMap::new();
+    let mut per_stream_live: HashMap<String, (u64, u64)> = HashMap::new();
     let mut site_deltas_by_name: BTreeMap<String, SiteDeltaRecord> = BTreeMap::new();
     let mut stream_deltas: Vec<SiteDeltaRecord> = Vec::new();
 
@@ -521,6 +556,16 @@ pub fn process_polled_metrics(
                 cur_raddy_up,
                 prev_raddy_up,
             );
+            let prev_udp_drop = {
+                let top = read_u64(prev_raddy, "udp_sessions_dropped_total");
+                if top > 0 {
+                    top
+                } else {
+                    read_u64(prev_stream, "udp_sessions_dropped")
+                }
+            };
+            node_delta.udp_sessions_dropped =
+                safe_counter_delta(cur_udp_drop, prev_udp_drop, cur_raddy_up, prev_raddy_up);
 
             node_delta.net_rx_bytes = safe_counter_delta(
                 cur_net_rx,
@@ -761,17 +806,48 @@ pub fn process_polled_metrics(
                         ),
                     )
                 } else {
-                    (0, 0, 0, 0)
+                    let is_reload_addition = matches!(
+                        (cur_raddy_up, prev_raddy_up),
+                        (Some(cu), Some(pu)) if cu >= pu
+                    );
+                    if is_reload_addition {
+                        (
+                            cur_st.total_conns,
+                            cur_st.bytes_in,
+                            cur_st.bytes_out,
+                            cur_st.dial_errors,
+                        )
+                    } else {
+                        (0, 0, 0, 0)
+                    }
                 };
-                stream_deltas.push(SiteDeltaRecord {
-                    kind: "stream",
-                    site: key.clone(),
-                    conns: dc,
-                    bytes_in: dbi,
-                    bytes_out: dbo,
-                    upstream_errors: dde,
-                    ..Default::default()
-                });
+                let (st_rx_bps, st_tx_bps) = if (0.5..=300.0).contains(&elapsed_secs) {
+                    (
+                        (dbi as f64 / elapsed_secs).round() as u64,
+                        (dbo as f64 / elapsed_secs).round() as u64,
+                    )
+                } else if elapsed_secs < 0.5 {
+                    let prev_st = prev_streams.get(key);
+                    (
+                        prev_st.map_or(0, |p| p.prev_rx_bps),
+                        prev_st.map_or(0, |p| p.prev_tx_bps),
+                    )
+                } else {
+                    (0, 0)
+                };
+                per_stream_live.insert(key.clone(), (st_rx_bps, st_tx_bps));
+
+                if dc > 0 || dbi > 0 || dbo > 0 || dde > 0 {
+                    stream_deltas.push(SiteDeltaRecord {
+                        kind: "stream",
+                        site: key.clone(),
+                        conns: dc,
+                        bytes_in: dbi,
+                        bytes_out: dbo,
+                        upstream_errors: dde,
+                        ..Default::default()
+                    });
+                }
             }
         }
     } else {
@@ -788,21 +864,6 @@ pub fn process_polled_metrics(
                 (0.0, 0.0)
             };
             per_site_live.insert(key.clone(), (0.0, 0, 0, s_avg_ms, s_p95_ms));
-            site_deltas_by_name.insert(
-                cur_s.site.clone(),
-                SiteDeltaRecord {
-                    kind: "http",
-                    site: cur_s.site.clone(),
-                    ..Default::default()
-                },
-            );
-        }
-        for key in cur_streams_map.keys() {
-            stream_deltas.push(SiteDeltaRecord {
-                kind: "stream",
-                site: key.clone(),
-                ..Default::default()
-            });
         }
     }
 
@@ -868,11 +929,49 @@ pub fn process_polled_metrics(
                     }
                 }
             }
+
+            if let Some(streams_arr) = raddy_obj.get_mut("streams").and_then(Value::as_array_mut) {
+                for item in streams_arr {
+                    let Some(obj) = item.as_object_mut() else {
+                        continue;
+                    };
+                    let listener = obj
+                        .get("listener")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .trim();
+                    if listener.is_empty() {
+                        continue;
+                    }
+                    let sni = obj.get("sni").and_then(Value::as_str).unwrap_or("*").trim();
+                    let mode = obj
+                        .get("mode")
+                        .and_then(Value::as_str)
+                        .unwrap_or("tcp")
+                        .trim();
+                    let key = format!(
+                        "{listener}|{}|{}",
+                        if sni.is_empty() { "*" } else { sni },
+                        if mode.is_empty() { "tcp" } else { mode }
+                    );
+                    if let Some(&(rx_bps, tx_bps)) = per_stream_live.get(&key) {
+                        obj.insert("rx_bps".into(), Value::from(rx_bps));
+                        obj.insert("tx_bps".into(), Value::from(tx_bps));
+                    }
+                }
+            }
         }
     }
 
-    let mut sites: Vec<SiteDeltaRecord> = site_deltas_by_name.into_values().collect();
-    sites.extend(stream_deltas);
+    let mut sites: Vec<SiteDeltaRecord> = site_deltas_by_name
+        .into_values()
+        .filter(SiteDeltaRecord::has_activity)
+        .collect();
+    sites.extend(
+        stream_deltas
+            .into_iter()
+            .filter(SiteDeltaRecord::has_activity),
+    );
 
     PollRollupBatch {
         ts: now,
@@ -908,6 +1007,53 @@ pub async fn record_poll_rollups(
         0
     };
 
+    let active_sites: Vec<&SiteDeltaRecord> =
+        batch.sites.iter().filter(|s| s.has_activity()).collect();
+    let mut b_kinds = Vec::with_capacity(active_sites.len());
+    let mut b_names = Vec::with_capacity(active_sites.len());
+    let mut b_r2 = Vec::with_capacity(active_sites.len());
+    let mut b_r3 = Vec::with_capacity(active_sites.len());
+    let mut b_r4 = Vec::with_capacity(active_sites.len());
+    let mut b_r5 = Vec::with_capacity(active_sites.len());
+    let mut b_conns = Vec::with_capacity(active_sites.len());
+    let mut b_bi = Vec::with_capacity(active_sites.len());
+    let mut b_bo = Vec::with_capacity(active_sites.len());
+    let mut b_ue = Vec::with_capacity(active_sites.len());
+    let mut b_rl = Vec::with_capacity(active_sites.len());
+    let mut b_wb = Vec::with_capacity(active_sites.len());
+    let mut b_dsum = Vec::with_capacity(active_sites.len());
+    let mut b_dcnt = Vec::with_capacity(active_sites.len());
+    let mut b_l0 = Vec::with_capacity(active_sites.len());
+    let mut b_l1 = Vec::with_capacity(active_sites.len());
+    let mut b_l2 = Vec::with_capacity(active_sites.len());
+    let mut b_l3 = Vec::with_capacity(active_sites.len());
+    let mut b_l4 = Vec::with_capacity(active_sites.len());
+    let mut b_l5 = Vec::with_capacity(active_sites.len());
+    let mut b_l6 = Vec::with_capacity(active_sites.len());
+    for s in &active_sites {
+        b_kinds.push(s.kind);
+        b_names.push(s.site.as_str());
+        b_r2.push(s.req_2xx as i64);
+        b_r3.push(s.req_3xx as i64);
+        b_r4.push(s.req_4xx as i64);
+        b_r5.push(s.req_5xx as i64);
+        b_conns.push(s.conns as i64);
+        b_bi.push(s.bytes_in as i64);
+        b_bo.push(s.bytes_out as i64);
+        b_ue.push(s.upstream_errors as i64);
+        b_rl.push(s.rate_limited as i64);
+        b_wb.push(s.waf_blocked as i64);
+        b_dsum.push(s.duration_micros_sum as i64);
+        b_dcnt.push(s.duration_count as i64);
+        b_l0.push(s.lat_buckets[0] as i64);
+        b_l1.push(s.lat_buckets[1] as i64);
+        b_l2.push(s.lat_buckets[2] as i64);
+        b_l3.push(s.lat_buckets[3] as i64);
+        b_l4.push(s.lat_buckets[4] as i64);
+        b_l5.push(s.lat_buckets[5] as i64);
+        b_l6.push(s.lat_buckets[6] as i64);
+    }
+
     for (granularity, bucket_ts) in [("1m", bucket_1m), ("1h", bucket_1h)] {
         sqlx::query(
             "INSERT INTO stats_node_buckets (
@@ -915,7 +1061,7 @@ pub async fn record_poll_rollups(
                 req_2xx, req_3xx, req_4xx, req_5xx,
                 http_bytes_in, http_bytes_out,
                 stream_conns, stream_bytes_in, stream_bytes_out,
-                rate_limited, waf_blocked, waf_detected, per_ip_rejected, upstream_errors,
+                rate_limited, waf_blocked, waf_detected, per_ip_rejected, upstream_errors, udp_sessions_dropped,
                 active_conns_sum, active_conns_max,
                 cpu_sum, cpu_max, mem_used_sum, mem_total_max,
                 net_rx_bytes, net_tx_bytes, samples
@@ -924,7 +1070,7 @@ pub async fn record_poll_rollups(
                 $4, $5, $6, $7,
                 $8, $9,
                 $10, $11, $12,
-                $13, $14, $15, $16, $17,
+                $13, $14, $15, $16, $17, $27,
                 $18, $19,
                 $20, $21, $22, $23,
                 $24, $25, $26
@@ -944,6 +1090,7 @@ pub async fn record_poll_rollups(
                 waf_detected = stats_node_buckets.waf_detected + EXCLUDED.waf_detected,
                 per_ip_rejected = stats_node_buckets.per_ip_rejected + EXCLUDED.per_ip_rejected,
                 upstream_errors = stats_node_buckets.upstream_errors + EXCLUDED.upstream_errors,
+                udp_sessions_dropped = stats_node_buckets.udp_sessions_dropped + EXCLUDED.udp_sessions_dropped,
                 active_conns_sum = stats_node_buckets.active_conns_sum + EXCLUDED.active_conns_sum,
                 active_conns_max = GREATEST(stats_node_buckets.active_conns_max, EXCLUDED.active_conns_max),
                 cpu_sum = stats_node_buckets.cpu_sum + EXCLUDED.cpu_sum,
@@ -980,10 +1127,11 @@ pub async fn record_poll_rollups(
         .bind(n.net_rx_bytes as i64)
         .bind(n.net_tx_bytes as i64)
         .bind(sample_inc)
+        .bind(n.udp_sessions_dropped as i64)
         .execute(pool)
         .await?;
 
-        for s in &batch.sites {
+        if !active_sites.is_empty() {
             sqlx::query(
                 "INSERT INTO stats_site_buckets (
                     granularity, bucket_ts, node_id, kind, site,
@@ -991,12 +1139,25 @@ pub async fn record_poll_rollups(
                     bytes_in, bytes_out, upstream_errors, rate_limited, waf_blocked,
                     duration_micros_sum, duration_count,
                     lat_le_1, lat_le_5, lat_le_25, lat_le_100, lat_le_500, lat_le_2000, lat_gt_2000
-                 ) VALUES (
-                    $1, $2, $3, $4, $5,
-                    $6, $7, $8, $9, $10,
-                    $11, $12, $13, $14, $15,
-                    $16, $17,
-                    $18, $19, $20, $21, $22, $23, $24
+                 )
+                 SELECT
+                    $1, $2, $3, u.kind, u.site,
+                    u.r2, u.r3, u.r4, u.r5, u.conns,
+                    u.bi, u.bo, u.ue, u.rl, u.wb,
+                    u.dsum, u.dcnt,
+                    u.l0, u.l1, u.l2, u.l3, u.l4, u.l5, u.l6
+                 FROM UNNEST(
+                    $4::text[], $5::text[],
+                    $6::bigint[], $7::bigint[], $8::bigint[], $9::bigint[], $10::bigint[],
+                    $11::bigint[], $12::bigint[], $13::bigint[], $14::bigint[], $15::bigint[],
+                    $16::bigint[], $17::bigint[],
+                    $18::bigint[], $19::bigint[], $20::bigint[], $21::bigint[], $22::bigint[], $23::bigint[], $24::bigint[]
+                 ) AS u(
+                    kind, site,
+                    r2, r3, r4, r5, conns,
+                    bi, bo, ue, rl, wb,
+                    dsum, dcnt,
+                    l0, l1, l2, l3, l4, l5, l6
                  )
                  ON CONFLICT (granularity, bucket_ts, node_id, kind, site) DO UPDATE SET
                     req_2xx = stats_site_buckets.req_2xx + EXCLUDED.req_2xx,
@@ -1022,27 +1183,27 @@ pub async fn record_poll_rollups(
             .bind(granularity)
             .bind(bucket_ts)
             .bind(node_id)
-            .bind(s.kind)
-            .bind(&s.site)
-            .bind(s.req_2xx as i64)
-            .bind(s.req_3xx as i64)
-            .bind(s.req_4xx as i64)
-            .bind(s.req_5xx as i64)
-            .bind(s.conns as i64)
-            .bind(s.bytes_in as i64)
-            .bind(s.bytes_out as i64)
-            .bind(s.upstream_errors as i64)
-            .bind(s.rate_limited as i64)
-            .bind(s.waf_blocked as i64)
-            .bind(s.duration_micros_sum as i64)
-            .bind(s.duration_count as i64)
-            .bind(s.lat_buckets[0] as i64)
-            .bind(s.lat_buckets[1] as i64)
-            .bind(s.lat_buckets[2] as i64)
-            .bind(s.lat_buckets[3] as i64)
-            .bind(s.lat_buckets[4] as i64)
-            .bind(s.lat_buckets[5] as i64)
-            .bind(s.lat_buckets[6] as i64)
+            .bind(&b_kinds)
+            .bind(&b_names)
+            .bind(&b_r2)
+            .bind(&b_r3)
+            .bind(&b_r4)
+            .bind(&b_r5)
+            .bind(&b_conns)
+            .bind(&b_bi)
+            .bind(&b_bo)
+            .bind(&b_ue)
+            .bind(&b_rl)
+            .bind(&b_wb)
+            .bind(&b_dsum)
+            .bind(&b_dcnt)
+            .bind(&b_l0)
+            .bind(&b_l1)
+            .bind(&b_l2)
+            .bind(&b_l3)
+            .bind(&b_l4)
+            .bind(&b_l5)
+            .bind(&b_l6)
             .execute(pool)
             .await?;
         }
@@ -1051,10 +1212,21 @@ pub async fn record_poll_rollups(
     Ok(())
 }
 
-/// Prunes `'1m'` rollup buckets older than 48 hours and `'1h'` rollup buckets older than
-/// `hourly_retention_days` (minimum 90 days).
+/// Prunes `'1m'` rollup buckets older than 48 hours, `'1h'` rollup buckets older than
+/// `hourly_retention_days` (minimum 90 days), `node_metrics` older than `configured_retention_days`,
+/// and stale `audit_logs` / `config_revisions` beyond operational retention bounds.
 pub async fn prune_old_stats_buckets(pool: &PgPool, configured_retention_days: i64) {
+    let metrics_days = configured_retention_days.max(1);
     let hourly_days = configured_retention_days.max(90);
+    if let Err(err) = sqlx::query(
+        "DELETE FROM node_metrics WHERE recorded_at < NOW() - ($1::bigint * INTERVAL '1 day')",
+    )
+    .bind(metrics_days)
+    .execute(pool)
+    .await
+    {
+        warn!(%err, "failed to prune old node_metrics rows");
+    }
     for q in [
         "DELETE FROM stats_node_buckets WHERE granularity = '1m' AND bucket_ts < NOW() - INTERVAL '48 hours'",
         "DELETE FROM stats_site_buckets WHERE granularity = '1m' AND bucket_ts < NOW() - INTERVAL '48 hours'",
@@ -1071,6 +1243,29 @@ pub async fn prune_old_stats_buckets(pool: &PgPool, configured_retention_days: i
             warn!(%err, "failed to prune 1h stats rollup buckets");
         }
     }
+    // Bound audit_logs and config_revisions growth while preserving recent history per node/cluster.
+    let _ = sqlx::query(
+        "DELETE FROM audit_logs
+         WHERE created_at < NOW() - ($1::bigint * INTERVAL '1 day')
+           AND id < COALESCE((SELECT id FROM audit_logs ORDER BY id DESC OFFSET 1000 LIMIT 1), 0)",
+    )
+    .bind(hourly_days)
+    .execute(pool)
+    .await;
+    let _ = sqlx::query(
+        "DELETE FROM config_revisions cr
+         WHERE cr.created_at < NOW() - ($1::bigint * INTERVAL '1 day')
+           AND cr.id NOT IN (
+               SELECT sub.id FROM (
+                   SELECT id, ROW_NUMBER() OVER (PARTITION BY node_id ORDER BY revision_num DESC) AS rn
+                   FROM config_revisions
+               ) sub
+               WHERE sub.rn <= 50
+           )",
+    )
+    .bind(hourly_days)
+    .execute(pool)
+    .await;
 }
 
 /// Idempotently backfills `stats_node_buckets` (`1h` and `1m`) from pre-existing `node_metrics`
@@ -1654,6 +1849,7 @@ struct NodeBucketDbRow {
     waf_detected: i64,
     per_ip_rejected: i64,
     upstream_errors: i64,
+    udp_sessions_dropped: i64,
     active_conns_sum: i64,
     active_conns_max: i64,
     cpu_sum: f64,
@@ -1669,13 +1865,11 @@ struct NodeBucketDbRow {
 struct SiteBucketDbRow {
     bucket_ts: DateTime<Utc>,
     node_id: Uuid,
-    kind: String,
     site: String,
     req_2xx: i64,
     req_3xx: i64,
     req_4xx: i64,
     req_5xx: i64,
-    conns: i64,
     bytes_in: i64,
     bytes_out: i64,
     upstream_errors: i64,
@@ -1690,6 +1884,15 @@ struct SiteBucketDbRow {
     lat_le_500: i64,
     lat_le_2000: i64,
     lat_gt_2000: i64,
+}
+
+#[derive(Debug, FromRow)]
+struct StreamAggDbRow {
+    site: String,
+    conns: i64,
+    bytes_in: i64,
+    bytes_out: i64,
+    upstream_errors: i64,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -1888,6 +2091,8 @@ pub struct StreamStatsRow {
     pub bytes_in: u64,
     pub bytes_out: u64,
     pub total_bytes: u64,
+    pub live_bps_in: u64,
+    pub live_bps_out: u64,
     pub dial_errors: u64,
 }
 
@@ -1946,7 +2151,11 @@ fn discover_configured_sites_from_body(format: &str, body: &str) -> Vec<(String,
         }
         if depth == 0 && line.ends_with('{') && line != "{" {
             let head = line.trim_end_matches('{').trim();
-            if !head.starts_with("tcp://") && !head.starts_with("tls://") {
+            if !head.starts_with("tcp://")
+                && !head.starts_with("tls://")
+                && !head.starts_with("udp://")
+                && !head.starts_with("quic://")
+            {
                 for part in head.split(',') {
                     let token = part.trim();
                     if token.is_empty() || token.contains("{{") || token.starts_with('(') {
@@ -1992,8 +2201,9 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         Vec<TemplateRow>,
         Vec<NodeBucketDbRow>,
         Vec<SiteBucketDbRow>,
+        Vec<StreamAggDbRow>,
     );
-    let (all_nodes, groups, templates, node_buckets, site_buckets): AnalyticsQueryRows =
+    let (all_nodes, groups, templates, node_buckets, http_site_buckets, stream_agg_rows): AnalyticsQueryRows =
         tokio::try_join!(
             sqlx::query_as("SELECT * FROM nodes ORDER BY name ASC").fetch_all(&state.db),
             sqlx::query_as("SELECT * FROM node_groups ORDER BY sort_order ASC, name ASC")
@@ -2002,27 +2212,50 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
             sqlx::query_as(
                 "SELECT bucket_ts, node_id, req_2xx, req_3xx, req_4xx, req_5xx,
                     http_bytes_in, http_bytes_out, stream_conns, stream_bytes_in, stream_bytes_out,
-                    rate_limited, waf_blocked, waf_detected, per_ip_rejected, upstream_errors,
+                    rate_limited, waf_blocked, waf_detected, per_ip_rejected, upstream_errors, udp_sessions_dropped,
                     active_conns_sum, active_conns_max, cpu_sum, cpu_max,
                     mem_used_sum, mem_total_max, net_rx_bytes, net_tx_bytes, samples
              FROM stats_node_buckets
-             WHERE granularity = $1 AND bucket_ts >= $2 AND bucket_ts < $3",
+             WHERE granularity = $1 AND bucket_ts >= $2 AND bucket_ts < $3
+               AND ($4::uuid IS NULL OR node_id = $4)",
             )
             .bind(gran)
             .bind(win.query_since)
             .bind(win.query_until_exclusive)
+            .bind(query.node_id)
             .fetch_all(&state.db),
             sqlx::query_as(
-                "SELECT bucket_ts, node_id, kind, site, req_2xx, req_3xx, req_4xx, req_5xx,
-                    conns, bytes_in, bytes_out, upstream_errors, rate_limited, waf_blocked,
+                "SELECT bucket_ts, node_id, site, req_2xx, req_3xx, req_4xx, req_5xx,
+                    bytes_in, bytes_out, upstream_errors, rate_limited, waf_blocked,
                     duration_micros_sum, duration_count,
                     lat_le_1, lat_le_5, lat_le_25, lat_le_100, lat_le_500, lat_le_2000, lat_gt_2000
              FROM stats_site_buckets
-             WHERE granularity = $1 AND bucket_ts >= $2 AND bucket_ts < $3",
+             WHERE kind = 'http' AND granularity = $1 AND bucket_ts >= $2 AND bucket_ts < $3
+               AND ($4::uuid IS NULL OR node_id = $4)",
             )
             .bind(gran)
             .bind(win.query_since)
             .bind(win.query_until_exclusive)
+            .bind(query.node_id)
+            .fetch_all(&state.db),
+            sqlx::query_as(
+                "SELECT site,
+                    COALESCE(SUM(conns), 0)::bigint AS conns,
+                    COALESCE(SUM(bytes_in), 0)::bigint AS bytes_in,
+                    COALESCE(SUM(bytes_out), 0)::bigint AS bytes_out,
+                    COALESCE(SUM(upstream_errors), 0)::bigint AS upstream_errors
+             FROM stats_site_buckets s
+             INNER JOIN nodes n ON n.id = s.node_id
+             WHERE s.kind = 'stream' AND s.granularity = $1 AND s.bucket_ts >= $2 AND s.bucket_ts < $3
+               AND ($4::uuid IS NULL OR s.node_id = $4)
+               AND ($5::uuid IS NULL OR n.group_id = $5)
+             GROUP BY s.site",
+            )
+            .bind(gran)
+            .bind(win.query_since)
+            .bind(win.query_until_exclusive)
+            .bind(query.node_id)
+            .bind(query.group_id)
             .fetch_all(&state.db),
         )
         .map_err(|e| format!("database query error: {e}"))?;
@@ -2073,6 +2306,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         waf_detected: u64,
         per_ip_rejected: u64,
         upstream_errors: u64,
+        udp_sessions_dropped: u64,
         net_rx_bytes: u64,
         net_tx_bytes: u64,
         cpu_sum: f64,
@@ -2113,6 +2347,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         agg.waf_detected += nb.waf_detected.max(0) as u64;
         agg.per_ip_rejected += nb.per_ip_rejected.max(0) as u64;
         agg.upstream_errors += nb.upstream_errors.max(0) as u64;
+        agg.udp_sessions_dropped += nb.udp_sessions_dropped.max(0) as u64;
         agg.net_rx_bytes += nb.net_rx_bytes.max(0) as u64;
         agg.net_tx_bytes += nb.net_tx_bytes.max(0) as u64;
         agg.cpu_sum += nb.cpu_sum.max(0.0);
@@ -2168,7 +2403,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
     let mut fleet_dur_count = 0u64;
     let mut fleet_lat_buckets = [0u64; 7];
 
-    for sb in &site_buckets {
+    for sb in &http_site_buckets {
         if !matching_ids.contains(&sb.node_id) {
             continue;
         }
@@ -2181,60 +2416,59 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
             sb.lat_le_2000.max(0) as u64,
             sb.lat_gt_2000.max(0) as u64,
         ];
-        if sb.kind == "http" {
-            nodes_with_http_site_rows.insert(sb.node_id);
-            let entry = http_site_node_agg
-                .entry((sb.site.clone(), sb.node_id))
-                .or_default();
-            entry.req_2xx += sb.req_2xx.max(0) as u64;
-            entry.req_3xx += sb.req_3xx.max(0) as u64;
-            entry.req_4xx += sb.req_4xx.max(0) as u64;
-            entry.req_5xx += sb.req_5xx.max(0) as u64;
-            entry.bytes_in += sb.bytes_in.max(0) as u64;
-            entry.bytes_out += sb.bytes_out.max(0) as u64;
-            entry.upstream_errors += sb.upstream_errors.max(0) as u64;
-            entry.rate_limited += sb.rate_limited.max(0) as u64;
-            entry.waf_blocked += sb.waf_blocked.max(0) as u64;
-            entry.dur_micros_sum += sb.duration_micros_sum.max(0) as u64;
-            entry.dur_count += sb.duration_count.max(0) as u64;
-            for (dst, &src) in entry.lat_buckets.iter_mut().zip(&b_arr) {
+        nodes_with_http_site_rows.insert(sb.node_id);
+        let entry = http_site_node_agg
+            .entry((sb.site.clone(), sb.node_id))
+            .or_default();
+        entry.req_2xx += sb.req_2xx.max(0) as u64;
+        entry.req_3xx += sb.req_3xx.max(0) as u64;
+        entry.req_4xx += sb.req_4xx.max(0) as u64;
+        entry.req_5xx += sb.req_5xx.max(0) as u64;
+        entry.bytes_in += sb.bytes_in.max(0) as u64;
+        entry.bytes_out += sb.bytes_out.max(0) as u64;
+        entry.upstream_errors += sb.upstream_errors.max(0) as u64;
+        entry.rate_limited += sb.rate_limited.max(0) as u64;
+        entry.waf_blocked += sb.waf_blocked.max(0) as u64;
+        entry.dur_micros_sum += sb.duration_micros_sum.max(0) as u64;
+        entry.dur_count += sb.duration_count.max(0) as u64;
+        for (dst, &src) in entry.lat_buckets.iter_mut().zip(&b_arr) {
+            *dst += src;
+        }
+
+        let matches_site_filter = selected_site_filter.is_none_or(|sf| sf == sb.site);
+        if matches_site_filter {
+            fleet_dur_micros_sum += sb.duration_micros_sum.max(0) as u64;
+            fleet_dur_count += sb.duration_count.max(0) as u64;
+            for (dst, &src) in fleet_lat_buckets.iter_mut().zip(&b_arr) {
                 *dst += src;
             }
-
-            let matches_site_filter = selected_site_filter.is_none_or(|sf| sf == sb.site);
-            if matches_site_filter {
-                fleet_dur_micros_sum += sb.duration_micros_sum.max(0) as u64;
-                fleet_dur_count += sb.duration_count.max(0) as u64;
-                for (dst, &src) in fleet_lat_buckets.iter_mut().zip(&b_arr) {
+            if let Some(slot) = slot_for_ts(sb.bucket_ts) {
+                let sa = &mut series_acc[slot];
+                sa.dur_micros_sum += sb.duration_micros_sum.max(0) as u64;
+                sa.dur_count += sb.duration_count.max(0) as u64;
+                for (dst, &src) in sa.lat_buckets.iter_mut().zip(&b_arr) {
                     *dst += src;
                 }
-                if let Some(slot) = slot_for_ts(sb.bucket_ts) {
-                    let sa = &mut series_acc[slot];
-                    sa.dur_micros_sum += sb.duration_micros_sum.max(0) as u64;
-                    sa.dur_count += sb.duration_count.max(0) as u64;
-                    for (dst, &src) in sa.lat_buckets.iter_mut().zip(&b_arr) {
-                        *dst += src;
-                    }
-                    if selected_site_filter.is_some() {
-                        sa.req_2xx += sb.req_2xx.max(0) as u64;
-                        sa.req_3xx += sb.req_3xx.max(0) as u64;
-                        sa.req_4xx += sb.req_4xx.max(0) as u64;
-                        sa.req_5xx += sb.req_5xx.max(0) as u64;
-                        sa.http_bytes_in += sb.bytes_in.max(0) as u64;
-                        sa.http_bytes_out += sb.bytes_out.max(0) as u64;
-                        sa.rate_limited += sb.rate_limited.max(0) as u64;
-                        sa.waf_blocked += sb.waf_blocked.max(0) as u64;
-                        sa.upstream_errors += sb.upstream_errors.max(0) as u64;
-                    }
+                if selected_site_filter.is_some() {
+                    sa.req_2xx += sb.req_2xx.max(0) as u64;
+                    sa.req_3xx += sb.req_3xx.max(0) as u64;
+                    sa.req_4xx += sb.req_4xx.max(0) as u64;
+                    sa.req_5xx += sb.req_5xx.max(0) as u64;
+                    sa.http_bytes_in += sb.bytes_in.max(0) as u64;
+                    sa.http_bytes_out += sb.bytes_out.max(0) as u64;
+                    sa.rate_limited += sb.rate_limited.max(0) as u64;
+                    sa.waf_blocked += sb.waf_blocked.max(0) as u64;
+                    sa.upstream_errors += sb.upstream_errors.max(0) as u64;
                 }
             }
-        } else if sb.kind == "stream" {
-            let entry = stream_route_agg.entry(sb.site.clone()).or_default();
-            entry.conns += sb.conns.max(0) as u64;
-            entry.bytes_in += sb.bytes_in.max(0) as u64;
-            entry.bytes_out += sb.bytes_out.max(0) as u64;
-            entry.upstream_errors += sb.upstream_errors.max(0) as u64;
         }
+    }
+    for sr in &stream_agg_rows {
+        let entry = stream_route_agg.entry(sr.site.clone()).or_default();
+        entry.conns += sr.conns.max(0) as u64;
+        entry.bytes_in += sr.bytes_in.max(0) as u64;
+        entry.bytes_out += sr.bytes_out.max(0) as u64;
+        entry.upstream_errors += sr.upstream_errors.max(0) as u64;
     }
 
     // Walk live `last_metrics` on matching nodes to build:
@@ -2292,6 +2526,8 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         total_conns: u64,
         cum_bytes_in: u64,
         cum_bytes_out: u64,
+        live_bps_in: u64,
+        live_bps_out: u64,
         cum_dial_errors: u64,
     }
     let mut live_streams_map: BTreeMap<String, LiveStreamMeta> = BTreeMap::new();
@@ -2594,6 +2830,8 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
                 entry.nodes.insert(n.id);
                 if is_up {
                     entry.active_conns += read_u64(Some(item), "active_conns");
+                    entry.live_bps_in += read_u64(Some(item), "rx_bps");
+                    entry.live_bps_out += read_u64(Some(item), "tx_bps");
                 }
                 entry.total_conns += read_u64(Some(item), "total_conns");
                 entry.cum_bytes_in += read_u64(Some(item), "bytes_in");
@@ -2620,6 +2858,8 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
                 entry.total_conns += c_conns;
                 entry.cum_bytes_in += c_in;
                 entry.cum_bytes_out += c_out;
+                entry.live_bps_in += n_live_stream_in;
+                entry.live_bps_out += n_live_stream_out;
             }
         }
 
@@ -3008,6 +3248,7 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
     for k in live_streams_map.keys() {
         all_stream_keys.insert(k.clone());
     }
+    let has_rollup_window_samples = node_range_map.values().any(|nr| nr.samples > 0);
     let mut stream_rows: Vec<StreamStatsRow> = Vec::with_capacity(all_stream_keys.len());
     for key in all_stream_keys {
         let mut parts = key.splitn(3, '|');
@@ -3018,21 +3259,17 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         let agg = stream_route_agg.get(&key);
         let live = live_streams_map.get(&key);
 
-        let b_in = agg
-            .map(|a| a.bytes_in)
-            .filter(|&v| v > 0)
-            .or_else(|| live.map(|l| l.cum_bytes_in))
-            .unwrap_or(0);
-        let b_out = agg
-            .map(|a| a.bytes_out)
-            .filter(|&v| v > 0)
-            .or_else(|| live.map(|l| l.cum_bytes_out))
-            .unwrap_or(0);
-        let d_err = agg
-            .map(|a| a.upstream_errors)
-            .filter(|&v| v > 0)
-            .or_else(|| live.map(|l| l.cum_dial_errors))
-            .unwrap_or(0);
+        let (b_in, b_out, d_err) = if let Some(a) = agg {
+            (a.bytes_in, a.bytes_out, a.upstream_errors)
+        } else if has_rollup_window_samples {
+            (0, 0, 0)
+        } else {
+            (
+                live.map_or(0, |l| l.cum_bytes_in),
+                live.map_or(0, |l| l.cum_bytes_out),
+                live.map_or(0, |l| l.cum_dial_errors),
+            )
+        };
 
         stream_rows.push(StreamStatsRow {
             listener: live.map_or(p_listener, |l| l.listener.clone()),
@@ -3045,6 +3282,8 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
             bytes_in: b_in,
             bytes_out: b_out,
             total_bytes: b_in + b_out,
+            live_bps_in: live.map_or(0, |l| l.live_bps_in),
+            live_bps_out: live.map_or(0, |l| l.live_bps_out),
             dial_errors: d_err,
         });
     }
@@ -3056,15 +3295,25 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
 
     // Build aligned time-series points
     let step_f = step_secs as f64;
+    let now_sec_f = now.timestamp_millis() as f64 / 1000.0;
     let mut series: Vec<StatsSeriesPoint> = Vec::with_capacity(bucket_count);
     for (i, sa) in series_acc.iter().enumerate() {
         let ep = aligned_start + (i as i64) * step_secs;
         let ts = Utc.timestamp_opt(ep, 0).single().unwrap_or(now);
+        // For the currently in-progress live bucket, divide accumulated bytes/requests by the
+        // actual elapsed seconds in that bucket (clamped to `>= 2s`) instead of the full future
+        // bucket width (`60s` / `3600s`), preventing sawtooth under-reporting at minute rollovers.
+        let ep_f = ep as f64;
+        let eff_step_f = if ep_f <= now_sec_f && now_sec_f < ep_f + step_f {
+            (now_sec_f - ep_f).clamp(2.0, step_f)
+        } else {
+            step_f
+        };
         let req_tot = sa.req_2xx + sa.req_3xx + sa.req_4xx + sa.req_5xx;
-        let http_in = (sa.http_bytes_in as f64 / step_f).round() as u64;
-        let http_out = (sa.http_bytes_out as f64 / step_f).round() as u64;
-        let st_in = (sa.stream_bytes_in as f64 / step_f).round() as u64;
-        let st_out = (sa.stream_bytes_out as f64 / step_f).round() as u64;
+        let http_in = (sa.http_bytes_in as f64 / eff_step_f).round() as u64;
+        let http_out = (sa.http_bytes_out as f64 / eff_step_f).round() as u64;
+        let st_in = (sa.stream_bytes_in as f64 / eff_step_f).round() as u64;
+        let st_out = (sa.stream_bytes_out as f64 / eff_step_f).round() as u64;
 
         let cpu_avg = if sa.samples > 0 {
             round1(sa.cpu_sum / (sa.samples as f64))
@@ -3092,11 +3341,11 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
 
         series.push(StatsSeriesPoint {
             ts,
-            rps_total: round2(req_tot as f64 / step_f),
-            rps_2xx: round2(sa.req_2xx as f64 / step_f),
-            rps_3xx: round2(sa.req_3xx as f64 / step_f),
-            rps_4xx: round2(sa.req_4xx as f64 / step_f),
-            rps_5xx: round2(sa.req_5xx as f64 / step_f),
+            rps_total: round2(req_tot as f64 / eff_step_f),
+            rps_2xx: round2(sa.req_2xx as f64 / eff_step_f),
+            rps_3xx: round2(sa.req_3xx as f64 / eff_step_f),
+            rps_4xx: round2(sa.req_4xx as f64 / eff_step_f),
+            rps_5xx: round2(sa.req_5xx as f64 / eff_step_f),
             req_total: req_tot,
             req_2xx: sa.req_2xx,
             req_3xx: sa.req_3xx,
@@ -3272,12 +3521,21 @@ pub async fn compute_analytics(state: &AppState, query: &StatsQuery) -> Result<V
         "misses": cache_misses,
         "hit_rate_pct": cache_hit_rate_pct,
     });
+    let sum_udp_dropped: u64 = if selected_site_filter.is_some() {
+        0
+    } else {
+        node_range_map
+            .values()
+            .map(|nr| nr.udp_sessions_dropped)
+            .sum()
+    };
     let security_json = json!({
         "rate_limited": sum_rl,
         "waf_blocked": sum_wb,
         "waf_detected": sum_wd,
         "per_ip_rejected": sum_pir,
         "upstream_errors": sum_ue,
+        "udp_sessions_dropped": sum_udp_dropped,
     });
 
     let mut summary_map = Map::new();
@@ -3465,4 +3723,107 @@ pub fn project_stats_section(full: Value, section: &str) -> Value {
         _ => return Value::Object(obj),
     }
     Value::Object(keep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{SiteDeltaRecord, discover_configured_sites_from_body};
+
+    #[test]
+    fn site_delta_record_filters_zero_activity_buckets() {
+        let idle = SiteDeltaRecord {
+            kind: "stream",
+            site: ":20000->127.0.0.1:30000".to_owned(),
+            req_2xx: 0,
+            req_3xx: 0,
+            req_4xx: 0,
+            req_5xx: 0,
+            conns: 0,
+            bytes_in: 0,
+            bytes_out: 0,
+            upstream_errors: 0,
+            rate_limited: 0,
+            waf_blocked: 0,
+            duration_micros_sum: 0,
+            duration_count: 0,
+            lat_buckets: [0; 7],
+        };
+        assert!(!idle.has_activity());
+
+        let mut active = idle;
+        active.bytes_in = 1400;
+        assert!(active.has_activity());
+    }
+
+    #[test]
+    fn discover_configured_sites_excludes_udp_and_quic_streams() {
+        let body = r#"
+https://edge.example.com {
+    reverse_proxy 127.0.0.1:8080
+}
+udp://:20000-20010 {
+    proxy 127.0.0.1:30000-30010
+}
+quic://hysteria.example.com:443 {
+    proxy 127.0.0.1:18443
+}
+"#;
+        let sites = discover_configured_sites_from_body("caddyfile", body);
+        assert_eq!(sites, vec![("edge.example.com".to_owned(), true)]);
+    }
+
+    #[test]
+    fn process_polled_metrics_computes_exact_tls_stream_up_down_bps() {
+        use chrono::{Duration, Utc};
+        use serde_json::json;
+
+        let t0 = Utc::now();
+        let mut p0 = json!({
+            "host": { "host_uptime_secs": 1000 },
+            "raddy": {
+                "uptime_seconds": 500,
+                "stream": { "connections": 1, "bytes_in": 1_000_000, "bytes_out": 5_000_000 },
+                "streams": [{
+                    "listener": "0.0.0.0:443",
+                    "sni": "reality.example.com",
+                    "mode": "tls_passthrough",
+                    "active_conns": 1,
+                    "total_conns": 1,
+                    "bytes_in": 1_000_000,
+                    "bytes_out": 5_000_000,
+                    "dial_errors": 0
+                }]
+            }
+        });
+        let _ = super::process_polled_metrics(&mut p0, None, t0);
+
+        // 2 seconds later: +4 MB client->server (up/in = 2 MB/s), +20 MB server->client (down/out = 10 MB/s)
+        let t1 = t0 + Duration::seconds(2);
+        let mut p1 = json!({
+            "host": { "host_uptime_secs": 1002 },
+            "raddy": {
+                "uptime_seconds": 502,
+                "stream": { "connections": 1, "bytes_in": 5_000_000, "bytes_out": 25_000_000 },
+                "streams": [{
+                    "listener": "0.0.0.0:443",
+                    "sni": "reality.example.com",
+                    "mode": "tls_passthrough",
+                    "active_conns": 1,
+                    "total_conns": 1,
+                    "bytes_in": 5_000_000,
+                    "bytes_out": 25_000_000,
+                    "dial_errors": 0
+                }]
+            }
+        });
+        let batch = super::process_polled_metrics(&mut p1, Some((Some(t0), Some(p0))), t1);
+        assert_eq!(batch.node.stream_bytes_in, 4_000_000);
+        assert_eq!(batch.node.stream_bytes_out, 20_000_000);
+        assert_eq!(p1["rates"]["stream_rx_bps"], 2_000_000);
+        assert_eq!(p1["rates"]["stream_tx_bps"], 10_000_000);
+        assert_eq!(p1["raddy"]["stream"]["bytes_in_per_sec"], 2_000_000);
+        assert_eq!(p1["raddy"]["stream"]["bytes_out_per_sec"], 10_000_000);
+        assert_eq!(p1["raddy"]["streams"][0]["rx_bps"], 2_000_000);
+        assert_eq!(p1["raddy"]["streams"][0]["tx_bps"], 10_000_000);
+    }
 }

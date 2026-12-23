@@ -237,7 +237,12 @@ export function useSortableList<T extends { id: string }>({
 
   const getRowHandlers = useCallback(
     (id: string, index: number, onSelect: () => void) => ({
-      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => startPointerTracking(id, e),
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+        // Allow desktop mouse drag anywhere on the row while preserving native vertical touch scroll;
+        // touch / stylus devices initiate drag exclusively via the GripVertical handle.
+        if (e.pointerType !== 'mouse') return;
+        startPointerTracking(id, e);
+      },
       onClick: () => {
         if (suppressClickRef.current) return;
         onSelect();
@@ -256,11 +261,22 @@ export function useSortableList<T extends { id: string }>({
     [enabled, startPointerTracking],
   );
 
+  const getHandleProps = useCallback(
+    (id: string) => ({
+      onPointerDown: (e: ReactPointerEvent<HTMLElement>) => {
+        e.stopPropagation();
+        startPointerTracking(id, e);
+      },
+    }),
+    [startPointerTracking],
+  );
+
   return {
     displayItems,
     draggingId,
     dragOffsetY,
     registerRow,
     getRowHandlers,
+    getHandleProps,
   };
 }

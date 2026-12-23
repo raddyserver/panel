@@ -638,7 +638,7 @@ const ru = {
   'palette.nodeGroupsSub': 'Групповые переменные и деплой группы в 1 клик',
 
   'gvars.title': 'Глобальные переменные',
-  'gvars.subtitle': 'Базовый уровень каскада (Global → Profile → Group → Node) с AES-256-GCM шифрованием секретов',
+  'gvars.subtitle': 'Базовый уровень каскада (Global → Profile → Group → Node) с ChaCha20-Poly1305 шифрованием секретов',
   'gvars.cascadeBanner':
     'Значения подставляются во все профили {{key}} по умолчанию и могут переопределяться в Профиле, Группе нод или на самой Ноде. Изменение глобальной переменной автоматически помечает зависимые ноды как «Отличающиеся» (drifted).',
   'gvars.createTitle': 'Новая глобальная переменная',
@@ -800,9 +800,11 @@ const ru = {
   'stats.wafDetected': 'WAF обнаружено',
   'stats.rateLimited': '429 Rate limit',
   'stats.perIpRejected': 'Лимит IP отклонён',
+  'stats.udpDropped': 'UDP сессий отброшено',
   'stats.upstreamErrors': 'Ошибки апстримов',
+  'stats.loadFailed': 'Не удалось загрузить данные статистики',
 
-  'stats.streamsTableTitle': 'Маршруты Layer 4 (TCP / TLS Passthrough)',
+  'stats.streamsTableTitle': 'Маршруты Layer 4 (TCP / TLS / UDP / QUIC)',
   'stats.noStreamsYet': 'Маршруты Layer 4 пока не передавали трафик.',
   'stats.colListener': 'Слушатель',
   'stats.colSni': 'SNI правило',
@@ -1490,7 +1492,7 @@ const en: Record<TranslationKey, string> = {
   'palette.nodeGroupsSub': 'Shared group variables & 1-click group deploy',
 
   'gvars.title': 'Global Variables',
-  'gvars.subtitle': 'Base cascade layer (Global → Profile → Group → Node) with AES-256-GCM secret encryption',
+  'gvars.subtitle': 'Base cascade layer (Global → Profile → Group → Node) with ChaCha20-Poly1305 secret encryption',
   'gvars.cascadeBanner':
     'Global variables resolve across every profile using {{key}} and can be overridden by Profile defaults, Node Groups, or per-Node variables. Updating a global variable automatically flags dependent nodes as drifted.',
   'gvars.createTitle': 'Add Global Variable',
@@ -1652,9 +1654,11 @@ const en: Record<TranslationKey, string> = {
   'stats.wafDetected': 'WAF detected',
   'stats.rateLimited': '429 Rate limited',
   'stats.perIpRejected': 'Per-IP conn rejected',
+  'stats.udpDropped': 'UDP sessions dropped',
   'stats.upstreamErrors': 'Upstream errors',
+  'stats.loadFailed': 'Could not load statistics data',
 
-  'stats.streamsTableTitle': 'Layer 4 Stream Routes (TCP / TLS Passthrough)',
+  'stats.streamsTableTitle': 'Layer 4 Stream Routes (TCP / TLS / UDP / QUIC)',
   'stats.noStreamsYet': 'No Layer 4 stream traffic recorded in this window yet.',
   'stats.colListener': 'Listener',
   'stats.colSni': 'SNI Rule',

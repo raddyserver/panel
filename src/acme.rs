@@ -504,6 +504,41 @@ async fn set_issue_step(state: &AppState, cert_id: Uuid, step: Option<&str>) {
             .await;
 }
 
+/// Normalizes DNS SANs and prunes single-label subdomains covered by a wildcard SAN in the same
+/// ACME order (`["*.example.com", "sub.example.com"] -> ["*.example.com"]`), preventing Let's
+/// Encrypt `urn:ietf:params:acme:error:malformed` while preserving apex (`example.com`) and
+/// deeper multi-label (`a.b.example.com`) SANs.
+pub fn prune_wildcard_redundant_domains(domains: &[String]) -> Vec<String> {
+    let mut normalized: Vec<String> = Vec::with_capacity(domains.len());
+    for raw in domains {
+        let clean = raw.trim().trim_end_matches('.').to_ascii_lowercase();
+        if !clean.is_empty() && !normalized.contains(&clean) {
+            normalized.push(clean);
+        }
+    }
+    let wildcards: Vec<&str> = normalized
+        .iter()
+        .filter_map(|d| d.strip_prefix("*."))
+        .collect();
+    if wildcards.is_empty() {
+        return normalized;
+    }
+    normalized
+        .iter()
+        .filter(|d| {
+            if d.starts_with("*.") {
+                return true;
+            }
+            !wildcards.iter().any(|base| {
+                d.strip_suffix(base)
+                    .and_then(|prefix| prefix.strip_suffix('.'))
+                    .is_some_and(|label| !label.is_empty() && !label.contains('.'))
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 /// Runs a full Let's Encrypt DNS-01 issuance via Cloudflare for the requested domains.
 pub async fn issue_certificate_dns01(
     state: &AppState,
@@ -512,7 +547,8 @@ pub async fn issue_certificate_dns01(
     environment: &str,
     domains: &[String],
 ) -> Result<IssuedCert> {
-    if domains.is_empty() {
+    let deduplicated = prune_wildcard_redundant_domains(domains);
+    if deduplicated.is_empty() {
         bail!("at least one domain is required");
     }
 
@@ -526,10 +562,7 @@ pub async fn issue_certificate_dns01(
     let http = cf_client()?;
     let account = load_or_create_acme_account(state, provider, environment).await?;
 
-    let identifiers: Vec<Identifier> = domains
-        .iter()
-        .map(|d| Identifier::Dns(d.trim().to_ascii_lowercase()))
-        .collect();
+    let identifiers: Vec<Identifier> = deduplicated.into_iter().map(Identifier::Dns).collect();
 
     let mut order = account
         .new_order(&NewOrder::new(&identifiers))
@@ -899,4 +932,31 @@ async fn refresh_statuses_and_renew(state: &Arc<AppState>) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::prune_wildcard_redundant_domains;
+
+    #[test]
+    fn wildcard_deduplication_prunes_single_label_subdomains_only() {
+        let input = vec![
+            "example.com".to_owned(),
+            "*.example.com.".to_owned(),
+            "API.example.com".to_owned(),
+            "cdn.example.com".to_owned(),
+            "deep.sub.example.com".to_owned(),
+            "other.org".to_owned(),
+        ];
+        let pruned = prune_wildcard_redundant_domains(&input);
+        assert_eq!(
+            pruned,
+            vec![
+                "example.com".to_owned(),
+                "*.example.com".to_owned(),
+                "deep.sub.example.com".to_owned(),
+                "other.org".to_owned(),
+            ]
+        );
+    }
 }

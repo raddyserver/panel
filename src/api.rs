@@ -2,7 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Duration,
 };
 
@@ -14,8 +14,10 @@ use axum::{
     routing::{delete, get, patch, post, put},
 };
 use axum_extra::extract::cookie::CookieJar;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::{
@@ -30,14 +32,14 @@ use crate::{
     crypto::{SecretCipher, mask_token},
     models::{
         AcmeProviderRow, ApiTokenRow, AuditRow, CertificateRow, CertificateSummaryRow,
-        CompleteSetupReq, CreateAcmeProviderReq, CreateApiTokenReq, CreateCertificateReq,
-        CreateNodeGroupReq, CreateNodeReq, CredentialsReq, GlobalVarRow, GlobalVarView,
-        ManagedFileRow, MetricPointRow, NodeCertificateRow, NodeGroupRow, NodeRow, ReorderReq,
-        RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq, UpdateFileReq,
-        UpdateNodeGroupReq, UpdateNodeReq, UpsertFileReq, UpsertGlobalVarReq, UpsertTemplateReq,
-        ValidateTemplateReq, VerifyCloudflareTokenReq,
+        ChangePasswordReq, CompleteSetupReq, CreateAcmeProviderReq, CreateApiTokenReq,
+        CreateCertificateReq, CreateNodeGroupReq, CreateNodeReq, CredentialsReq, GlobalVarRow,
+        GlobalVarView, ManagedFileRow, MetricPointRow, NodeCertificateRow, NodeGroupRow, NodeRow,
+        ReorderReq, RevisionRow, TemplateRow, UpdateAcmeProviderReq, UpdateCertificateReq,
+        UpdateFileReq, UpdateNodeGroupReq, UpdateNodeReq, UpsertFileReq, UpsertGlobalVarReq,
+        UpsertTemplateReq, ValidateTemplateReq, VerifyCloudflareTokenReq,
     },
-    pki::{extract_cert_sans, generate_ephemeral_dummy_cert},
+    pki::{NodeCertBundle, extract_cert_sans, generate_ephemeral_dummy_cert},
     poller::poll_one_node,
     template::{
         NodeBuiltinVars, SECRET_VAR_MASK, compute_line_diff, redact_secrets_in_diff,
@@ -128,6 +130,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/api/v1/auth/status", get(auth_status))
         .route("/api/v1/auth/setup", post(auth_setup))
         .route("/api/v1/auth/complete-setup", post(auth_complete_setup))
+        .route("/api/v1/auth/change-password", post(auth_change_password))
         .route("/api/v1/auth/login", post(auth_login))
         .route("/api/v1/auth/logout", post(auth_logout))
         // PKI status & zero-downtime client certificate rotation
@@ -329,7 +332,9 @@ async fn rotate_panel_client_cert(
     user: AuthUser,
 ) -> ApiResult<Json<Value>> {
     let current = state.pki_snapshot();
-    let rotated = current.rotate_client_cert(&state.db).await?;
+    let rotated = current
+        .rotate_client_cert_with_master_key(&state.db, state.config.panel_master_key.as_deref())
+        .await?;
     let new_agent = crate::agent_client::AgentClient::from_pki(&rotated)?;
     let summary = rotated.status_summary();
     state.swap_pki_and_agent(rotated, new_agent);
@@ -646,6 +651,83 @@ async fn auth_logout(
         jar.add(clear_session_cookie(state.config.cookie_secure)),
         Json(json!({ "ok": true })),
     )
+}
+
+async fn auth_change_password(
+    State(state): State<Arc<AppState>>,
+    user: AuthUser,
+    jar: CookieJar,
+    Json(req): Json<ChangePasswordReq>,
+) -> ApiResult<(CookieJar, Json<Value>)> {
+    if req.new_password.len() < 8 || req.new_password.len() > 256 {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "new password must be 8–256 characters".into(),
+        ));
+    }
+
+    let current_hash: Option<(String,)> =
+        sqlx::query_as("SELECT password_hash FROM admins WHERE id = $1")
+            .bind(user.id)
+            .fetch_optional(&state.db)
+            .await?;
+    let Some((current_hash,)) = current_hash else {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "administrator account not found".into(),
+        ));
+    };
+
+    if !verify_password_async(req.current_password.clone(), current_hash).await {
+        return Err(ApiError(
+            StatusCode::UNAUTHORIZED,
+            "current password is incorrect".into(),
+        ));
+    }
+    if req.new_password == req.current_password {
+        return Err(ApiError(
+            StatusCode::BAD_REQUEST,
+            "new password must be different from current password".into(),
+        ));
+    }
+
+    let new_hash = hash_password_async(req.new_password).await?;
+    let (new_token_version,): (i64,) = sqlx::query_as(
+        "UPDATE admins
+         SET password_hash = $2,
+             token_version = token_version + 1
+         WHERE id = $1
+         RETURNING token_version",
+    )
+    .bind(user.id)
+    .bind(&new_hash)
+    .fetch_one(&state.db)
+    .await?;
+
+    let token = issue_jwt(
+        &state.jwt_secret,
+        user.id,
+        &user.username,
+        &user.role,
+        new_token_version,
+    )?;
+    record_audit(
+        &state,
+        &user.username,
+        "admin.change_password",
+        "admin",
+        &user.id.to_string(),
+        json!({}),
+    )
+    .await;
+    Ok((
+        jar.add(session_cookie(token.clone(), state.config.cookie_secure)),
+        Json(json!({
+            "ok": true,
+            "username": user.username,
+            "token": token,
+        })),
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1174,6 +1256,23 @@ pub(crate) async fn dashboard(
                 }
             }
         }
+        if let Some(ref enc) = n.node_cert_enc
+            && let Ok(b64) = decrypt_node_cert(&state.cipher, n.id, enc)
+            && let Ok(raw_json) = STANDARD.decode(b64.trim())
+            && let Ok(bundle) = serde_json::from_slice::<NodeCertBundle>(&raw_json)
+            && let Ok(meta) = crate::acme::parse_cert_metadata(&bundle.server_cert_pem)
+            && let Some(not_after) = meta.not_after
+        {
+            let remaining = (not_after - chrono::Utc::now()).num_seconds();
+            if remaining < 30 * 86_400 {
+                expiring_certs.push(json!({
+                    "node_id": n.id,
+                    "node_name": n.name,
+                    "host": "NODE_CERT (mTLS)",
+                    "remaining_secs": remaining,
+                }));
+            }
+        }
     }
 
     Ok(Json(json!({
@@ -1402,8 +1501,8 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.16";
-const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.8";
+const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0-rc.17";
+const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.9";
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
     let raddy_image = std::env::var("RADDY_IMAGE")
@@ -1435,6 +1534,19 @@ pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: 
     image: {raddy_image}{raddy_entrypoint}
     restart: unless-stopped
     network_mode: host
+    cap_add:
+      - NET_BIND_SERVICE
+    ulimits:
+      nofile:
+        soft: 1000000
+        hard: 1000000
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    environment:
+      RADDY_DATA_DIR: /data
     volumes:
       - raddy_etc:/etc/raddy
       - raddy_data:/data
@@ -1447,6 +1559,15 @@ pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: 
         condition: service_started
     network_mode: host
     pid: "service:raddy"
+    ulimits:
+      nofile:
+        soft: 1000000
+        hard: 1000000
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     environment:
       AGENT_PORT: "{agent_port}"
       NODE_CERT: "{node_cert}"{agent_config_env}
@@ -1478,7 +1599,8 @@ pub(crate) fn build_systemd_snippet(agent_port: i32, node_cert: &str, format: &s
         "/etc/raddy/Raddyfile"
     };
     format!(
-        r#"# 1. Write /etc/raddy/agent.env (0600, owned by raddy:raddy)
+        r#"# 1. Ensure system user exists & write /etc/raddy/agent.env (0600, owned by raddy:raddy)
+id -u raddy >/dev/null 2>&1 || sudo useradd --system --no-create-home --shell /usr/sbin/nologin raddy
 sudo install -d -m 0750 -o raddy -g raddy /etc/raddy /etc/raddy/managed
 sudo tee /etc/raddy/agent.env > /dev/null <<'EOF'
 AGENT_PORT={agent_port}
@@ -1506,8 +1628,10 @@ ExecStart=/usr/local/bin/raddy-agent
 Restart=on-failure
 RestartSec=3s
 KillMode=process
+LimitNOFILE=262144
 NoNewPrivileges=true
 PrivateTmp=true
+PrivateDevices=true
 ProtectHome=true
 ProtectSystem=strict
 MemoryDenyWriteExecute=true
@@ -2706,6 +2830,8 @@ pub(crate) async fn rollback_revision(
             .await?;
     let plain_rendered = decrypt_revision_content(&state.cipher, rev.id, &rev.rendered_content);
     let payload_files = load_node_payload_files(&state, node_id).await?;
+    let rev_format = rev.format.clone();
+    let override_sync = node.template_id.is_none().then(|| plain_rendered.clone());
 
     let out = execute_node_deploy(
         &state,
@@ -2717,6 +2843,20 @@ pub(crate) async fn rollback_revision(
         payload_files,
     )
     .await?;
+    if out.get("ok").and_then(Value::as_bool) == Some(true)
+        && let Some(rolled_back_body) = override_sync
+    {
+        let _ = sqlx::query(
+            "UPDATE nodes
+             SET override_body = $2, format = $3, updated_at = NOW()
+             WHERE id = $1 AND template_id IS NULL",
+        )
+        .bind(node_id)
+        .bind(&rolled_back_body)
+        .bind(&rev_format)
+        .execute(&state.db)
+        .await;
+    }
     Ok(Json(out))
 }
 
@@ -2961,6 +3101,8 @@ async fn write_file_mode(path: &std::path::Path, bytes: &[u8], mode: u32) -> std
     file.flush().await
 }
 
+static LOCAL_VALIDATE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
+
 /// Validates a profile draft locally on the panel using the local `raddy validate` binary,
 /// staging non-secret managed files and ephemeral dummy TLS certs/placeholders into a `0o700`
 /// temporary directory with a clean environment so no panel secrets can leak.
@@ -3140,6 +3282,24 @@ pub(crate) async fn validate_template_local(
                     format!("could not write temporary config: {e}"),
                 )
             })?;
+
+        let _validate_permit = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            LOCAL_VALIDATE_SEMAPHORE.acquire(),
+        )
+        .await
+        .map_err(|_| {
+            ApiError(
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many concurrent template validations; retry shortly".into(),
+            )
+        })?
+        .map_err(|_| {
+            ApiError(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "validation semaphore closed".into(),
+            )
+        })?;
 
         let bin = resolve_raddy_bin(&state.config.raddy_bin);
         let mut cmd = tokio::process::Command::new(&bin);
@@ -4691,36 +4851,65 @@ pub(crate) async fn push_certificate_to_nodes(
 
     let mut results = Vec::new();
     for node in nodes {
-        match resolve_node_render(state, &node).await {
-            Ok(resolved) if !resolved.unresolved.is_empty() => {
-                let msg = format!(
-                    "unresolved template variables: {}",
-                    resolved.unresolved.join(", ")
-                );
-                let _ = sqlx::query(
-                    "UPDATE node_certificates SET last_push_error = $3 WHERE node_id = $1 AND cert_id = $2",
-                )
-                .bind(node.id)
-                .bind(cert_id)
-                .bind(&msg)
-                .execute(&state.db)
-                .await;
-                results.push(json!({
-                    "node_id": node.id,
-                    "node_name": node.name,
-                    "ok": false,
-                    "error": msg,
-                }));
-            }
-            Ok(resolved) => {
-                match execute_node_deploy(
-                    state,
-                    &node,
-                    actor,
+        // Prefer the node's currently active ('applied') revision matching `last_deployed_sha256`
+        // so background ACME renewals update `managed/certs/<name>.{crt,key}` without overwriting
+        // an operator rollback or prematurely deploying un-reviewed profile/variable edits.
+        let active_applied_rev: Option<(String, String, String)> = if let Some(ref deployed_sha) =
+            node.last_deployed_sha256
+        {
+            sqlx::query_as::<_, RevisionRow>(
+                "SELECT * FROM config_revisions
+                     WHERE node_id = $1 AND sha256 = $2 AND status = 'applied'
+                     ORDER BY revision_num DESC
+                     LIMIT 1",
+            )
+            .bind(node.id)
+            .bind(deployed_sha)
+            .fetch_optional(&state.db)
+            .await
+            .ok()
+            .flatten()
+            .and_then(|rev| {
+                let plain = decrypt_revision_content(&state.cipher, rev.id, &rev.rendered_content);
+                (!plain.is_empty()).then_some((rev.format, plain, rev.sha256))
+            })
+        } else {
+            None
+        };
+
+        let deploy_plan = if let Some((fmt, rendered, sha)) = active_applied_rev {
+            load_node_payload_files(state, node.id)
+                .await
+                .map(|files| (fmt, rendered, sha, files))
+        } else {
+            match resolve_node_render(state, &node).await {
+                Ok(resolved) if !resolved.unresolved.is_empty() => Err(ApiError(
+                    StatusCode::BAD_REQUEST,
+                    format!(
+                        "unresolved template variables: {}",
+                        resolved.unresolved.join(", ")
+                    ),
+                )),
+                Ok(resolved) => Ok((
                     resolved.format,
                     resolved.rendered,
                     resolved.sha256,
                     resolved.files,
+                )),
+                Err(e) => Err(e),
+            }
+        };
+
+        match deploy_plan {
+            Ok((deploy_fmt, deploy_rendered, deploy_sha, deploy_files)) => {
+                match execute_node_deploy(
+                    state,
+                    &node,
+                    actor,
+                    deploy_fmt,
+                    deploy_rendered,
+                    deploy_sha,
+                    deploy_files,
                 )
                 .await
                 {

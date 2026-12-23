@@ -180,7 +180,8 @@ pub async fn run(config: PanelConfig) -> Result<()> {
     )
     .await?;
 
-    let pki = PanelPki::load_or_create(&db).await?;
+    let pki =
+        PanelPki::load_or_create_with_master_key(&db, config.panel_master_key.as_deref()).await?;
     let cipher = SecretCipher::from_master_key_and_fallback(
         config.panel_master_key.as_deref(),
         &pki.ca_key_pem,
@@ -206,6 +207,14 @@ pub async fn run(config: PanelConfig) -> Result<()> {
     {
         let bg_db = state.db.clone();
         tokio::spawn(async move {
+            let _ = sqlx::query(
+                "UPDATE config_revisions
+                 SET status = 'failed',
+                     error_output = COALESCE(error_output, 'interrupted by panel restart')
+                 WHERE status = 'pending'",
+            )
+            .execute(&bg_db)
+            .await;
             stats::backfill_from_node_metrics_once(&bg_db, retention_days).await;
             stats::prune_old_stats_buckets(&bg_db, retention_days).await;
         });
@@ -624,6 +633,9 @@ https://{{domain}} {
         assert!(yaml.contains("NODE_CERT: \"TEST_BASE64_CERT==\""));
         assert!(!yaml.contains("init:"));
         assert_eq!(yaml.matches("network_mode: host").count(), 2);
+        assert_eq!(yaml.matches("soft: 1000000").count(), 2);
+        assert_eq!(yaml.matches("hard: 1000000").count(), 2);
+        assert_eq!(yaml.matches("max-size: \"10m\"").count(), 2);
         assert!(yaml.contains("pid: \"service:raddy\""));
 
         let json_yaml = crate::api::build_node_compose_yaml(9481, "TEST_BASE64_CERT==", "json");

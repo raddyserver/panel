@@ -16,6 +16,7 @@ import {
   Save,
   Trash2,
   Upload,
+  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -126,7 +127,7 @@ function substituteJsonVarsForValidation(
 export function ProfilesPage({
   templates,
   nodes,
-  files: _files,
+  files,
   globalVars,
   nodeGroups,
   selectedProfileId,
@@ -194,6 +195,7 @@ export function ProfilesPage({
     kind: 'ok',
     text: t('profiles.readyToEdit'),
   }));
+  const [validationDetail, setValidationDetail] = useState<string | null>(null);
   const hydratedProfileIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -207,6 +209,7 @@ export function ProfilesPage({
     setFormat(activeProfile.format);
     setBody(activeProfile.body);
     setDeployResults(null);
+    setValidationDetail(null);
     setVarsList(
       applySavedVarsOrder(
         Object.entries(activeProfile.default_vars ?? {}).map(([key, value]) => ({
@@ -275,6 +278,24 @@ export function ProfilesPage({
     [nodeGroups, validateGroupId],
   );
 
+  const editorCompletionVars = useMemo(() => {
+    const keys = new Set<string>(detectedVars);
+    for (const gv of globalVars) keys.add(gv.key);
+    for (const row of varsList) {
+      if (row.key.trim()) keys.add(row.key.trim());
+    }
+    for (const grp of nodeGroups) {
+      for (const k of Object.keys(grp.vars ?? {})) keys.add(k);
+      for (const sk of grp.secret_var_keys ?? []) keys.add(sk);
+    }
+    return Array.from(keys);
+  }, [detectedVars, globalVars, varsList, nodeGroups]);
+
+  const editorCompletionPaths = useMemo(
+    () => files.map((f) => `managed/${f.rel_path}`),
+    [files],
+  );
+
   const detectedCoverage = useMemo(() => {
     const placeholders = extractTemplatePlaceholders(body);
     const globalByKey = new Map(globalVars.map((gv) => [gv.key, gv]));
@@ -332,8 +353,10 @@ export function ProfilesPage({
           ),
         );
       } catch (e) {
-        const msg = `${new Date().toLocaleTimeString()} · ${t('profiles.jsonError', { msg: (e as Error).message })}`;
+        const cleanErr = (e as Error).message;
+        const msg = `${new Date().toLocaleTimeString()} · ${t('profiles.jsonError', { msg: cleanErr })}`;
         setStatusLine({ kind: 'err', text: msg });
+        setValidationDetail(cleanErr);
         notify('err', t('profiles.invalidJson'));
         return false;
       }
@@ -406,20 +429,27 @@ export function ProfilesPage({
           ? ` (${t('profiles.validateUnresolved', { vars: res.unresolved_vars.join(', ') })})`
           : '';
 
+      const stripTmpPrefix = (raw: string) =>
+        raw.replace(/\/tmp\/raddy-panel-validate-[a-zA-Z0-9-]+\//g, '').trim();
+
       if (res.ok) {
-        const msg = (res.stdout || t('profiles.validDefaultMsg')) + unresolvedSuffix;
+        const msg = stripTmpPrefix(res.stdout || t('profiles.validDefaultMsg')) + unresolvedSuffix;
         setStatusLine({ kind: 'ok', text: `${time} · ${msg}` });
+        setValidationDetail(null);
         notify('ok', t('profiles.validateLocalOk'));
       } else {
-        const msg =
-          ([res.error, res.stderr].filter(Boolean)[0] || t('editNode.invalidToast')) +
-          unresolvedSuffix;
+        const rawErr = stripTmpPrefix(
+          [res.error, res.stderr].filter(Boolean)[0] || t('editNode.invalidToast'),
+        );
+        const msg = rawErr + unresolvedSuffix;
         setStatusLine({ kind: 'err', text: `${time} · ${msg}` });
+        setValidationDetail(msg);
         notify('err', t('profiles.validateLocalErr'));
       }
     } catch (e) {
       const errMsg = (e as Error).message;
       setStatusLine({ kind: 'err', text: `${new Date().toLocaleTimeString()} · ${errMsg}` });
+      setValidationDetail(errMsg);
       notify('err', errMsg);
     } finally {
       setBusy(null);
@@ -756,11 +786,33 @@ export function ProfilesPage({
                   <div className="min-h-0 flex-1 bg-[#11141b]">
                     <CodeEditor
                       value={body}
-                      onChange={setBody}
+                      onChange={(next) => {
+                        setBody(next);
+                        if (validationDetail) setValidationDetail(null);
+                      }}
                       format={format}
                       height="100%"
+                      completionVars={editorCompletionVars}
+                      completionPaths={editorCompletionPaths}
+                      diagnosticError={validationDetail}
                     />
                   </div>
+
+                  {validationDetail && (
+                    <div className="flex items-start justify-between gap-3 border-t border-rose-400/25 bg-rose-500/[0.08] px-5 py-2.5 text-[11px] text-rose-200">
+                      <pre className="code-font max-h-28 min-w-0 flex-1 overflow-auto whitespace-pre-wrap break-words leading-relaxed">
+                        {validationDetail}
+                      </pre>
+                      <button
+                        type="button"
+                        onClick={() => setValidationDetail(null)}
+                        title={t('common.close')}
+                        className="shrink-0 rounded-lg p-1 text-rose-200/70 transition-colors hover:bg-white/[0.06] hover:text-white"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
 
                   {/* Clean Bottom Footer Bar */}
                   <div className="flex flex-wrap items-center justify-between gap-2 border-t border-white/[0.06] bg-[#14171f] px-5 py-2.5 text-[11.5px]">
@@ -973,8 +1025,12 @@ export function ProfilesPage({
                             res && !res.outcome.ok
                               ? (res.outcome.result?.error ?? res.outcome.error)
                               : null;
-                          const bpsIn = n.last_metrics?.raddy?.stream?.bytes_in_per_sec ?? 0;
-                          const bpsOut = n.last_metrics?.raddy?.stream?.bytes_out_per_sec ?? 0;
+                          const bpsIn =
+                            (n.last_metrics?.raddy?.stream?.bytes_in_per_sec ?? 0) +
+                            (n.last_metrics?.rates?.http_rx_bps ?? 0);
+                          const bpsOut =
+                            (n.last_metrics?.raddy?.stream?.bytes_out_per_sec ?? 0) +
+                            (n.last_metrics?.rates?.http_tx_bps ?? 0);
 
                           return (
                             <div key={n.id} className="space-y-1.5">
@@ -1202,12 +1258,13 @@ function ProfileListSidebar({
     return templates.filter((tpl) => tpl.name.toLowerCase().includes(q));
   }, [templates, query]);
 
-  const { displayItems, draggingId, dragOffsetY, registerRow, getRowHandlers } = useSortableList({
-    items: filtered,
-    enabled: canReorder,
-    scrollRef,
-    onCommit: onReorder,
-  });
+  const { displayItems, draggingId, dragOffsetY, registerRow, getRowHandlers, getHandleProps } =
+    useSortableList({
+      items: filtered,
+      enabled: canReorder,
+      scrollRef,
+      onCommit: onReorder,
+    });
 
   const updateFades = useCallback(() => {
     const el = scrollRef.current;
@@ -1265,7 +1322,7 @@ function ProfileListSidebar({
                     : active
                       ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm transition-colors'
                       : 'border-transparent bg-transparent text-[#a8afbf] transition-colors hover:bg-white/[0.035] hover:text-white'
-                } ${canReorder ? 'touch-none' : ''}`}
+                }`}
               >
                 <ProfileIcon format={tpl.format} size="sm" />
                 <span className="min-w-0 flex-1 truncate text-[12.5px] font-medium">
@@ -1280,14 +1337,19 @@ function ProfileListSidebar({
                   </span>
                 )}
                 {canReorder && (
-                  <GripVertical
+                  <span
+                    {...getHandleProps(tpl.id)}
                     aria-hidden="true"
-                    className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
-                      isDragging
-                        ? 'text-indigo-300 opacity-100'
-                        : 'text-[#52586a] opacity-0 group-hover:opacity-80'
-                    }`}
-                  />
+                    className="-mr-1 inline-flex h-7 w-6 shrink-0 touch-none items-center justify-center rounded-md"
+                  >
+                    <GripVertical
+                      className={`h-3.5 w-3.5 transition-opacity ${
+                        isDragging
+                          ? 'text-indigo-300 opacity-100'
+                          : 'text-[#52586a] opacity-65 md:opacity-0 md:group-hover:opacity-80'
+                      }`}
+                    />
+                  </span>
                 )}
               </button>
             );

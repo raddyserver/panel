@@ -623,7 +623,7 @@ function sampleCatmullRomY(pts: ChartPoint[], seg: number, u: number): number {
 /**
  * Smooth continuous left-scrolling oscilloscope renderer for live streaming charts.
  * When a new sample arrives (ring-buffer shifted left by 1), the SVG <g> translates
- * smoothly left by 1 step over `scrollMs` (~2050ms to match the 2s polling cadence)
+ * smoothly left by 1 step over `scrollMs` (~5100ms to match the 5s polling cadence)
  * inside a clipPath, while the right-edge "pen" dot rides along the exact curve.
  */
 export function useOscilloscopeSeries({
@@ -637,7 +637,7 @@ export function useOscilloscopeSeries({
   maxVal,
   resetKey = '',
   tickKey,
-  scrollMs = 2050,
+  scrollMs = 5100,
   onFrame,
 }: {
   values: number[];

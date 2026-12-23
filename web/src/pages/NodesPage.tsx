@@ -214,9 +214,11 @@ export function NodesPage({
               const step = Math.max(1, Math.floor(pts.length / SPARKLINE_LEN));
               const sampled: number[] = [];
               for (let i = 0; i < pts.length; i += step) {
-                const st = pts[i]?.payload?.raddy?.stream;
-                let ptIn = st?.bytes_in_per_sec ?? 0;
-                let ptOut = st?.bytes_out_per_sec ?? 0;
+                const p = pts[i]?.payload;
+                const st = p?.raddy?.stream;
+                const rt = p?.rates;
+                let ptIn = (st?.bytes_in_per_sec ?? 0) + (rt?.http_rx_bps ?? 0);
+                let ptOut = (st?.bytes_out_per_sec ?? 0) + (rt?.http_tx_bps ?? 0);
                 if (ptIn === 0 && ptOut === 0 && i > 0 && st) {
                   const prevSt = pts[i - 1]?.payload?.raddy?.stream;
                   const dt =

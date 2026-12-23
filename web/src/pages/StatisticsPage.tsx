@@ -1781,6 +1781,7 @@ export function StatisticsPage({
 
   const [data, setData] = useState<StatsOverviewResponse | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [thirdChartMode, setThirdChartMode] = useState<'auto' | 'latency' | 'resources'>('auto');
 
   const [nodeSort, setNodeSort] = useState<NodeSortKey>('traffic');
@@ -1876,14 +1877,20 @@ export function StatisticsPage({
 
   const fetchOverview = useCallback(
     async (signal?: AbortSignal, showSpinner = false) => {
-      if (showSpinner) setLoading(true);
+      if (showSpinner) {
+        setLoading(true);
+        setLoadError(null);
+      }
       try {
         const res = await api.statsOverview(buildQueryParams(null), signal);
         if (!signal?.aborted) {
           setData(res);
+          setLoadError(null);
         }
-      } catch {
-        // ignore aborted or transient background poll errors
+      } catch (err) {
+        if (!signal?.aborted && showSpinner) {
+          setLoadError(err instanceof Error ? err.message : String(err));
+        }
       } finally {
         if (!signal?.aborted && showSpinner) {
           setLoading(false);
@@ -2156,6 +2163,23 @@ export function StatisticsPage({
         <div className="flex min-h-[300px] items-center justify-center gap-2 text-xs text-[#7e8599]">
           <Loader2 className="h-4 w-4 animate-spin text-indigo-300" />
           <span>{t('common.loading')}</span>
+        </div>
+      ) : !data && loadError ? (
+        <div className="flex min-h-[260px] items-center justify-center">
+          <div className="w-full max-w-md space-y-3 rounded-2xl border border-white/[0.07] bg-[#171a21] p-6 text-center text-xs">
+            <div className="text-sm font-medium text-white">{t('stats.loadFailed')}</div>
+            <p className="break-words text-rose-200/90">{loadError}</p>
+            <div className="pt-1">
+              <button
+                type="button"
+                onClick={() => void fetchOverview(undefined, true)}
+                className={`${btnGhostCls} !h-8 !px-3.5`}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                <span>{t('nav.refresh')}</span>
+              </button>
+            </div>
+          </div>
         </div>
       ) : (
         summary && (
@@ -3025,6 +3049,11 @@ export function StatisticsPage({
                           'text-sky-200',
                         ],
                         [
+                          t('stats.udpDropped'),
+                          summary.security.udp_sessions_dropped ?? 0,
+                          'text-amber-300',
+                        ],
+                        [
                           t('stats.upstreamErrors'),
                           summary.security.upstream_errors,
                           'text-rose-300',
@@ -3086,8 +3115,26 @@ export function StatisticsPage({
                               </td>
                               <td className="code-font px-4 py-3 text-[#d8dce6]">{st.sni}</td>
                               <td className="px-4 py-3">
-                                <span className="rounded-md border border-indigo-400/25 bg-indigo-500/10 px-2 py-0.5 text-[10.5px] font-medium text-indigo-200">
-                                  {st.mode}
+                                <span
+                                  className={`rounded-md border px-2 py-0.5 text-[10.5px] font-medium ${
+                                    st.mode === 'quic_passthrough'
+                                      ? 'border-sky-400/25 bg-sky-500/10 text-sky-200'
+                                      : st.mode === 'udp'
+                                        ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-200'
+                                        : 'border-indigo-400/25 bg-indigo-500/10 text-indigo-200'
+                                  }`}
+                                >
+                                  {st.mode === 'quic_passthrough'
+                                    ? 'QUIC SNI'
+                                    : st.mode === 'udp'
+                                      ? 'UDP'
+                                      : st.mode === 'tls_passthrough'
+                                        ? 'TLS SNI'
+                                        : st.mode === 'tls_terminate'
+                                          ? 'TLS Terminate'
+                                          : st.mode === 'tcp'
+                                            ? 'TCP'
+                                            : st.mode}
                                 </span>
                               </td>
                               <td className="px-4 py-3 text-center text-[#98a0b4]">
@@ -3104,6 +3151,14 @@ export function StatisticsPage({
                                 <div className="font-medium text-white">
                                   {formatBytes(st.total_bytes)}
                                 </div>
+                                {((st.live_bps_in ?? 0) > 0 || (st.live_bps_out ?? 0) > 0) && (
+                                  <div className="text-[11px] text-[#c8cdd8]">
+                                    <span className="text-emerald-400">↓</span>
+                                    {formatSpeed(st.live_bps_in ?? 0)} ·{' '}
+                                    <span className="text-indigo-300">↑</span>
+                                    {formatSpeed(st.live_bps_out ?? 0)}
+                                  </div>
+                                )}
                                 <div className="text-[11px] text-[#7e8599]">
                                   ↓{formatBytes(st.bytes_in)} · ↑{formatBytes(st.bytes_out)}
                                 </div>

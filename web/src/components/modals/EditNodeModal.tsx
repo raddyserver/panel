@@ -160,7 +160,7 @@ export function EditNodeModal({
   const [setupError, setSetupError] = useState<string | null>(null);
   const [snippetTab, setSnippetTab] = useState<'compose' | 'env' | 'systemd'>('compose');
   const [diffOpen, setDiffOpen] = useState(false);
-  const [diffData, setDiffData] = useState<NodeDiffResponse | null>(null);
+  const [diffBase, setDiffBase] = useState<NodeDiffResponse | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [copiedAddr, setCopiedAddr] = useState(false);
@@ -389,7 +389,7 @@ export function EditNodeModal({
     setSetupError(null);
     setSnippetTab('compose');
     setDiffOpen(false);
-    setDiffData(null);
+    setDiffBase(null);
     setRevisions([]);
     setExpandedRevId(null);
     setLiveConfig(null);
@@ -497,7 +497,7 @@ export function EditNodeModal({
           setActionResult(res.result);
           if (res.ok && diffOpen) {
             setDiffOpen(false);
-            setDiffData(null);
+            setDiffBase(null);
           }
           notify(
             res.ok ? 'ok' : 'err',
@@ -758,6 +758,52 @@ export function EditNodeModal({
     );
   }, [activeProfile, globalVars, selectedGroup, name, host, region, varsList]);
 
+  const diffData = useMemo<NodeDiffResponse | null>(() => {
+    if (!diffBase) return null;
+    if (!isDirty) return diffBase;
+    const baselineText = diffBase.diff.lines
+      .filter((l) => l.kind !== 'add')
+      .map((l) => l.text)
+      .join('\n');
+    const draftRendered = activeProfile ? (livePreview?.rendered ?? '') : overrideBody;
+    const origFilesSorted = [...(activeNode?.file_ids ?? [])].sort().join(',');
+    const curFilesSorted = [...attachedFiles].sort().join(',');
+    const origCertsSorted = [...(activeNode?.cert_ids ?? [])].sort().join(',');
+    const curCertsSorted = [...attachedCerts].sort().join(',');
+    return {
+      ...diffBase,
+      format: activeProfile ? activeProfile.format : customFormat,
+      files_changed:
+        diffBase.files_changed ||
+        origFilesSorted !== curFilesSorted ||
+        origCertsSorted !== curCertsSorted,
+      diff: computeSimpleLineDiff(baselineText, draftRendered),
+    };
+  }, [
+    diffBase,
+    isDirty,
+    activeProfile,
+    livePreview?.rendered,
+    overrideBody,
+    customFormat,
+    activeNode?.file_ids,
+    activeNode?.cert_ids,
+    attachedFiles,
+    attachedCerts,
+  ]);
+
+  const editorCompletionVars = useMemo(
+    () => effectivePreview.variables.map((v) => v.key),
+    [effectivePreview.variables],
+  );
+  const editorCompletionPaths = useMemo(
+    () => [
+      ...files.map((f) => `managed/${f.rel_path}`),
+      ...certificates.flatMap((c) => [c.cert_path, c.key_path]),
+    ],
+    [files, certificates],
+  );
+
   const toggleDiffPreview = async () => {
     if (!activeNode) return;
     if (diffOpen) {
@@ -768,20 +814,7 @@ export function EditNodeModal({
     setDiffLoading(true);
     try {
       const serverDiff = await api.nodeDiff(activeNode.id);
-      if (isDirty) {
-        const baselineText = serverDiff.diff.lines
-          .filter((l) => l.kind !== 'add')
-          .map((l) => l.text)
-          .join('\n');
-        const draftRendered = activeProfile ? (livePreview?.rendered ?? '') : overrideBody;
-        setDiffData({
-          ...serverDiff,
-          format: activeProfile ? activeProfile.format : customFormat,
-          diff: computeSimpleLineDiff(baselineText, draftRendered),
-        });
-      } else {
-        setDiffData(serverDiff);
-      }
+      setDiffBase(serverDiff);
     } catch (e) {
       notify('err', (e as Error).message);
       setDiffOpen(false);
@@ -870,6 +903,14 @@ export function EditNodeModal({
                   color={selectedGroup.color}
                   compact
                 />
+              </>
+            )}
+            {activeNode.drifted && (activeNode.drift_reasons?.length ?? 0) > 0 && (
+              <>
+                <span className="text-[#4b5263]">·</span>
+                <span className="rounded-md border border-amber-400/25 bg-amber-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-200">
+                  drift: {(activeNode.drift_reasons ?? []).join(', ')}
+                </span>
               </>
             )}
           </div>
@@ -1126,7 +1167,12 @@ export function EditNodeModal({
                   <span className="whitespace-nowrap">
                     <span className="font-normal text-emerald-400/90">↓</span>
                     <AnimatedNumber
-                      value={activeNode.status === 'online' ? (r?.stream?.bytes_in_per_sec ?? 0) : 0}
+                      value={
+                        activeNode.status === 'online'
+                          ? (r?.stream?.bytes_in_per_sec ?? 0) +
+                            (activeNode.last_metrics?.rates?.http_rx_bps ?? 0)
+                          : 0
+                      }
                       format={formatSpeed}
                     />
                   </span>
@@ -1134,7 +1180,10 @@ export function EditNodeModal({
                     <span className="font-normal text-indigo-400/90">↑</span>
                     <AnimatedNumber
                       value={
-                        activeNode.status === 'online' ? (r?.stream?.bytes_out_per_sec ?? 0) : 0
+                        activeNode.status === 'online'
+                          ? (r?.stream?.bytes_out_per_sec ?? 0) +
+                            (activeNode.last_metrics?.rates?.http_tx_bps ?? 0)
+                          : 0
                       }
                       format={formatSpeed}
                     />
@@ -1595,6 +1644,8 @@ export function EditNodeModal({
                 onChange={setOverrideBody}
                 format={customFormat}
                 height="300px"
+                completionVars={editorCompletionVars}
+                completionPaths={editorCompletionPaths}
               />
             )}
           </div>

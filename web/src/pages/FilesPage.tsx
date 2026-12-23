@@ -696,12 +696,13 @@ function FileListSidebar({
     );
   }, [files, query]);
 
-  const { displayItems, draggingId, dragOffsetY, registerRow, getRowHandlers } = useSortableList({
-    items: filtered,
-    enabled: canReorder,
-    scrollRef,
-    onCommit: onReorder,
-  });
+  const { displayItems, draggingId, dragOffsetY, registerRow, getRowHandlers, getHandleProps } =
+    useSortableList({
+      items: filtered,
+      enabled: canReorder,
+      scrollRef,
+      onCommit: onReorder,
+    });
 
   const updateFades = useCallback(() => {
     const el = scrollRef.current;
@@ -768,7 +769,7 @@ function FileListSidebar({
                     : active
                       ? 'border-indigo-400/35 bg-[#171a21] text-white shadow-sm transition-colors'
                       : 'border-transparent bg-transparent text-[#a8afbf] transition-colors hover:bg-white/[0.035] hover:text-white'
-                } ${canReorder ? 'touch-none' : ''}`}
+                }`}
               >
                 {f.is_secret ? (
                   <Lock
@@ -790,14 +791,19 @@ function FileListSidebar({
                   <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-indigo-400" />
                 )}
                 {canReorder && (
-                  <GripVertical
+                  <span
+                    {...getHandleProps(f.id)}
                     aria-hidden="true"
-                    className={`h-3.5 w-3.5 shrink-0 transition-opacity ${
-                      isDragging
-                        ? 'text-indigo-300 opacity-100'
-                        : 'text-[#52586a] opacity-0 group-hover:opacity-80'
-                    }`}
-                  />
+                    className="-mr-1 inline-flex h-7 w-6 shrink-0 touch-none items-center justify-center rounded-md"
+                  >
+                    <GripVertical
+                      className={`h-3.5 w-3.5 transition-opacity ${
+                        isDragging
+                          ? 'text-indigo-300 opacity-100'
+                          : 'text-[#52586a] opacity-65 md:opacity-0 md:group-hover:opacity-80'
+                      }`}
+                    />
+                  </span>
                 )}
               </button>
             );

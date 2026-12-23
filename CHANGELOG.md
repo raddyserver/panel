@@ -4,6 +4,29 @@ All notable changes to Raddy Panel are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.0-rc.11] - 2026-12-23
+
+### Added
+
+- **Layer 4 UDP (`udp://`), QUIC SNI (`quic://`), Port Ranges & Wildcard ACME Deduplication (`Dockerfile`, `src/acme.rs`, `src/mcp.rs`, `web/src/components/CodeEditor.tsx`, `web/src/components/CodeEditorImpl.tsx`, `web/src/demoApi.ts`)**:
+  - Bundled `raddy v0.6.0-rc.17` into `ghcr.io/raddyserver/panel:v0.1.0-rc.11` (and mirrored multi-arch images to Docker Hub `raddyserver/panel:v0.1.0-rc.11`) for offline validation of `udp://`, `quic://`, `:start-end` port ranges (`{port}`), and native Layer 4 ACME directives.
+  - Added `prune_wildcard_redundant_domains` in `issue_certificate_dns01` so `*.example.com` automatically deduplicates single-label subdomains (`sub.example.com`) while preserving apex (`example.com`) and multi-level subdomains.
+  - Upgraded the `Raddyfile` CodeMirror studio with `udp://`, `quic://`, port-range, and `{port}` / `{{var}}`-inside-URI syntax highlighting, `@codemirror/autocomplete` completions (`{{var}}` cascade keys, `{port}` / `{client_ip}`, `managed/...` paths, and directives), `@codemirror/lint` inline error diagnostics, expandable validation output, and lazy `React.lazy` chunk splitting (`codemirror-*.js` is no longer preloaded on non-editor views).
+  - Expanded MCP `raddy://syntax/reference`, server instructions, and `author-and-deploy-profile` with `udp://`, `quic://`, port-range (`{port}`), and wildcard ACME examples, and debounced `api_tokens.last_used_at` writes.
+- **Security, PKI & Admin Account Hardening (`src/pki.rs`, `src/api.rs`, `src/lib.rs`, `SECURITY.md`)**:
+  - Added `POST /api/v1/auth/change-password` with current-password Argon2id verification, `token_version` increment (revoking prior sessions), and fresh session cookie issuance.
+  - Encrypted `panel_pki` Root CA and mTLS client private keys at rest when `PANEL_MASTER_KEY` is set (transparently upgrading plaintext rows and preserving encryption across `rotate-client-cert`), added RFC 5280 Authority Key Identifier (`AKI`) & `ExplicitNoCa` extensions across generated PKI certificates, surfaced `< 30d` node mTLS `NODE_CERT` expiries in `dashboard.expiring_certs`, and guarded local `raddy validate` subprocess concurrency.
+  - Hardened `rollback_revision` (syncing `nodes.override_body` on custom-config nodes to prevent phantom post-rollback drift) and `push_certificate_to_nodes` (preferring each node's active `'applied'` revision when config drift exists so background ACME renewals never deploy un-reviewed template drafts or overwrite rollbacks).
+
+### Changed
+
+- **High-scale Port-Range Rollups, Retention & UX Polish (`migrations/0013_udp_drops_and_site_node_index.sql`, `src/stats.rs`, `src/poller.rs`, `src/agent_client.rs`, `web/src/**`)**:
+  - Added `udp_sessions_dropped` telemetry & `idx_stats_site_node_lookup`, batched `record_poll_rollups` via single-query PostgreSQL `UNNEST` with zero-delta idle filtering, pushed `kind = 'stream'` aggregation down into SQL `GROUP BY`, excluded `udp://`/`quic://` from HTTP site discovery, and pruned old `node_metrics`, `audit_logs`, and non-active `config_revisions`.
+  - Raised `agent_client` response cap to `18 MiB` and `deploy`/`reload` timeout to `95s` to match `raddy-agent v0.1.0-rc.9`, and configured generated node `compose.yaml` snippets with `ulimits.nofile = 1,000,000` (`soft`/`hard`) and `json-file` log rotation (`max-size: "10m"`, `max-file: "3"`).
+  - Restricted touch drag initiation to `<GripVertical>` handles so mobile/tablet sidebars scroll natively, made `EditNodeModal` dirty diff previews reactive to live variable/override edits, aligned live oscilloscope scroll duration (`5100ms`) with the `5s` polling interval, fixed empty-string node variable override previews in `computeClientEffectiveVars`, added a Mist Glass `ErrorBoundary` and `StatisticsPage` load-error retry state, and aligned documentation with `ChaCha20-Poly1305` encryption at rest.
+
+**Full Changelog**: https://github.com/raddyserver/panel/compare/v0.1.0-rc.10...v0.1.0-rc.11
+
 ## [0.1.0-rc.10] - 2026-12-22
 
 ### Added
