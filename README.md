@@ -107,7 +107,7 @@ When you add a node in the Web UI (**Nodes → Add node**), the panel issues a p
 - **`degraded`**: Agent is reachable over mTLS, but `raddy` or its metrics socket is unreachable/unhealthy (highlighted with dedicated amber indicators on Overview and during node onboarding).
 - **`offline`**: Agent mTLS endpoint is unreachable or failed certificate pin verification.
 - `NODE_CERT` is cryptographically bound to the Panel Root CA and the node's exact SHA-256 fingerprint rather than its IP or hostname, so migrating a node to a new IP/DNS address or renaming it keeps mTLS online with zero agent changes.
-- Open **Node → Setup** (or click the quick **Setup / Config** icon on any node card/row) at any time to copy `compose.yaml`, `agent.env`, or `systemd` rendered with the node's current `agent_port` and `format`, or intentionally rotate `NODE_CERT` via **Rotate certificate** (`POST /api/v1/nodes/{id}/rotate-cert`).
+- Open **Node → Setup** at any time to copy `compose.yaml`, `agent.env`, or `systemd` rendered with the node's current `agent_port` and `format`, or intentionally rotate `NODE_CERT` via **Rotate certificate** (`POST /api/v1/nodes/{id}/rotate-cert`).
 
 ## Profiles, `tls internal`, Global Variables & Node Groups (4-Layer Cascade)
 

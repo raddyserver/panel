@@ -13,7 +13,6 @@ import {
   Rows3,
   Sliders,
   Table2,
-  Terminal,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -496,17 +495,9 @@ export function NodesPage({
     const menuOpen = rowMenuState?.nodeId === node.id;
     return (
       <div
-        className="relative flex items-center justify-end gap-0.5"
+        className="relative flex items-center justify-end"
         onClick={(e) => e.stopPropagation()}
       >
-        <button
-          type="button"
-          title={t('nodes.setupSnippets')}
-          onClick={() => openNode(node.id, 'setup')}
-          className="rounded-xl p-1.5 text-[#7e8599] transition-colors hover:bg-white/[0.06] hover:text-white"
-        >
-          <Terminal className="h-3.5 w-3.5" />
-        </button>
         <button
           type="button"
           title={t('nodes.actions')}
@@ -1143,11 +1134,6 @@ export function NodesPage({
                 icon={<Sliders className="h-3.5 w-3.5" />}
                 label={t('nodes.configuration')}
                 onClick={() => openNode(activeMenuNode.id, 'config')}
-              />
-              <MenuBtn
-                icon={<Terminal className="h-3.5 w-3.5" />}
-                label={t('nodes.setupSnippets')}
-                onClick={() => openNode(activeMenuNode.id, 'setup')}
               />
               {onOpenStats && (
                 <MenuBtn
