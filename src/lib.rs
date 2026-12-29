@@ -629,6 +629,10 @@ https://{{domain}} {
     #[test]
     fn node_compose_yaml_embeds_port_cert_and_host_network_with_unix_metrics() {
         let yaml = crate::api::build_node_compose_yaml(9481, "TEST_BASE64_CERT==", "caddyfile");
+        assert!(yaml.contains(crate::api::DEFAULT_RADDY_IMAGE));
+        assert!(yaml.contains(crate::api::DEFAULT_AGENT_IMAGE));
+        assert!(yaml.contains("ghcr.io/raddyserver/raddy:v0.6.1"));
+        assert!(yaml.contains("ghcr.io/raddyserver/agent:v0.1.0-rc.9"));
         assert!(yaml.contains("AGENT_PORT: \"9481\""));
         assert!(yaml.contains("NODE_CERT: \"TEST_BASE64_CERT==\""));
         assert!(!yaml.contains("init:"));
@@ -1460,5 +1464,25 @@ https://{{domain}} {
         assert_eq!(parsed["port"], 9443);
         assert_eq!(parsed["group"], "eu-prod");
         assert_eq!(parsed["tok"], "S3CR3T_GLOBAL_TOKEN");
+    }
+
+    #[test]
+    fn v061_tmp_prefix_stripping_and_mcp_reference_parity() {
+        let raw_dir = std::path::Path::new("/tmp/rpv-0123456789abcdef");
+        let canon_dir = std::path::Path::new("/private/tmp/rpv-0123456789abcdef");
+        let diag = "error: /private/tmp/rpv-0123456789abcdef/Raddyfile:12:5: invalid directive\n/tmp/rpv-0123456789abcdef/managed/rules.conf";
+        let stripped = crate::api::strip_validation_tmp_prefixes(diag, raw_dir, Some(canon_dir));
+        assert_eq!(
+            stripped,
+            "error: Raddyfile:12:5: invalid directive\nmanaged/rules.conf"
+        );
+
+        let mcp_ref = crate::mcp::RADDY_SYNTAX_REFERENCE_MD;
+        assert!(!mcp_ref.contains("default_sni_catchall"));
+        assert!(!mcp_ref.contains("real_ip_header"));
+        assert!(!mcp_ref.contains("bridge_probe off"));
+        assert!(mcp_ref.contains("client_ip_headers CF-Connecting-IP"));
+        assert!(mcp_ref.contains("bind unix//run/raddy/https-edge.sock|0660"));
+        assert!(mcp_ref.contains("\"unix_listen\""));
     }
 }

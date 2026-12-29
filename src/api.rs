@@ -1557,8 +1557,8 @@ fn validate_node_host(host: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.0";
-const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.9";
+pub(crate) const DEFAULT_RADDY_IMAGE: &str = "ghcr.io/raddyserver/raddy:v0.6.1";
+pub(crate) const DEFAULT_AGENT_IMAGE: &str = "ghcr.io/raddyserver/agent:v0.1.0-rc.9";
 
 pub(crate) fn build_node_compose_yaml(agent_port: i32, node_cert: &str, format: &str) -> String {
     let raddy_image = std::env::var("RADDY_IMAGE")
@@ -3159,6 +3159,29 @@ async fn write_file_mode(path: &std::path::Path, bytes: &[u8], mode: u32) -> std
     file.flush().await
 }
 
+pub(crate) fn strip_validation_tmp_prefixes(
+    raw: &str,
+    tmp_dir: &std::path::Path,
+    canonical_tmp_dir: Option<&std::path::Path>,
+) -> String {
+    let mut prefixes = vec![format!("{}/", tmp_dir.display())];
+    if let Some(canon) = canonical_tmp_dir {
+        let canon_prefix = format!("{}/", canon.display());
+        if !prefixes.contains(&canon_prefix) {
+            prefixes.push(canon_prefix);
+        }
+    }
+    // Strip longer prefixes first so `/private/tmp/rpv-.../` is removed before `/tmp/rpv-.../`.
+    prefixes.sort_by_key(|b| std::cmp::Reverse(b.len()));
+    let mut cleaned = raw.to_owned();
+    for prefix in &prefixes {
+        if cleaned.contains(prefix) {
+            cleaned = cleaned.replace(prefix, "");
+        }
+    }
+    cleaned.trim().to_owned()
+}
+
 static LOCAL_VALIDATE_SEMAPHORE: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(8));
 
 /// Validates a profile draft locally on the panel using the local `raddy validate` binary,
@@ -3222,7 +3245,8 @@ pub(crate) async fn validate_template_local(
         })));
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!("raddy-panel-validate-{}", Uuid::new_v4()));
+    let short_id = &Uuid::new_v4().simple().to_string()[..16];
+    let tmp_dir = std::env::temp_dir().join(format!("rpv-{short_id}"));
     let managed_dir = tmp_dir.join("managed");
     if let Err(err) = create_dir_mode(&tmp_dir, 0o700).await {
         return Err(ApiError(
@@ -3361,11 +3385,12 @@ pub(crate) async fn validate_template_local(
 
         let bin = resolve_raddy_bin(&state.config.raddy_bin);
         let mut cmd = tokio::process::Command::new(&bin);
+        // Pass relative `filename` with `current_dir(&tmp_dir)` so relative `unix/...` socket
+        // listener paths are not prefixed with `tmp_dir` during `sun_path` length validation.
         cmd.env_clear()
             .env("PATH", "/usr/local/bin:/usr/bin:/bin")
             .kill_on_drop(true)
-            .args(["validate", "--config"])
-            .arg(&cfg_path)
+            .args(["validate", "--config", filename])
             .current_dir(&tmp_dir);
 
         let output = tokio::time::timeout(std::time::Duration::from_secs(10), cmd.output())
@@ -3378,12 +3403,13 @@ pub(crate) async fn validate_template_local(
                 )
             })?;
 
-        let tmp_prefix = format!("{}/", tmp_dir.display());
+        let canonical_tmp_dir = std::fs::canonicalize(&tmp_dir).ok();
         let clean = |bytes: &[u8]| {
-            String::from_utf8_lossy(bytes)
-                .replace(&tmp_prefix, "")
-                .trim()
-                .to_owned()
+            strip_validation_tmp_prefixes(
+                &String::from_utf8_lossy(bytes),
+                &tmp_dir,
+                canonical_tmp_dir.as_deref(),
+            )
         };
         let stdout = redact_secrets_in_text(&clean(&output.stdout), &secret_vals);
         let stderr = redact_secrets_in_text(&clean(&output.stderr), &secret_vals);

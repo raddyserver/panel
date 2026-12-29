@@ -445,7 +445,9 @@ export function ProfilesPage({
           : '';
 
       const stripTmpPrefix = (raw: string) =>
-        raw.replace(/\/tmp\/raddy-panel-validate-[a-zA-Z0-9-]+\//g, '').trim();
+        raw
+          .replace(/\/(?:private\/)?tmp\/(?:raddy-panel-validate|rpv)-[a-zA-Z0-9-]+\//g, '')
+          .trim();
 
       if (res.ok) {
         const msg = stripTmpPrefix(res.stdout || t('profiles.validDefaultMsg')) + unresolvedSuffix;

@@ -33,10 +33,12 @@ const RADDY_DIRECTIVES = [
   'handle_path',
   'handle_errors',
   'respond',
-  'redir',
+  'rewrite',
   'header',
   'header_up',
   'header_down',
+  'bind',
+  'default_bind',
   'tls',
   'tls_alpn',
   'tls_server_name',
@@ -45,8 +47,6 @@ const RADDY_DIRECTIVES = [
   'tls_ciphers',
   'tls_prefer_server_ciphers',
   'tls_session_tickets',
-  'default_sni_catchall',
-  'default_bind',
   'blocking_telemetry',
   'h2_profile',
   'http1_profile',
@@ -56,21 +56,19 @@ const RADDY_DIRECTIVES = [
   'max_streams_per_conn',
   'trusted_proxies',
   'trusted_proxies_file',
-  'real_ip_header',
+  'client_ip_headers',
   'remote_ip',
   'remote_ip_file',
   'proxy_protocol',
-  'health_check',
+  'proxy_protocol_accept',
   'lb_policy',
-  'encode',
+  'lb_retries',
   'file_server',
   'root',
   'try_files',
-  'basic_auth',
-  'request_body',
-  'max_size',
   'rate_limit',
   'waf',
+  'coraza_waf',
   'rules_file',
   'acme_dns',
   'cloudflare',
@@ -90,27 +88,36 @@ const RADDY_DIRECTIVES = [
   'max_sessions',
   'max_connections',
   'max_connections_per_ip',
-  'dial_timeout',
-  'read_timeout',
-  'write_timeout',
-  'timeouts',
-  'keepalive',
+  'client_header_timeout',
+  'keepalive_timeout',
+  'request_timeout',
+  'connect_timeout',
+  'handshake_timeout',
   'fail_duration',
   'max_fails',
-  'unhealthy_status',
   'interval',
   'uri',
   'route',
   'layer4',
-  'l4',
   'import',
   'log',
   'access_log',
   'log_level',
   'metrics_addr',
+  'http_addr',
+  'https_addr',
   'http_port',
   'https_port',
   'auto_https',
+  'server_header',
+  'freebind',
+  's3_decoy',
+  'probe_detector',
+  'packet_shaping',
+  'drr',
+  'mesh',
+  'core_health',
+  'lowest_latency',
 ] as const;
 
 const RADDY_DIRECTIVE_RE = new RegExp(`^(?:${RADDY_DIRECTIVES.join('|')})\\b`);
@@ -163,9 +170,8 @@ const caddyfileLanguage = StreamLanguage.define<{ inUri: boolean }>({
       state.inUri = false;
     }
     if (
-      stream.match(/^(?:https?|tls|tcp|udp|quic):\/\//) ||
-      stream.match(/^h2c(?:\+unix)?\/\//) ||
-      stream.match(/^(?:unix|udp)\//)
+      stream.match(/^(?:https?|tls|tcp|udp|quic|h2c(?:\+unix)?|unix):\/+/) ||
+      stream.match(/^(?:h2c(?:\+unix)?|unix|udp)\/+/)
     ) {
       stream.match(/^[^\s{}"#,]+/);
       state.inUri = !stream.eol() && (stream.peek() === '{');
@@ -203,7 +209,7 @@ const caddyfileLanguage = StreamLanguage.define<{ inUri: boolean }>({
 
 function parseDiagnosticLineCol(rawError: string): { line: number; col?: number; message: string } | null {
   const cleaned = rawError
-    .replace(/\/tmp\/raddy-panel-validate-[a-zA-Z0-9-]+\//g, '')
+    .replace(/\/(?:private\/)?tmp\/(?:raddy-panel-validate|rpv)-[a-zA-Z0-9-]+\//g, '')
     .trim();
   if (!cleaned) return null;
 
@@ -247,7 +253,12 @@ export default function CodeEditorImpl({
       format === 'caddyfile'
         ? [
             ...RADDY_DIRECTIVES.map((kw) => ({ label: kw, type: 'keyword' })),
+            { label: 'http://', type: 'keyword', detail: 'HTTP site' },
             { label: 'https://', type: 'keyword', detail: 'HTTPS site' },
+            { label: 'unix//', type: 'keyword', detail: 'Unix socket site / upstream' },
+            { label: 'bind unix//', type: 'keyword', detail: 'Bind site to Unix socket' },
+            { label: 'h2c://', type: 'keyword', detail: 'Cleartext HTTP/2 upstream' },
+            { label: 'h2c+unix:///', type: 'keyword', detail: 'H2C over Unix socket' },
             { label: 'tls://', type: 'keyword', detail: 'L4 TLS SNI / terminate' },
             { label: 'tcp://', type: 'keyword', detail: 'L4 TCP stream' },
             { label: 'udp://', type: 'keyword', detail: 'L4 UDP proxy' },

@@ -40,10 +40,11 @@ Raddy Panel MCP Server manages fleets of Raddy reverse-proxy & Layer 4 edge node
 Key operational rules:
 1. Configuration formats: Nodes and shared profiles use either `caddyfile` (Raddyfile) or `json` (raddy.json).
 2. Templating (4-layer cascade, lowest -> highest): `Global Variables` -> `Profile default_vars` -> `Node Group (vars + secret_vars)` -> `Node vars` -> Built-ins (`{{node.name}}`, `{{node.host}}`, `{{node.region}}`, `{{node.group}}`). Use double braces `{{var_name}}` for panel template variables and preserve Raddy's single-brace runtime placeholders (`{client_ip}`, `{request_id}`, `{port}`) verbatim.
-3. TLS & Layer 4 options in Raddyfile:
+3. TLS, Unix Socket Listeners & Layer 4 options in Raddyfile:
    - Minimal HTTP starter: `:80 { respond \"Hello world from Raddy!\" }`
    - Built-in local/internal PKI (Raddy v0.6+): `tls internal` (or `tls internal { on_demand }` for catchall/dynamic SNI).
    - Panel-managed Self-Signed or ACME DNS-01 certificates: attach the certificate to the node and reference `tls managed/certs/<cert-name>.crt managed/certs/<cert-name>.key` (wildcards `*.example.com` automatically deduplicate single-label subdomains while preserving apex `example.com`).
+   - Unix domain socket HTTP/HTTPS site listeners (`v0.6.1+`): `unix//run/raddy/site.sock|0666` or `bind unix//run/raddy/site.sock|0660` inside `http://` / `https://` site blocks (with optional `proxy_protocol` for PROXY protocol v1/v2).
    - Layer 4 TCP, TLS, UDP & QUIC SNI (`v0.6.0+`): `tcp://`, `tls://`, `udp://:port` (`idle_timeout`, `max_sessions`), `quic://sni:443` (RFC 9000 Initial decryption & SNI passthrough, including multi-packet PQ ClientHello and HTTP/3 coexistence), and port ranges `:10000-10099` (`<= 1024` ports, 1:1 upstream port offset or `{port}`).
 4. Safe change workflow:
    - Read `raddy://syntax/reference` before authoring unfamiliar Raddy directives.
@@ -52,7 +53,7 @@ Key operational rules:
    - Use `list_node_deployments` and `rollback_node_deployment` if you need to revert a node to a prior applied revision.
 5. Security boundary: Secret managed files (`is_secret: true`), TLS private keys, Cloudflare API tokens, and `NODE_CERT` mTLS keys are write-only and never exposed over MCP.";
 
-const RADDY_SYNTAX_REFERENCE_MD: &str = r#"# Raddy Configuration & Directive Reference (`Raddyfile` & `raddy.json`)
+pub(crate) const RADDY_SYNTAX_REFERENCE_MD: &str = r#"# Raddy Configuration & Directive Reference (`Raddyfile` & `raddy.json`)
 
 ## 1. Minimal Starter Templates
 
@@ -125,15 +126,13 @@ https://{{domain}} {
     h2_keepalive_interval off
     tcp_keepalive 300s 30s 4
     tls_alpn_mode nginx
-    default_sni_catchall on
     trusted_proxies_file managed/cloudflare-ips.txt
-    real_ip_header CF-Connecting-IP
+    client_ip_headers CF-Connecting-IP
     xhttp_resumption on
-    bridge_probe off
 }
 ```
 
-## 5. Reverse Proxy, Unix Sockets & XHTTP / gRPC
+## 5. Reverse Proxy, Unix Socket Listeners & XHTTP / gRPC
 
 ```caddyfile
 https://{{domain}} {
@@ -157,13 +156,32 @@ https://{{domain}} {
     }
 }
 ```
-Supported upstream schemes include `http://127.0.0.1:8080`, `https://origin.example.org`, `h2c://127.0.0.1:10443`, `unix///run/app.sock`, and `h2c+unix///run/xray/xhttp.sock`.
+Supported upstream schemes include `http://127.0.0.1:8080`, `https://origin.example.org`, `h2c://127.0.0.1:10443`, `unix///run/app.sock` (`unix:///run/app.sock`), and `h2c+unix///run/xray/xhttp.sock` (`h2c+unix:///run/xray/xhttp.sock`).
+
+### Unix Domain Socket Site Listeners (HTTP & HTTPS — Raddy `v0.6.1+`)
+Sites can bind directly to Unix domain sockets instead of TCP ports (eliminating loopback TCP overhead behind local frontends like Xray fallback or HAProxy), with optional `|<octal_mode>` (default `0660`) and `proxy_protocol` (PROXY protocol v1/v2):
+```caddyfile
+# Catch-all HTTP fallback listener on a Unix socket:
+unix//run/raddy/fallback.sock|0666 {
+    proxy_protocol
+    respond "Fallback OK" 200
+}
+
+# Host-routed HTTP or HTTPS site bound to a Unix socket:
+https://{{domain}} {
+    bind unix//run/raddy/https-edge.sock|0660
+    proxy_protocol
+    tls managed/certs/edge-wildcard.crt managed/certs/edge-wildcard.key
+    reverse_proxy 127.0.0.1:8080
+}
+```
+JSON equivalent on `sites[]`: `"unix_listen": "/run/raddy/fallback.sock"`, `"unix_mode": "0666"`, `"proxy_protocol": true`.
 
 ## 6. Layer 4 TCP / TLS Routing & Native Layer 4 ACME (`tcp://`, `tls://`, `layer4`, `tls_terminate`)
 
 ```caddyfile
 tcp://:443 {
-    route {
+    handle {
         remote_ip_file managed/ru-mobile-cidrs.txt
         proxy {{exit_addr}} {
             proxy_protocol v2
@@ -172,6 +190,7 @@ tcp://:443 {
     proxy {{fallback_addr}}
 }
 ```
+Note: `bridge_probe { ... }` is an L4 `proxy` sub-directive for TCP/IP upstreams (never a global option and not supported on `unix:` upstreams).
 
 ### Layer 4 TLS Passthrough (`tls://` without `tls` directive)
 Without a `tls` directive inside the block, `tls://` inspects ClientHello SNI and forwards raw encrypted TLS bytes end-to-end (e.g. Xray REALITY `xtls-rprx-vision` or mTLS backends):
@@ -237,21 +256,25 @@ tls://edge.internal:8443 {
 ### Raw UDP Datagram Proxy (`udp://`)
 ```caddyfile
 udp://:51820 {
-    proxy 10.0.0.2:51820 {
-        idle_timeout 120s
-        max_sessions 4096
-    }
+    idle_timeout 120s
+    max_sessions 4096
+    proxy 10.0.0.2:51820
 }
 ```
 
 ### QUIC SNI Inspection & Passthrough (`quic://`)
 Decrypts RFC 9000 QUIC v1 / RFC 9369 QUIC v2 Client Initial packets (including multi-packet post-quantum ML-KEM ClientHello CRYPTO frames and reordered early `0-RTT` packets), routes by SNI without terminating QUIC, and can coexist on `:443/udp` alongside `https://` HTTP/3 sites or a `udp://:443` fallback:
 ```caddyfile
-quic://hysteria.{{domain}}:443, quic://tuic.{{domain}}:443 {
-    proxy 127.0.0.1:18443 {
-        idle_timeout 60s
-        max_sessions 8192
-    }
+quic://hysteria.{{domain}}:443 {
+    idle_timeout 60s
+    max_sessions 8192
+    proxy 127.0.0.1:18443
+}
+
+quic://tuic.{{domain}}:443 {
+    idle_timeout 60s
+    max_sessions 8192
+    proxy 127.0.0.1:18444
 }
 ```
 
@@ -259,9 +282,8 @@ quic://hysteria.{{domain}}:443, quic://tuic.{{domain}}:443 {
 Supported across `tcp://`, `tls://`, `udp://`, `quic://`, and `{ layer4 { ... } }`. Map ports 1:1 onto an upstream port range or inject `{port}` explicitly:
 ```caddyfile
 udp://:20000-20099 {
-    proxy 127.0.0.1:30000-30099 {
-        idle_timeout 90s
-    }
+    idle_timeout 90s
+    proxy 127.0.0.1:30000-30099
 }
 
 tcp://:21000-21049 {

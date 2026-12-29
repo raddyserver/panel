@@ -58,7 +58,7 @@ function buildDemoComposeYaml(
   const agentConfigEnv = isJson ? `\n      RADDY_CONFIG_PATH: /etc/raddy/raddy.json` : '';
   return `services:
   raddy:
-    image: ghcr.io/raddyserver/raddy:v0.6.0${raddyEntrypoint}
+    image: ghcr.io/raddyserver/raddy:v0.6.1${raddyEntrypoint}
     restart: unless-stopped
     network_mode: host
     cap_add:
